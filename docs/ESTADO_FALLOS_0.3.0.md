@@ -42,6 +42,7 @@ relativas a `%LOCALAPPDATA%\ObiWanRecomp-dev` (privado, no se publica).
 
 | Nivel | Síntoma | Qué se sabe | Qué falta |
 |---|---|---|---|
+| **Jin'ha `L02_1a` (bloqueante)** | al avanzar, la escena 3D se tapa entera de azul o negro; con el HUD encima, durante tramos de 1–100 frames [R] | con los valores del jugador; 449 de 1200 volcados (desde el frame 8000, uno de cada 3) y el vídeo de Daniel; tiempos de frame iguales a los buenos, así que no es presentación ni sincronía: parece un cuadro a pantalla completa (fundido o destello) dibujado opaco | órdenes del frame con F12 en un cuadro azul; ver si es el mismo fallo que Theed y si salía en 0.2.x |
 | Escape `L02_4` | parpadeo ocasional | no aparece en las 180 capturas | mismo encuadre y frames con log de órdenes; referencias en `barrier-flicker-fxaa/msaa/off` |
 | Jin'ha `L02_1a` | losa translúcida vertical en el agua [R] | sale con y sin `FF_GPU`; parece el reflejo de un tronco | probar `RECOMP_FIX_CUBE_REFLECT=0` o comparar con la Xbox |
 | Jin'ha `L02_1a` | bloques pálidos sin textura y fps de 115 a 55–75 [R] | solo con `FF_GPU=1` y simulación a 1000; con los valores del jugador, 120 fps estables | ver si la simulación a 1000 basta para causarlos |
@@ -103,6 +104,7 @@ Sesión de juego del 30-11 con el motor R (arranque por menú con el guardado de
 | Jin'ha `L02_1a` | `FF_GPU=1`, simulación 1000 | 69 s | 115 → 55–75 | 9,1 / 21,3 / 113,3 | 5 | bloques planos verde pálido sin textura tras el árbol; losa translúcida vertical sobre el agua; Daniel vio cortes, parpadeos y bajadas | 0 |
 | Jin'ha `L02_1a` | **por defecto** (`FF_GPU=0`, simulación 120) | 69 s | 120 estables desde el s 10 | 8,6 / 13,7 / 134,9 | 2 | sin la losa ni los bloques en las capturas, **pero otro encuadre** | 0 |
 | Jin'ha `L02_1a` | `FF_GPU=1`, simulación 120 | 69 s | 120 al principio, 85–110 en la 2.ª mitad | 8,7 / 17,3 / 112,3 | 3 | la losa translúcida aparece también; sin bloques pálidos | 0 |
+| Jin'ha `L02_1a` | **por defecto**, Daniel jugando | 78 s volcados | — | 10,3 (frames negros) / 11,8 (buenos) de mediana | — | **pantalla azul o negra con HUD en 449 de 1200 volcados** (del 200 en adelante, al avanzar); también en el vídeo de Daniel | 0 |
 | Naboo `L03_6a` | `FF_GPU=1`, simulación 1000 | 6 s | — | 4,1 / 22,5 / 23,4 | 0 | muy poco tiempo en el nivel | 0 |
 | Battle Royale `SA_09` | defecto del arnés | ~3 s | — | 5,9 / 13,7 / 20,0 | 0 | muy poco tiempo en el nivel; ejecutado una sola vez | 0 |
 
@@ -114,6 +116,7 @@ Sesión de juego del 30-11 con el motor R (arranque por menú con el guardado de
   lo prolonga: parece el reflejo del tronco en el agua con borde duro (¿`RECOMP_FIX_CUBE_REFLECT`?). Falta comparar
   con `CUBE_REFLECT=0` o con la Xbox. El bot no repite el recorrido, así que los encuadres no coinciden.
 - Jin'ha, bloques verde pálido sin textura: solo en la ejecución con simulación a 1000; no salen a 120.
+- Jin'ha, pantalla azul/negra (**bloquea la publicación**): con los valores del jugador y Daniel avanzando, la escena desaparece bajo un color liso (azul, azul oscuro o negro) con el HUD visible, en rachas. Los tiempos de esos frames (dt, present, gate, esperas de GPU) son iguales a los de los buenos: el juego dibuja algo que tapa la escena. Theed tenía un síntoma parecido («escena blanca o azul»).
 - Sombras: solo Obi-Wan tiene sombra porque `sombras_personajes` vale 1 por defecto y la prueba no carga perfil.
 - Falta: Naboo y Battle Royale jugados de verdad, menú, cinemáticas, transiciones y el flujo de una ventana
   (`Obi-Wan.exe`: ajustes → juego → ajustes).

@@ -599,8 +599,10 @@ static void pb_segment_params(const uint32_t *data, uint32_t count,
                               uint32_t subch, uint32_t method, int noninc)
 {
     static int bulk = -1;
+    static int direct = -1;
     int inventory = !s_fix_pb_inventory || s_scan_enabled > 0;
     if (bulk < 0) bulk = xbox_RecompFix("PB_LIVE_BULK");
+    if (direct < 0) direct = xbox_RecompFix("PB_DIRECT_PARAMS");
     if (bulk && !inventory && !s_snap_on && s_exec_enabled && !subch && count >= 4 &&
         ((method >= 0x0B80u && method < 0x0C00u &&
           (noninc || count <= (0x0C00u - method) / 4)) ||
@@ -616,6 +618,18 @@ static void pb_segment_params(const uint32_t *data, uint32_t count,
             count -= chunk;
             if (!noninc) method += chunk * 4;
         }
+    }
+    if (direct && !inventory) {
+        /* Dispatch only. Keep the ack and live read in the same order as the
+         * inventory path; GET still advances at the next packet boundary. */
+        uint32_t step = noninc ? 0u : 4u;
+        if (s_exec_enabled) {
+            for (uint32_t i = 0; i < count; ++i, method += step) {
+                pb_ack_tick();
+                nv2a_pb_exec_method(subch, method, data[i]);
+            }
+        }
+        return;
     }
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t m = noninc ? method : method + i * 4;

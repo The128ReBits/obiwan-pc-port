@@ -119,6 +119,7 @@ class DisasmEngine:
         self._callback_decoder = None
         self._callback_instructions = {}
         self._section_data = {}
+        self._cached_image_data = None
 
         # Instruction cache: address -> Instruction
         self.instructions: Dict[int, Instruction] = {}
@@ -143,10 +144,22 @@ class DisasmEngine:
         # index_table_length() can find the bound check in front of one.
         self.byte_tables: Dict[int, List[int]] = {}
 
+    def _section_cache_key(self, section: SectionInfo):
+        # Alternate loaders may provide changing bytes for the same address.
+        if (not DISASM_BOUNDED or type(self.image) is not BinaryImage
+                or not isinstance(self.image.raw_data, bytes)):
+            return None
+        if self.image.raw_data is not self._cached_image_data:
+            self._cached_image_data = self.image.raw_data
+            self._section_data.clear()
+            self._callback_instructions.clear()
+        return (section.virtual_addr, section.virtual_size, section.raw_addr,
+                section.raw_size, section.executable)
+
     def _section_bytes(self, section: SectionInfo) -> bytes:
-        if not DISASM_BOUNDED:
+        key = self._section_cache_key(section)
+        if key is None:
             return self.image.get_section_data(section)
-        key = section.virtual_addr
         if key not in self._section_data:
             self._section_data[key] = self.image.get_section_data(section)
         return self._section_data[key]
@@ -795,7 +808,9 @@ class DisasmEngine:
             if self._callback_decoder is None:
                 self._callback_decoder = Disassembler()
             decoder = self._callback_decoder
-            instruction_cache = self._callback_instructions.setdefault(section.virtual_addr, {})
+            key = self._section_cache_key(section)
+            if key is not None:
+                instruction_cache = self._callback_instructions.setdefault(key, {})
         else:
             decoder = Disassembler()
         entries = {addr}

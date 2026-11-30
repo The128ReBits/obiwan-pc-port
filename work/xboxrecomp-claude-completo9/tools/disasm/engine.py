@@ -116,6 +116,8 @@ class DisasmEngine:
         self.image = image
         self._cs = Cs(CS_ARCH_X86, CS_MODE_32)
         self._cs.detail = True
+        self._callback_decoder = None
+        self._callback_instructions = {}
 
         # Instruction cache: address -> Instruction
         self.instructions: Dict[int, Instruction] = {}
@@ -778,14 +780,22 @@ class DisasmEngine:
                         for kind in ("MODIFY", "SET", "RESET", "UNDEFINED"))}
                 if not pending or insn.mnemonic in ("call", "jmp", "ret", "retn"):
                     break
-        decoder = Disassembler()
+        instruction_cache = None
+        if DISASM_BOUNDED:
+            if self._callback_decoder is None:
+                self._callback_decoder = Disassembler()
+            decoder = self._callback_decoder
+            instruction_cache = self._callback_instructions.setdefault(section.virtual_addr, {})
+        else:
+            decoder = Disassembler()
         entries = {addr}
         tables = {}
         indirect_tails = set()
         while True:
             decoded = decoder.disassemble_cfg(
                 raw, lower, upper, entries,
-                stop_mnemonics=("int3", "int", "ud2", "hlt", "iret", "iretd"))
+                stop_mnemonics=("int3", "int", "ud2", "hlt", "iret", "iretd"),
+                instruction_cache=instruction_cache)
             arms = set()
             for insn in decoded:
                 if not insn.is_jump or insn.jump_target is not None:

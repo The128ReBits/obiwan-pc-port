@@ -341,8 +341,38 @@ class Disassembler:
 
         return [decoded[a] for a in sorted(decoded)]
 
+    def _cfg_stream(self, raw_bytes, start_va, end_va, entry, cache):
+        size = end_va - start_va
+        if cache is None:
+            for cs_insn in disasm_stream(self._cs, raw_bytes, start_va, entry - start_va, size):
+                yield self._decode_instruction(cs_insn)
+            return
+
+        pc = entry
+        while pc < end_va:
+            known = cache.get(pc)
+            if known is not None:
+                # The same bytes decode the same way, but a shorter probe
+                # must still stop before an instruction it cannot finish.
+                if known.end_address > end_va:
+                    return
+                yield known
+                pc = known.end_address
+                continue
+            for cs_insn in disasm_stream(self._cs, raw_bytes, start_va, pc - start_va, size):
+                if cs_insn.address in cache:
+                    break
+                decoded = self._decode_instruction(cs_insn)
+                if len(cache) >= 131072:
+                    cache.clear()
+                cache[decoded.address] = decoded
+                yield decoded
+                pc = decoded.end_address
+            else:
+                return
+
     def disassemble_cfg(self, raw_bytes, start_va, end_va, entry_points,
-                        stop_addresses=None, stop_mnemonics=()):
+                        stop_addresses=None, stop_mnemonics=(), instruction_cache=None):
         """Decode reachable instruction streams from an explicit worklist."""
         size = end_va - start_va
         if size <= 0 or size > len(raw_bytes):
@@ -355,13 +385,11 @@ class Disassembler:
             entry = worklist.pop()
             if not (start_va <= entry < end_va) or entry in decoded:
                 continue
-            offset = entry - start_va
-            for cs_insn in disasm_stream(self._cs, raw_bytes, start_va, offset, size):
-                if cs_insn.address != entry and cs_insn.address in stop_addresses:
+            for insn in self._cfg_stream(raw_bytes, start_va, end_va, entry, instruction_cache):
+                if insn.address != entry and insn.address in stop_addresses:
                     break
-                if cs_insn.address >= end_va or cs_insn.address in decoded:
+                if insn.address >= end_va or insn.address in decoded:
                     break
-                insn = self._decode_instruction(cs_insn)
                 decoded[insn.address] = insn
 
                 if (insn.is_cond_jump and insn.jump_target is not None

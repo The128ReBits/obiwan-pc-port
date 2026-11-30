@@ -2,8 +2,11 @@
 setlocal
 if /i "%VSCMD_ARG_TGT_ARCH%"=="x64" goto build
 set "VSVARS="
+if defined VS if exist "%VS%\VC\Auxiliary\Build\vcvars64.bat" set "VSVARS=%VS%\VC\Auxiliary\Build\vcvars64.bat"
+if defined VSVARS goto vsvars
 for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find VC\Auxiliary\Build\vcvars64.bat`) do set "VSVARS=%%I"
 if not defined VSVARS exit /b 3
+:vsvars
 call "%VSVARS%" >nul || exit /b 3
 
 :build

@@ -115,10 +115,12 @@ def main():
             report['named_script_registration_stubs']=registration_count
             (WORK/'pipeline.json').write_text(json.dumps(report,indent=2)+'\n')
             print(f'applied {len(annotations)} confirmed function names, including {registration_count} named script registration stubs',flush=True)
+    # Before the observed-entries file: the installer treats that file as "generation finished",
+    # so an interrupted run must not leave it next to untranslated fences.
+    report['legacy_fence_translations'] = fix_legacy_fences(GEN)
     subprocess.run([sys.executable, str(ROOT/'tools/make_obiwan_entry_stub.py')], check=True)
     subprocess.run([sys.executable, str(ROOT/'tools/generate_observed_entries.py'),
                     '--game-dir', str(source.parent), '--analysis-dir', str(WORK)], check=True)
-    report['legacy_fence_translations'] = fix_legacy_fences(GEN)
     (WORK/'pipeline.json').write_text(json.dumps(report,indent=2)+'\n')
     return 0
 if __name__=='__main__':sys.exit(main())

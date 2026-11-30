@@ -28,12 +28,13 @@
 #include <stdlib.h>
 #include <wchar.h>
 
-#define APP_VERSION   L"0.2.1"
+#define APP_VERSION   L"0.3.0"
 #define APP_NAME      L"Star Wars Obi-Wan (PC)"
 #define FOLDER_NAME   L"Star Wars Obi-Wan PC"
 #define UNINST_KEY    L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ObiWanPCPort"
 #define MARKER        L"obiwan_instalacion.txt"
 #define UNINST_EXE    L"Desinstalar Obi-Wan.exe"
+#define GAME_EXE      L"Obi-Wan.exe"   /* settings + game in one window (tools/build_obiwan_fusion.cmd) */
 #define VS_URL        L"https://aka.ms/vs/17/release/vs_BuildTools.exe"
 #define VS_LICENSE    L"https://visualstudio.microsoft.com/license-terms/"
 #define RES_PAYLOAD   300
@@ -443,18 +444,24 @@ static void make_shortcuts(const wchar_t *dir, BOOL desktop)
     known_folder(&FOLDERID_Programs, base, MAX_PATH);
     _snwprintf_s(menu, 1024, _TRUNCATE, L"%s\\%s", base, APP_NAME);
     CreateDirectoryW(menu, NULL);
-    _snwprintf_s(exe, 1024, _TRUNCATE, L"%s\\Jugar Obi-Wan.exe", dir);
-    _snwprintf_s(lnk, 1024, _TRUNCATE, L"%s\\%s.lnk", menu, T("Jugar Obi-Wan", "Play Obi-Wan"));
+    /* One entry: Obi-Wan.exe opens the settings and the game in the same window.
+       The separate shortcuts of earlier versions are removed when updating. */
+    _snwprintf_s(exe, 1024, _TRUNCATE, L"%s\\" GAME_EXE, dir);
+    _snwprintf_s(lnk, 1024, _TRUNCATE, L"%s\\Obi-Wan.lnk", menu);
     make_link(lnk, exe, dir, NULL);
-    _snwprintf_s(exe, 1024, _TRUNCATE, L"%s\\Configurar Obi-Wan.exe", dir);
-    _snwprintf_s(lnk, 1024, _TRUNCATE, L"%s\\%s.lnk", menu, T("Configurar Obi-Wan", "Obi-Wan settings"));
-    make_link(lnk, exe, dir, NULL);
+    {
+        const wchar_t *old[] = { L"Jugar Obi-Wan", L"Play Obi-Wan", L"Configurar Obi-Wan", L"Obi-Wan settings" };
+        for (int i = 0; i < 4; i++) {
+            _snwprintf_s(lnk, 1024, _TRUNCATE, L"%s\\%s.lnk", menu, old[i]);
+            DeleteFileW(lnk);
+        }
+    }
     _snwprintf_s(exe, 1024, _TRUNCATE, L"%s\\" UNINST_EXE, dir);
     _snwprintf_s(lnk, 1024, _TRUNCATE, L"%s\\%s.lnk", menu, T("Desinstalar Obi-Wan", "Uninstall Obi-Wan"));
     make_link(lnk, exe, dir, L"/desinstalar");
     if (desktop) {
         known_folder(&FOLDERID_Desktop, base, MAX_PATH);
-        _snwprintf_s(exe, 1024, _TRUNCATE, L"%s\\Jugar Obi-Wan.exe", dir);
+        _snwprintf_s(exe, 1024, _TRUNCATE, L"%s\\" GAME_EXE, dir);
         _snwprintf_s(lnk, 1024, _TRUNCATE, L"%s\\%s.lnk", base, APP_NAME);
         if (!make_link(lnk, exe, dir, NULL))
             say(T("No se ha podido crear el acceso directo del escritorio (¿«Acceso controlado a carpetas» activado?). "
@@ -592,8 +599,8 @@ static BOOL do_install(void)
         return FALSE;
     }
     wchar_t game[1024];
-    _snwprintf_s(game, 1024, _TRUNCATE, L"%s\\Jugar Obi-Wan.exe", dir);
-    if (!file_exists(game)) { say(L"Jugar Obi-Wan.exe missing"); return FALSE; }
+    _snwprintf_s(game, 1024, _TRUNCATE, L"%s\\" GAME_EXE, dir);
+    if (!file_exists(game)) { say(GAME_EXE L" missing"); return FALSE; }
 
     status(T("Creando accesos directos…", "Creating shortcuts…"));
     wchar_t self[1024], un[1024];
@@ -645,9 +652,9 @@ static int uninstall(void)
     _snwprintf_s(p, 1024, _TRUNCATE, L"%s\\%s.lnk", base, APP_NAME);
     DeleteFileW(p);
     known_folder(&FOLDERID_Programs, base, MAX_PATH);
-    const wchar_t *links[] = { L"Jugar Obi-Wan", L"Play Obi-Wan", L"Configurar Obi-Wan", L"Obi-Wan settings",
+    const wchar_t *links[] = { L"Obi-Wan", L"Jugar Obi-Wan", L"Play Obi-Wan", L"Configurar Obi-Wan", L"Obi-Wan settings",
                                L"Desinstalar Obi-Wan", L"Uninstall Obi-Wan" };
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 7; i++) {
         _snwprintf_s(p, 1024, _TRUNCATE, L"%s\\%s\\%s.lnk", base, APP_NAME, links[i]);
         DeleteFileW(p);
     }
@@ -861,7 +868,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         case ID_GO:
             if (g_installed) {
                 wchar_t exe[1024];
-                _snwprintf_s(exe, 1024, _TRUNCATE, L"%s\\Jugar Obi-Wan.exe", g_dir_path);
+                _snwprintf_s(exe, 1024, _TRUNCATE, L"%s\\" GAME_EXE, g_dir_path);
                 ShellExecuteW(h, L"open", exe, NULL, g_dir_path, SW_SHOWNORMAL);
                 DestroyWindow(h);
             } else if (!g_busy) start_install(h);

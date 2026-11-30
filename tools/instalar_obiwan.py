@@ -281,8 +281,9 @@ def main():
     run_cmd('build_claude_completo9.cmd', env, 'Game / Juego')
     run_cmd('build_lanzador_obiwan_completo9.cmd', env, 'Launcher / Lanzador')
     run_cmd('build_configurador_obiwan.cmd', env, 'Settings / Configurador')
-    say('\nDone. Start the game with "Jugar Obi-Wan.exe"; settings in "Configurar Obi-Wan.exe".',
-        'Listo. Abre el juego con "Jugar Obi-Wan.exe"; los ajustes están en "Configurar Obi-Wan.exe".')
+    run_cmd('build_obiwan_fusion.cmd', env, 'Obi-Wan (settings + game in one window / ajustes y juego en una ventana)')
+    say('\nDone. Start "Obi-Wan.exe": settings and game in one window.',
+        'Listo. Abre "Obi-Wan.exe": ajustes y juego en la misma ventana.')
 
 
 if __name__ == '__main__':

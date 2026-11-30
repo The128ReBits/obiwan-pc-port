@@ -9,8 +9,8 @@ Contents:
 Run it with the Python 3.12 that has capstone 5.0.9 installed:
     py -3.12 -I -B tools\\hacer_payload_setup.py build\\setup\\payload.zip
 """
-from pathlib import Path
-import subprocess, sys, zipfile
+from pathlib import Path, PurePosixPath
+import os, subprocess, sys, zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CAPSTONE = '5.0.9'
@@ -33,8 +33,17 @@ def main():
                              capture_output=True).stdout.decode('utf-8').split('\0')
     tracked = [t for t in tracked if t]
     items = []  # (zip name, source path)
+    guard = os.environ.get('RECOMP_FIX_SETUP_PAYLOAD_GUARD') != '0'
     for t in tracked:
         p = ROOT / t
+        if guard:
+            parts = PurePosixPath(t.casefold()).parts
+            if (p.suffix.casefold() in {'.iso', '.xbe', '.sav', '.bmp', '.pgd', '.pgc'} or
+                any(part in {'private', 'build', 'upstream', 'disasm-codex-baseline'} for part in parts) or
+                any(parts[i:i+3] == ('src', 'recomp', 'gen') for i in range(len(parts) - 2))):
+                sys.exit(f'prohibited install payload member: {t}')
+            if not p.is_file() or not p.resolve().is_relative_to(ROOT):
+                sys.exit(f'missing or external install payload member: {t}')
         if p.is_file():
             items.append((t, p))
 

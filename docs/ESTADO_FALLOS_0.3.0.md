@@ -1,7 +1,7 @@
 # Estado de los fallos — versión 0.3.0 (rama `integracion/fusion-20261130`)
 
 Estados: **verificado en juego** · **verificado por prueba aislada** · **compilado** (sin prueba propia) ·
-**abierto** · **descartado**.
+**cambio hecho, pendiente de prueba en el juego** · **abierto** · **descartado**.
 
 Todo lo de aquí está en el código integrado y compila en la rama. Una prueba en juego vale **para el exe en el que se
 hizo**: las del motor candidato de 0.3.0 (R) están en «Candidato 0.3.0», al final. Las rutas de evidencia son
@@ -42,7 +42,7 @@ relativas a `%LOCALAPPDATA%\ObiWanRecomp-dev` (privado, no se publica).
 
 | Nivel | Síntoma | Qué se sabe | Qué falta |
 |---|---|---|---|
-| **Jin'ha `L02_1a` (bloqueante)** | al avanzar, la escena 3D se tapa entera de azul o negro; con el HUD encima, durante tramos de 1–100 frames [R] | con los valores del jugador; 460 de 1200 volcados (desde el frame 8000, uno de cada 3) y el vídeo de Daniel. Se concentra en los tramos de más carga (1500–3100 lotes por frame frente a 600–1000; recorrido de órdenes 15–20 ms frente a 6–12): probablemente combate. El HUD queda encima, así que algo a pantalla completa tapa la escena antes del HUD | capturas seguidas con `RECOMP_GPU_INSPECT_EVERY=1` (`_FROM`/`_N`) en un tramo malo para ver qué dibujo la tapa; el mismo recorrido con el motor anterior (`1dff8158`) para saber si es regresión; ¿mismo fallo que Theed? |
+| **Jin'ha `L02_1a` (bloqueante)** | al avanzar, la escena 3D se tapa entera de azul o negro con el HUD encima [R] | 460 de 1200 volcados: 446 negros y 14 azules. El renderizador podía elegir la primera vista de color aunque hubiese otra del mismo tamaño escrita después. Cambio hecho, pendiente de prueba en el juego (`defeeff`). Trazas de pantalla completa, borrados y presentación en `dec2fa8` | capturar el tramo malo y compararlo con `PRESENT_SURFACE_WRITE_ORDER=0`, `FEEDBACK_REUSE=0`, `GPU_SURFACE_TARGET_CACHE=0` y el motor `1dff8158`. La evidencia previa no identifica la capa responsable |
 | Escape `L02_4` | parpadeo ocasional | no aparece en las 180 capturas | mismo encuadre y frames con log de órdenes; referencias en `barrier-flicker-fxaa/msaa/off` |
 | Jin'ha `L02_1a` | losa translúcida vertical en el agua [R] | sale con y sin `FF_GPU`; parece el reflejo de un tronco | probar `RECOMP_FIX_CUBE_REFLECT=0` o comparar con la Xbox |
 | Jin'ha `L02_1a` | bloques pálidos sin textura y fps de 115 a 55–75 [R] | solo con `FF_GPU=1` y simulación a 1000; con los valores del jugador, 120 fps estables | ver si la simulación a 1000 basta para causarlos |
@@ -53,9 +53,9 @@ relativas a `%LOCALAPPDATA%\ObiWanRecomp-dev` (privado, no se publica).
 | Naboo | salto sobre el agua | se trata como lógica del juego | reproducción que lo ligue a otro subsistema |
 | ¿? | destello de la cinemática inicial antes de un nivel | no reproducido | saber en qué nivel o un vídeo |
 | L03 | fallos menores de sombras | mejora parcial | escena fija con `RECOMP_FIX_ZBIAS_FLOAT=0` y `=1` (misma cámara) |
-| Vídeos | «ampliar» recorta un 25 % del cuadro 4:3 | las películas traen franjas dentro del 4:3 | ver qué cintas llenan el 4:3 y si se cortan subtítulos |
+| Vídeos | «ampliar» recorta un 25 % del cuadro 4:3 | «Ajustar» ahora conserva el cuadro completo con la misma clave de perfil. Cambio hecho, pendiente de prueba en el juego (`eaa0a38`, `RECOMP_FIX_MOVIE_SAFE_FIT`) | comparar la misma cinta con subtítulos en 4:3 y 16:9 |
 | Menú | 67–98 fps según carga | ver «Menú» | diseño de copia al publicar |
-| Combate | ~7–8 ms/frame de CPU del juego | perfil C9 | acelerar el código recompilado |
+| Combate | ~7–8 ms/frame de CPU del juego en C9, y parones durante la sesión R | ruta de despacho directo del pushbuffer (`16de539`), caché de shaders por usuario si falta permiso (`10ef3f8`) y traza por frame (`d7bc4b6`, `d3fc877`). Cambios hechos, pendientes de prueba en el juego | medir `title-main` y pushbuffer por separado. Desglosar compilación, espera en Map y presentación con el mismo combate y sin volcado continuo |
 | Traducción | 360 marcadores en 328 direcciones (316 en XGRPH) | pueden ser datos o código no alcanzado | trazas y alcanzabilidad antes de contarlos como fallo |
 
 ## Menú: espera `00370913`

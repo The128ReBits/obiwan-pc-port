@@ -1485,8 +1485,19 @@ static void accion_cargar_perfil(void)
     char interfaz[AJ_VMAX];
     if (!g_h_perfiles || SendMessageW(g_h_perfiles, CB_GETLBTEXT, (WPARAM)SendMessageW(g_h_perfiles, CB_GETCURSEL, 0, 0), (LPARAM)nom) <= 0) return;
     _snwprintf_s(rel, MAX_PATH, _TRUNCATE, L"perfiles\\%s.ini", nom);
-    if (!aj_ruta_ini(g_base, rel, r, MAX_PATH)) return;
-    aj_cargar(r, &tmp);
+    static int protect = -1;
+    if (protect < 0) {
+        const wchar_t *value = _wgetenv(L"RECOMP_FIX_PROFILE_LOAD");
+        protect = !value || value[0] != L'0';
+    }
+    if (!aj_ruta_ini(g_base, rel, r, MAX_PATH)) {
+        if (protect) poner_estado(C_ERROR, T(T_PERFIL_NO_CARGADO), nom);
+        return;
+    }
+    if (aj_cargar(r, &tmp) <= 0 && protect) {
+        poner_estado(C_ERROR, T(T_PERFIL_NO_CARGADO), nom);
+        return;
+    }
     limpiar_conf(&tmp);
     strcpy_s(interfaz, AJ_VMAX, g_conf.val[ii]);
     memcpy(g_conf.val, tmp.val, sizeof g_conf.val);

@@ -303,6 +303,7 @@ TX(T_SEC_PERFILES,      "Perfiles", "Profiles")
 TX(T_PERFIL_NOMBRE,     "Nombre del perfil", "Profile name")
 TX(T_GUARDAR_PERFIL,    "Guardar como perfil", "Save as profile")
 TX(T_CARGAR_PERFIL,     "Cargar perfil", "Load profile")
+TX(T_PERFIL_NO_CARGADO, "No se pudo leer el perfil «%ls». Tus ajustes siguen activos.", "Could not read the profile “%ls”. Your current settings are still active.")
 #ifdef OBIWAN_FUSION
 TX(T_PERFIL_AYUDA, "Guarda un perfil para conservar estos ajustes. Carga el perfil que quieras usar antes de jugar.", "Save a profile to keep these settings. Load the profile you want before playing.")
 #else

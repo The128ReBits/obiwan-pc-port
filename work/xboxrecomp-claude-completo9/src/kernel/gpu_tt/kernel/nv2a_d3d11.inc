@@ -581,6 +581,22 @@ static GSurf *gsurf_find(uint32_t base, int depth)
     return NULL;
 }
 
+static GSurf *gsurf_present_view(uint32_t base)
+{
+    GSurf *first = gsurf_find(base, 0), *latest = first;
+    static int enabled = -1;
+    if (enabled < 0) enabled = xbox_RecompFix("PRESENT_SURFACE_WRITE_ORDER");
+    if (!enabled || !first) return first;
+    /* A second colour format at the same guest address can have its own
+     * target slot. For identically sized views, present the latest contents
+     * written there. A differently sized view can be an offscreen pass. */
+    for (GSurf *candidate = first + 1; candidate < g_surf + GSURF_MAX; ++candidate)
+        if (candidate->tex && !candidate->is_depth && candidate->base == base &&
+            candidate->w == first->w && candidate->h == first->h && candidate->rw > latest->rw)
+            latest = candidate;
+    return latest;
+}
+
 /* testing (RECOMP_SURF_LOG): does a texture lie inside a render target */
 static int gsurf_near(uint32_t off)
 {
@@ -4499,7 +4515,7 @@ static void gpu_present(uint32_t base, uint32_t pitch)
     gpu_mb_flush();
     hud_frame_end();   /* this frame's HUD pieces, grouped (hud_wide_x) */
     HWND hwnd = xbox_FramebufferHwnd();
-    GSurf *s = gsurf_find(base, 0);
+    GSurf *s = gsurf_present_view(base);
     D3D11_VIEWPORT vp;
     RECT rc;
     /* Frame dumps read the GPU's picture back into guest memory; only on

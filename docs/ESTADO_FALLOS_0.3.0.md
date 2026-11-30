@@ -4,7 +4,7 @@ Estados: **verificado en juego** · **verificado por prueba aislada** · **compi
 **abierto** · **descartado**.
 
 Todo lo de aquí está en el código integrado y compila en la rama. Una prueba en juego vale **para el exe en el que se
-hizo**: ninguna se ha repetido todavía con el motor candidato de 0.3.0 (hash al final). Las rutas de evidencia son
+hizo**: las del motor candidato de 0.3.0 (R) están en «Candidato 0.3.0», al final. Las rutas de evidencia son
 relativas a `%LOCALAPPDATA%\ObiWanRecomp-dev` (privado, no se publica).
 
 ## Motores citados
@@ -15,7 +15,7 @@ relativas a `%LOCALAPPDATA%\ObiWanRecomp-dev` (privado, no se publica).
 | F2 | `8a32b8d3…ef6f` | `Fusion-Rendimiento-20261130`: el motor **medido en juego** |
 | F3 | `3b165bc7…0483` | `Fusion-Rendimiento-20261130`: empaquetado después, con la caché de superficies |
 | F4 | `284ac127…f3e9` | `Fusion-Investigacion-20261130`: última de Codex, IPO+PGO, **verificada con el juego cerrado** |
-| **R** | `a179f69d…780c` | candidato 0.3.0: compilado desde limpio el 30-11 en la rama, sin IPO/PGO; **sin pruebas en juego todavía** |
+| **R** | `a179f69d…780c` | candidato 0.3.0: compilado desde limpio el 30-11 en la rama, sin IPO/PGO; sesión de juego el 30-11 (ver «Candidato 0.3.0») |
 | C9 | (completo-9, 25-11) | pruebas de Claude: `docs/CLAUDE_rendimiento_y_fallos_2026-11-25.md` y su historial |
 
 ## Arreglados
@@ -43,6 +43,8 @@ relativas a `%LOCALAPPDATA%\ObiWanRecomp-dev` (privado, no se publica).
 | Nivel | Síntoma | Qué se sabe | Qué falta |
 |---|---|---|---|
 | Escape `L02_4` | parpadeo ocasional | no aparece en las 180 capturas | mismo encuadre y frames con log de órdenes; referencias en `barrier-flicker-fxaa/msaa/off` |
+| Jin'ha `L02_1a` | con `FF_GPU=1`: bloques planos sin textura, losa translúcida, fps de 115 a 55–75 [R] | con los valores del jugador, 120 fps estables | mismo encuadre con `FF_GPU=1` y `=0` |
+| Sombras | solo la de Obi-Wan con el valor por defecto (`sombras_personajes` = 1) | el ajuste llega a 16 | decidir el valor por defecto y probar el coste |
 | Jin'ha `L02_1a` | cascada verde o pixelada (Obi Comp #7) | material en `release-visual-jinha`, `waterfall-capture-a` | mismo ángulo; ver si falla la textura, el shader o la composición |
 | Theed `L01_1` | escena blanca o azul hacia los 20 s (pruebas de panorámica) | capturas en `release-visual-theed` a 4K | repetir el recorrido original |
 | Naboo `L03_6a` | borde duro del agua frente a la escalera | la ruta del cubemap se ejecuta | F12 en ese punto |
@@ -88,5 +90,23 @@ cámara, escena, ajustes y exe, y dar tiempos de frame con percentiles, no solo 
 ## Candidato 0.3.0
 
 Motor y lanzador compilados desde limpio en la rama, sin IPO ni PGO, tras regenerar el C desde el XBE USA. Es el motor R; los hashes
-completos están en `NOTAS_0.3.0.md`. Antes de publicar falta una sesión de juego con este exe: Escape, Battle Royale (una vez),
-Theed, Jin'ha, Naboo, menú, cinemáticas y transiciones.
+completos están en `NOTAS_0.3.0.md`.
+
+Sesión de juego del 30-11 con el motor R (arranque por menú con el guardado de pruebas, bot de mando, ventana
+1280×960, sin perfil de ajustes). Tiempos solo del proceso del nivel, tras el relanzamiento:
+
+| Nivel | Ajustes de la prueba | Tiempo en nivel | fps | p50 / p99 / máx (ms) | > 33 ms | Imagen | FATAL |
+|---|---|---|---|---|---|---|---|
+| Escape `L02_4` | `FF_GPU=1`, simulación 1000 | 71 s | 260–500 | 2,9 / 5,6 / 141,7 | 1 | sin triángulos rojos; sombra de Obi-Wan bien | 0 |
+| Theed `L01_1` | `FF_GPU=1`, simulación 1000 | 39 s | 50–150 | 6,2 / 21,7 / 101,2 | 5 | el bot muere («Mission Failed»); caídas a ~50 fps en los s 4–5 y 8–10 | 0 |
+| Jin'ha `L02_1a` | `FF_GPU=1`, simulación 1000 | 69 s | 115 → 55–75 | 9,1 / 21,3 / 113,3 | 5 | bloques planos verde pálido sin textura tras el árbol; losa translúcida vertical sobre el agua; Daniel vio cortes, parpadeos y bajadas | 0 |
+| Jin'ha `L02_1a` | **por defecto** (`FF_GPU=0`, simulación 120) | 69 s | 120 estables desde el s 10 | 8,6 / 13,7 / 134,9 | 2 | sin la losa ni los bloques en las capturas, **pero otro encuadre** | 0 |
+| Naboo `L03_6a` | `FF_GPU=1`, simulación 1000 | 6 s | — | 4,1 / 22,5 / 23,4 | 0 | muy poco tiempo en el nivel | 0 |
+| Battle Royale `SA_09` | defecto del arnés | ~3 s | — | 5,9 / 13,7 / 20,0 | 0 | muy poco tiempo en el nivel; ejecutado una sola vez | 0 |
+
+- Estable: 0 FATAL en todo. El arnés de niveles activaba `RECOMP_FIX_FF_GPU=1` (experimental, apagado para el
+  jugador) y simulación a 1000; con los valores del jugador Jin'ha no se degrada. Hay que repetir el mismo encuadre
+  con `FF_GPU=1` y `=0` para atribuir los errores de imagen a esa ruta.
+- Sombras: solo Obi-Wan tiene sombra porque `sombras_personajes` vale 1 por defecto y la prueba no carga perfil.
+- Falta: Naboo y Battle Royale jugados de verdad, menú, cinemáticas, transiciones y el flujo de una ventana
+  (`Obi-Wan.exe`: ajustes → juego → ajustes).

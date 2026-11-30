@@ -27,7 +27,7 @@ the game and generate that code locally from your own legally obtained copy.
 |---|---|---|
 | `work/obiwan-claude-completo/` | Title project: launcher `main.c`, title fixes, generator tools | GPL-3.0-only (based on [soltros/obiwan-recomp](https://github.com/soltros/obiwan-recomp)) |
 | `work/xboxrecomp-claude-completo9/` | Runtime: Xbox kernel, NV2A → D3D11, APU, input | MIT ([xboxrecomp](work/xboxrecomp-claude-completo9/README.md) by sp00nz); xemu-derived APU/NV2A files are LGPL-2.1+, see its `NOTICE` |
-| `tools/` | Windows build scripts, launcher (`Jugar Obi-Wan`) and settings tool (`Configurar Obi-Wan`) | GPL-3.0-only |
+| `tools/` | Windows build scripts and `Obi-Wan.exe` (settings and game in one window) | GPL-3.0-only |
 | `docs/` | Investigation notes (Spanish) | — |
 
 Runtime switches are environment variables `RECOMP_FIX_<NAME>` (on by default, `=0` turns a fix off) plus opt-in
@@ -60,7 +60,8 @@ To build the installer yourself: `tools\build_setup_obiwan.cmd` (needs MSVC 2022
 3. Download this repository (Code → Download ZIP), unzip it and run **`Instalar Obi-Wan.cmd`**. Pick your ISO.
    It extracts the game files to `private\game\usa`, translates the game code to C and compiles everything
    (about 4 GB of free disk space). Nothing is written to your ISO.
-4. Play with **`Jugar Obi-Wan.exe`**; settings in **`Configurar Obi-Wan.exe`**.
+4. Open **`Obi-Wan.exe`**: settings and game in the same window. (`Jugar Obi-Wan.exe` and `Configurar Obi-Wan.exe`
+   are still built for old shortcuts.)
 
 Optional: put SDL2 source (tag `release-2.32.10`) in `upstream\SDL2` before step 3 for non-Xbox gamepads; without
 it only XInput (Xbox-style) gamepads and the keyboard work.
@@ -71,7 +72,8 @@ it only XInput (Xbox-style) gamepads and the keyboard work.
 2. Generate the title C into `work/obiwan-claude-completo/src/recomp/gen/` from your own `default.xbe` with
    `work/obiwan-claude-completo/tools/generate_obiwan.py` (see that folder's README).
 3. `tools\build_claude_completo9.cmd` → `build\obiwan-claude-completo-9\obiwan_recomp.exe`.
-4. Optional: `tools\build_lanzador_obiwan_completo9.cmd` and `tools\build_configurador_obiwan.cmd`.
+4. `tools\build_obiwan_fusion.cmd` → `Obi-Wan.exe` (settings + game, one window). Optional: the separate
+   `tools\build_lanzador_obiwan_completo9.cmd` and `tools\build_configurador_obiwan.cmd`.
 
 ## Credits
 
@@ -128,7 +130,8 @@ instaladas* para desinstalarlo. Para el juego hacen falta unos 4 GB libres.
 3. Descarga este repositorio (Code → Download ZIP), descomprímelo y abre **`Instalar Obi-Wan.cmd`**. Elige tu ISO.
    Extrae el juego en `private\game\usa`, traduce el código del juego a C y lo compila todo (hacen falta unos 4 GB
    libres). Tu ISO no se modifica.
-4. Juega con **`Jugar Obi-Wan.exe`**; los ajustes están en **`Configurar Obi-Wan.exe`**.
+4. Abre **`Obi-Wan.exe`**: ajustes y juego en la misma ventana. (`Jugar Obi-Wan.exe` y `Configurar Obi-Wan.exe`
+   se siguen compilando para los accesos directos antiguos.)
 
 Opcional: si pones el código de SDL2 (etiqueta `release-2.32.10`) en `upstream\SDL2` antes del paso 3, funcionan
 también mandos que no son de Xbox; sin él, solo mandos XInput (tipo Xbox) y teclado.

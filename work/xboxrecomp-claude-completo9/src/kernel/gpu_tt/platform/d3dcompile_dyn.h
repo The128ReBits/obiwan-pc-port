@@ -17,6 +17,26 @@ static PFN_tt_D3DCompile s_d3dcompile;
 typedef HRESULT (WINAPI *PFN_tt_D3DCreateBlob)(SIZE_T, ID3DBlob **);
 static PFN_tt_D3DCreateBlob s_d3dcreateblob;
 static const char *s_d3dcompiler_name = "";
+static long long s_stall_shader_ticks, s_stall_compile_ticks;
+static unsigned s_stall_shader_misses;
+
+static int tt_stall_trace_on(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *value = getenv("RECOMP_FIX_GPU_STALL_TRACE");
+        enabled = value && value[0] == '1';
+    }
+    return enabled;
+}
+
+static long long tt_stall_clock(void)
+{
+    LARGE_INTEGER tick = {0};
+    if (tt_stall_trace_on()) QueryPerformanceCounter(&tick);
+    return tick.QuadPart;
+}
+
 static int d3dcompiler_load(void)
 {
     static int tried;
@@ -123,6 +143,7 @@ static HRESULT tt_D3DCompile(LPCVOID src, SIZE_T n, LPCSTR name, const D3D_SHADE
     LARGE_INTEGER start = {0};
     int cached;
     HRESULT hr;
+    long long shader_start = tt_stall_clock();
     if (!d3dcompiler_load()) { if (code) *code = NULL; if (err) *err = NULL; return E_NOTIMPL; }
     if (log_cache < 0) {
         const char *setting = getenv("RECOMP_SHADER_CACHE_LOG");
@@ -162,6 +183,7 @@ static HRESULT tt_D3DCompile(LPCVOID src, SIZE_T n, LPCSTR name, const D3D_SHADE
                         *code = b;
                         if (err) *err = NULL;
                         if (log_cache) fprintf(stderr, "  [SHADERCACHE] hit %s %s\n", name ? name : "", entry ? entry : "");
+                        if (shader_start) s_stall_shader_ticks += tt_stall_clock() - shader_start;
                         return S_OK;
                     }
                 }
@@ -170,7 +192,12 @@ static HRESULT tt_D3DCompile(LPCVOID src, SIZE_T n, LPCSTR name, const D3D_SHADE
             CloseHandle(fh);
         }
     }
+    long long compile_start = tt_stall_clock();
     hr = s_d3dcompile(src, n, name, defs, inc, entry, target, f1, f2, code, err);
+    if (compile_start) {
+        s_stall_compile_ticks += tt_stall_clock() - compile_start;
+        ++s_stall_shader_misses;
+    }
     if (log_cache) {
         LARGE_INTEGER end, frequency;
         QueryPerformanceCounter(&end);
@@ -196,6 +223,7 @@ static HRESULT tt_D3DCompile(LPCVOID src, SIZE_T n, LPCSTR name, const D3D_SHADE
             }
         } else if (log_cache) fprintf(stderr, "  [SHADERCACHE] could not write %ls\n", tmp);
     }
+    if (shader_start) s_stall_shader_ticks += tt_stall_clock() - shader_start;
     return hr;
 }
 #define D3DCompile tt_D3DCompile

@@ -94,6 +94,32 @@ extern int xbox_RecompFix(const char *name);
 /* (Claude completo-9) pushbuffer segments the title kicked off (xbox_memory_layout.c) */
 volatile long g_pb_segments;
 
+static void gpu_stall_frame(unsigned frame)
+{
+    if (!tt_stall_trace_on()) return;
+    extern volatile long long g_perf_rt_ticks, xbox_perf_wait_ticks;
+    extern long long g_perf_rt_begin;
+    static LARGE_INTEGER frequency;
+    static long long previous, previous_walk, previous_present, previous_wait;
+    if (!frequency.QuadPart) QueryPerformanceFrequency(&frequency);
+    long long now = tt_stall_clock();
+    long long walk = g_perf_rt_ticks + (g_perf_rt_begin ? now - g_perf_rt_begin : 0);
+    long long present = g_perf_present_ticks;
+    long long wait = xbox_perf_wait_ticks;
+    double ms = 1000.0 / frequency.QuadPart;
+    if (previous && (now - previous) * ms >= 100.0)
+        fprintf(stderr, "  [GPUSTALL] frame %u %.2f ms walk_inclusive %.2f shader_total %.2f compile %.2f (%u calls) map %.2f present_and_cap %.2f title_gpu_wait %.2f\n",
+                frame, (now - previous) * ms, (walk - previous_walk) * ms,
+                s_stall_shader_ticks * ms, s_stall_compile_ticks * ms, s_stall_shader_misses,
+                g_stall_map_ticks * ms, (present - previous_present) * ms, (wait - previous_wait) * ms);
+    previous = now;
+    previous_walk = walk;
+    previous_present = present;
+    previous_wait = wait;
+    g_stall_map_ticks = s_stall_shader_ticks = s_stall_compile_ticks = 0;
+    s_stall_shader_misses = 0;
+}
+
 static void gpu_report_timing(void)
 {
     static int enabled = -1;
@@ -426,6 +452,7 @@ void nv2a_gpu_tt_present(void)
         d0 = s_gpu.draws;
     }
     if (g_present_n == frame) return;
+    gpu_stall_frame(frame);
     gpu_report_timing();
     if (ft_on()) ft_frame();
     if (g_inspect_frame == frame) {

@@ -150,6 +150,15 @@ static int g_aniso = -1, g_mips = -1;
 #include "../video/gfx_menu.h"
 static long g_gfx_seen = 1;
 static volatile long long g_perf_present_ticks;   /* (1.9.3) time in Present, for [PERF] */
+static long long g_stall_map_ticks;
+
+static HRESULT gpu_map(ID3D11Resource *res, D3D11_MAP mode, UINT flags, D3D11_MAPPED_SUBRESOURCE *mapping)
+{
+    long long start = tt_stall_clock();
+    HRESULT hr = ID3D11DeviceContext_Map(g_ctx, res, 0, mode, flags, mapping);
+    if (start) g_stall_map_ticks += tt_stall_clock() - start;
+    return hr;
+}
 static int g_tear;   /* (1.9.3) the swap chain may tear: with vsync off, frames go out at once */
 static int g_aa_on = -1, g_vsync_on = -1, g_stretch_on = -1, g_hwvp_user = 1;
 
@@ -1678,7 +1687,7 @@ static UINT gpu_upload_ranges(ID3D11Buffer **buf, UINT *cap, UINT *pos, UINT bin
     if (per_draw < 0) per_draw = getenv("RECOMP_GPU_DISCARD") != NULL;   /* wined3d maps NO_OVERWRITE slowly */
     at = (*pos + align - 1) / align * align;
     if (at > *cap - total || per_draw) { at = 0; mode = D3D11_MAP_WRITE_DISCARD; }
-    if (FAILED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)*buf, 0, mode, 0, &ms)))
+    if (FAILED(gpu_map((ID3D11Resource *)*buf, mode, 0, &ms)))
         return 0xFFFFFFFFu;
     memcpy((char *)ms.pData + at, data, bytes);
     if (tail_bytes) memcpy((char *)ms.pData + at + bytes, tail, tail_bytes);
@@ -2986,7 +2995,7 @@ static void gpu_batch_hw(HwVp *hv, uint32_t nverts)
         if (wl && mode == D3D11_MAP_WRITE_DISCARD) fprintf(stderr, "  [WRAPLOG] draws %u old path\n", s_gpu.draws); }
     ib_at = vb_at + vbytes;            /* (a multiple of 16: 4-aligned) */
     PT_T0(pt_f0);
-    if (FAILED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_vix, 0, mode, 0, &ms))) return;
+    if (FAILED(gpu_map((ID3D11Resource *)g_vix, mode, 0, &ms))) return;
     if (hv->nin) {
         float *dst = (float *)((char *)ms.pData + vb_at);
         uint32_t i;
@@ -3261,8 +3270,8 @@ static int gpu_mb_begin(uint32_t vneed, uint32_t inum)
             fprintf(stderr, "  [WRAPLOG] draws %u vring %d (pos %u) iring %d (pos %u)\n", s_gpu.draws,
                     md == D3D11_MAP_WRITE_DISCARD, g_vix_pos, mdi == D3D11_MAP_WRITE_DISCARD, g_ixr_pos);
     }
-    if (FAILED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_vix, 0, md, 0, &mv))) return 0;
-    if (FAILED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_ixr, 0, mdi, 0, &mi))) {
+    if (FAILED(gpu_map((ID3D11Resource *)g_vix, md, 0, &mv))) return 0;
+    if (FAILED(gpu_map((ID3D11Resource *)g_ixr, mdi, 0, &mi))) {
         ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_vix, 0);
         return 0;
     }
@@ -4137,7 +4146,7 @@ static void gpu_readback(uint32_t base, uint32_t pitch)
         gpu_copy_scaled(s->srv, s->pw, s->ph, s->pw, s->ph, g_one_rtv, s->w, s->h);
         ID3D11DeviceContext_CopySubresourceRegion(g_ctx, (ID3D11Resource *)st, 0, 0, 0, 0, (ID3D11Resource *)g_one_tex, 0, &b);
     }
-    if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &ms))) {
+    if (SUCCEEDED(gpu_map((ID3D11Resource *)st, D3D11_MAP_READ, 0, &ms))) {
         uint8_t *m = (uint8_t *)xbox_GetMemoryOffset() + base;
         for (y = 0; y < s->h; y++)
             memcpy(m + (size_t)y * pitch, (uint8_t *)ms.pData + (size_t)y * ms.RowPitch, w);
@@ -4441,7 +4450,7 @@ static void gpu_zprobe(GSurf *c)
     if (g_zp_k >= 2) {
         D3D11_MAPPED_SUBRESOURCE m;
         ID3D11Resource *r = (ID3D11Resource *)g_zp_st[(g_zp_k - 2) % 3];
-        if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, r, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) {
+        if (SUCCEEDED(gpu_map(r, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) {
             const float *f = (const float *)m.pData;
             for (i = 0; i < 4; i++) xbox_zprobe_res[i] = f[i];
             xbox_zprobe_seq++;
@@ -4823,7 +4832,7 @@ static void gpu_present(uint32_t base, uint32_t pitch)
                     td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ; td.MiscFlags = 0;
                     if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &st))) {
                         ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)st, (ID3D11Resource *)bb);
-                        if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &ms))) {
+                        if (SUCCEEDED(gpu_map((ID3D11Resource *)st, D3D11_MAP_READ, 0, &ms))) {
                             char nm[260]; FILE *o; uint32_t y;
                             int len;
                             if (inspect) {

@@ -1575,12 +1575,18 @@ int xbox_ObiWanSubmitPushbuffer(uint32_t flush, uint32_t put_register, uint32_t 
     return 1;
 }
 
+#ifdef _WIN32
+/* Accessed on the pushbuffer thread, including presents nested inside a walk. */
+long long g_perf_rt_begin;
+#endif
+
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
     volatile uint32_t *regs = (volatile uint32_t *)param;
 #ifdef _WIN32
     const char *timing = getenv("RECOMP_GPU_TIMING");
-    int measure = timing && timing[0] == '1';
+    const char *trace = getenv("RECOMP_FIX_GPU_STALL_TRACE");
+    int measure = (timing && timing[0] == '1') || (trace && trace[0] == '1');
     extern volatile long long g_perf_rt_ticks;
 #endif
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
@@ -1673,7 +1679,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 
 #ifdef _WIN32
                     LARGE_INTEGER t0, t1;
-                    if (measure) QueryPerformanceCounter(&t0);
+                    if (measure) {
+                        QueryPerformanceCounter(&t0);
+                        g_perf_rt_begin = t0.QuadPart;
+                    }
                     {   /* (Claude completo-7) RECOMP_PROF=1: this thread walks the pushbuffer */
                         extern void xbox_ProfRegisterSelf(const char *name);
                         static int prof_reg;
@@ -1735,6 +1744,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                     if (measure) {
                         QueryPerformanceCounter(&t1);
                         g_perf_rt_ticks += t1.QuadPart - t0.QuadPart;
+                        g_perf_rt_begin = 0;
                     }
 #endif
                     /* Periodic, because what the title submits at init is not

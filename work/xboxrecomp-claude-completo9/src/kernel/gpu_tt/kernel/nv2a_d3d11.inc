@@ -122,6 +122,16 @@ static int gpu_frame_log_on(void)
     return g_present_n == g_inspect_frame || (frame >= 0 && g_present_n == (unsigned)frame);
 }
 static uint32_t g_frame_b0;   /* (Obi-Wan port, testing) s_3d.batches at the last present */
+
+static int gpu_overlay_trace(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *value = getenv("RECOMP_FIX_OVERLAY_TRACE");
+        enabled = value && value[0] == '1' && xbox_RecompFix("OVERLAY_TRACE");
+    }
+    return enabled && gpu_frame_log_on();
+}
 /* Only frame-sized targets are drawn larger: the 128/256-pixel offscreen
  * passes (reflections, shadows, lava, glow) gain little from it and would
  * cost the square of the scale in fill. */
@@ -3798,6 +3808,26 @@ static void gpu_batch(void)
         }
     }
 cpu_verts_ready:
+    if (gpu_overlay_trace() && s_3d.color_mask && s_gpu.clip_w >= 320 &&
+        s_gpu.clip_h >= 200 && g_nidx <= 24) {
+        float xmin = INFINITY, xmax = -INFINITY, ymin = INFINITY, ymax = -INFINITY;
+        float amin = INFINITY, amax = -INFINITY;
+        for (i = 0; i < g_nidx; ++i) {
+            const GVert *v = &g_verts[g_idx[i]];
+            if (v->p[3] <= 0.0f) continue;
+            float x = v->p[0] / v->p[3], y = v->p[1] / v->p[3];
+            xmin = fminf(xmin, x); xmax = fmaxf(xmax, x);
+            ymin = fminf(ymin, y); ymax = fmaxf(ymax, y);
+            amin = fminf(amin, v->d0[3]); amax = fmaxf(amax, v->d0[3]);
+        }
+        if (xmin <= s_gpu.clip_x + 2.0f && xmax >= s_gpu.clip_x + s_gpu.clip_w - 2.0f &&
+            ymin <= s_gpu.clip_y + 2.0f && ymax >= s_gpu.clip_y + s_gpu.clip_h - 2.0f)
+            fprintf(stderr, "  [FOVERLAY] frame %u draw %u target %08X bounds %g,%g-%g,%g vertex_alpha %g..%g blend %u %04X/%04X constant %08X depth %u stencil %u\n",
+                    g_present_n, s_3d.batches - g_frame_b0, g_cur_rt->base,
+                    xmin, ymin, xmax, ymax, amin, amax, s_gpu.blend_enable,
+                    s_gpu.blend_sfactor, s_gpu.blend_dfactor, s_3d.blend_color,
+                    s_3d.depth_test, s_3d.stencil_test);
+    }
     {
         static int nul = -1;   /* RECOMP_GPU_NULL: measure the CPU side alone */
         if (nul < 0) nul = getenv("RECOMP_GPU_NULL") != NULL;
@@ -3991,6 +4021,10 @@ static void gpu_clear(uint32_t param)
     }
     if (zflags || color_flags) {
         uint32_t c = s_gpu.clear_color;
+        if (color_flags && gpu_overlay_trace())
+            fprintf(stderr, "  [FCOLORCLEAR] frame %u draw %u target %08X color %08X mask %02X full %d rect %ld,%ld-%ld,%ld\n",
+                    g_present_n, s_3d.batches - g_frame_b0, g_cur_rt->base, c, color_flags,
+                    full, rect.left, rect.top, rect.right, rect.bottom);
         float col[4] = { ((c >> 16) & 0xFF) / 255.0f, ((c >> 8) & 0xFF) / 255.0f,
                          (c & 0xFF) / 255.0f, (c >> 24) / 255.0f };
         if (color_flags == 0xF0 && full) {
@@ -4472,6 +4506,15 @@ static void gpu_present(uint32_t base, uint32_t pitch)
         if (k++ % every == 0) gpu_readback(base, pitch);
     }
     if (!hwnd || !s) return;
+    if (gpu_overlay_trace()) {
+        for (int i = 0; i < GSURF_MAX; ++i) {
+            const GSurf *candidate = &g_surf[i];
+            if (candidate->tex && candidate->base == base && !candidate->is_depth)
+                fprintf(stderr, "  [FPRESENTSURF] frame %u base %08X slot %d selected %d fmt %X %ux%u write %llu\n",
+                        frame, base, i, candidate == s, candidate->format, candidate->w,
+                        candidate->h, (unsigned long long)candidate->rw);
+        }
+    }
     gsurf_sync_from_mem(s);
     gsurf_resolve(s);   /* (MSAA: the picture from its samples) */
     gpu_zprobe(s);

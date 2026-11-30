@@ -53,22 +53,60 @@ static unsigned long long tt_sc_mix(unsigned long long h, const void *p, size_t 
     for (i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
     return h;
 }
+static int tt_sc_writable_dir(const wchar_t *dir)
+{
+    DWORD attr;
+    HANDLE access;
+    if (!CreateDirectoryW(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+        return 0;
+    attr = GetFileAttributesW(dir);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY))
+        return 0;
+    access = CreateFileW(dir, FILE_ADD_FILE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (access == INVALID_HANDLE_VALUE) return 0;
+    CloseHandle(access);
+    return 1;
+}
+
 static int tt_sc_path(unsigned long long key, wchar_t *out, size_t cap)
 {
     static wchar_t dir[MAX_PATH + 16];
     static int state;   /* 0 not tried, 1 ready, -1 off */
     if (!state) {
         const char *e = getenv("RECOMP_SHADER_CACHE");
+        const char *fix = getenv("RECOMP_FIX_SHADER_CACHE_PATH");
+        int fallback = !fix || fix[0] != '0';
         DWORD n;
         wchar_t *sl;
         state = -1;
-        if (!(e && e[0] == '0') && (n = GetModuleFileNameW(NULL, dir, MAX_PATH)) > 0 && n < MAX_PATH) {
+        if (e && e[0] == '0') return 0;
+        if ((n = GetModuleFileNameW(NULL, dir, MAX_PATH)) > 0 && n < MAX_PATH) {
             sl = wcsrchr(dir, L'\\');
             if (sl) {
                 wcscpy(sl + 1, L"shadercache");
-                CreateDirectoryW(dir, NULL);
-                if (GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES) state = 1;
+                if (fallback) {
+                    if (tt_sc_writable_dir(dir)) state = 1;
+                } else {
+                    CreateDirectoryW(dir, NULL);
+                    if (GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES) state = 1;
+                }
             }
+        }
+        if (state < 0 && fallback) {
+            const wchar_t *local = _wgetenv(L"LOCALAPPDATA");
+            if (local && *local && wcslen(local) + 32 < sizeof dir / sizeof dir[0]) {
+                wcscpy(dir, local);
+                wcscat(dir, L"\\ObiWanRecomp-dev");
+                CreateDirectoryW(dir, NULL);
+                wcscat(dir, L"\\shadercache");
+                if (tt_sc_writable_dir(dir)) state = 1;
+            }
+        }
+        e = getenv("RECOMP_SHADER_CACHE_LOG");
+        if (e && e[0] == '1') {
+            if (state > 0) fprintf(stderr, "  [SHADERCACHE] directory %ls\n", dir);
+            else fprintf(stderr, "  [SHADERCACHE] no writable cache directory\n");
         }
     }
     if (state < 0) return 0;
@@ -145,14 +183,18 @@ static HRESULT tt_D3DCompile(LPCVOID src, SIZE_T n, LPCSTR name, const D3D_SHADE
         wchar_t tmp[MAX_PATH + 80];
         HANDLE fh;
         DWORD put = 0, sz = (DWORD)(*code)->lpVtbl->GetBufferSize(*code);
-        _snwprintf(tmp, sizeof tmp / sizeof tmp[0], L"%ls.%lu.tmp", path, (unsigned long)GetCurrentThreadId());
+        _snwprintf(tmp, sizeof tmp / sizeof tmp[0], L"%ls.%lu.%lu.tmp", path,
+                   (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId());
         tmp[sizeof tmp / sizeof tmp[0] - 1] = 0;
         fh = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
         if (fh != INVALID_HANDLE_VALUE) {
             BOOL ok = WriteFile(fh, (*code)->lpVtbl->GetBufferPointer(*code), sz, &put, NULL) && put == sz;
             CloseHandle(fh);
-            if (!ok || !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(tmp);
-        }
+            if (!ok || !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
+                if (log_cache) fprintf(stderr, "  [SHADERCACHE] could not publish %ls\n", path);
+                DeleteFileW(tmp);
+            }
+        } else if (log_cache) fprintf(stderr, "  [SHADERCACHE] could not write %ls\n", tmp);
     }
     return hr;
 }

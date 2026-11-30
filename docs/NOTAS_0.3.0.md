@@ -102,8 +102,16 @@ and capstone 5.0.9 (BSD) with their licenses. Ideas from Star Wars: Obi Comp cre
 
 ## Hashes (SHA-256)
 
-Se rellenan con los binarios finales / filled in with the final binaries:
+El instalador se publica con `SHA256SUMS.txt` al lado / the installer is published with `SHA256SUMS.txt` next to it.
+Los exe que compila el instalador en cada PC no son idénticos byte a byte (marca de tiempo del enlazador) / the exes
+the installer builds on each PC are not byte-identical (linker timestamp).
+
+Compilación de referencia de esta versión / reference build of this version (rama/branch `integracion/fusion-20261130`,
+C regenerado desde el XBE USA, sin IPO/PGO / C regenerated from the USA XBE, no IPO/PGO):
 
 | Archivo / File | SHA-256 |
 |---|---|
-| `Instalar-Obi-Wan.exe` | *pendiente / pending* |
+| `build/obiwan-claude-completo-9/obiwan_recomp.exe` | `a179f69d7346326a05e06fd3cb994bdf1b382dafdb19e0bb2dfe2f591088780c` |
+| `Obi-Wan.exe` | `d9942af56c8ae06d405515a0e8950cef5e49f20fc2322daa0796d53fc6e1fc34` |
+| `Jugar Obi-Wan.exe` | `10af69cede7d3bf8edad7c117935bb9c93aad8867b51bc24959481fc83e71e0a` |
+| `Configurar Obi-Wan.exe` | `58da0f05a924967f83e972336987722b8631d9b5c040a0d4813a9b655ceafdd6` |

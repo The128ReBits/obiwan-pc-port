@@ -1039,6 +1039,40 @@ void mcpx_apu_pace_rendered(MCPXAPUState *d)
     d->next_frame_time_us += EP_FRAME_US;
 }
 
+/* (Claude completo) Wait in VP-frame slices and retire switched-off voices
+ * between them (mcpx_apu_vp_idle_scan). On by default since 2026-11-30
+ * (d24: 31.6 -> ~88 fps, no audio underruns); RECOMP_APU_IDLE_SCAN=0 turns
+ * it off. */
+#define VP_FRAME_US 667                 /* 32 / 48000 s */
+static unsigned s_idle_scan_traps;
+
+static int apu_idle_scan_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_APU_IDLE_SCAN");
+        on = !(e && *e == '0');
+        if (!on) {
+            fprintf(stderr, "[APU] idle-voice scan between bursts off"
+                            " (RECOMP_APU_IDLE_SCAN=0)\n");
+            fflush(stderr);
+        }
+    }
+    return on;
+}
+
+static void apu_idle_scan(MCPXAPUState *d)
+{
+    if (!mcpx_apu_vp_idle_scan(d))
+        return;
+    s_idle_scan_traps++;
+    if (d->set_irq) {
+        update_irq(d);
+        d->set_irq = false;
+    }
+    apu_deliver_irq(d);
+}
+
 static void apu_wait_period(MCPXAPUState *d, HANDLE timer, int64_t wait_us)
 {
 #ifdef _WIN32
@@ -1047,12 +1081,17 @@ static void apu_wait_period(MCPXAPUState *d, HANDLE timer, int64_t wait_us)
         /* Recheck pause/exit at least once per EP period. A condition wait
          * for 6 ms can take a full 15.6 ms Windows tick without a timer. */
         int64_t slice_us = wait_us < EP_FRAME_US ? wait_us : EP_FRAME_US;
+        int scan = apu_idle_scan_on();
+        if (scan && slice_us > VP_FRAME_US)
+            slice_us = VP_FRAME_US;
         due.QuadPart = -slice_us * 10;
         if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
             DWORD result;
             qemu_mutex_unlock(&d->lock);
             result = WaitForSingleObject(timer, INFINITE);
             qemu_mutex_lock(&d->lock);
+            if (scan)
+                apu_idle_scan(d);
             if (result == WAIT_OBJECT_0) return;
         }
     }
@@ -1143,9 +1182,10 @@ static void apu_irq_stats_line(void)
     if (now < s_irq_next_ns)
         return;
     if (s_irq_next_ns)
-        fprintf(stderr, "[APU-IRQ] traps %u se_frames %u fe-trapped-frames %u underruns %u\n",
+        fprintf(stderr, "[APU-IRQ] traps %u se_frames %u fe-trapped-frames %u underruns %u idle-scan-traps %u\n",
                 apu_irq_stats.traps, apu_irq_stats.se_frames,
-                apu_irq_stats.fe_trapped_frames, xa2_underruns());
+                apu_irq_stats.fe_trapped_frames, xa2_underruns(),
+                s_idle_scan_traps);
     s_irq_next_ns = now + 5000000000ull;
 }
 

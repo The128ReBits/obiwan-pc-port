@@ -517,10 +517,15 @@ static void voice_set_mask(MCPXAPUState *d, uint16_t voice_handle,
  * Voice off / lock
  * ============================================================ */
 
+/* (Claude completo) A voice switched off and not yet retired: the frame
+ * thread's idle scan (RECOMP_APU_IDLE_SCAN) looks for it between bursts. */
+static volatile LONG s_idle_scan_due;
+
 static void voice_off(MCPXAPUState *d, uint16_t v)
 {
     voice_set_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                    NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE, 0);
+    InterlockedExchange(&s_idle_scan_due, 1);
 
     bool stream = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT,
                                  NV_PAVS_VOICE_CFG_FMT_DATA_TYPE) != 0;
@@ -2141,6 +2146,51 @@ static void vp_trace_positions(MCPXAPUState *d)
                                NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
         }
     }
+}
+
+/* (Claude completo) RECOMP_APU_IDLE_SCAN: the idle-voice half of a VP frame,
+ * run by the frame thread while it waits out an EP period.
+ *
+ * The frame thread renders the eight VP frames of a 256-sample period back to
+ * back and then sleeps until the next one, so a voice the title switches off
+ * is found idle -- and trapped to DirectSound's service routine -- up to
+ * 5.3 ms later; the hardware reaches it within one 32-sample frame (0.67 ms).
+ * DirectSound waits for that at DISPATCH (sub_003ADB8F spins on the voice's
+ * pending-off bit), once per voice it stops: on a level that stops a few
+ * voices a frame that wait was most of the frame. This walks the lists the
+ * way mcpx_apu_vp_frame does and traps the first idle voice, the same
+ * SE2FE_IDLE_VOICE the frame would raise, one trap at a time. Nothing is
+ * rendered and no time advances; the list registers the title can read are
+ * left alone. Frame thread only, under d->lock. 1 when it trapped. */
+int mcpx_apu_vp_idle_scan(MCPXAPUState *d)
+{
+    if (!InterlockedExchange(&s_idle_scan_due, 0))
+        return 0;
+    if ((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
+            == NV_PAPU_FECTL_FEMETHMODE_TRAPPED) {
+        InterlockedExchange(&s_idle_scan_due, 1);   /* after the service */
+        return 0;
+    }
+    for (int list = 0; list < 3; list++) {
+        uint32_t h = d->regs[voice_list_regs[list].top];
+        for (int i = 0; h != 0xFFFF && i < MCPX_HW_MAX_VOICES; i++) {
+            uint16_t v = (uint16_t)h;
+            uint32_t next = voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                               NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
+            if (!voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+                                NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)) {
+                uint32_t fectl0 = d->regs[NV_PAPU_FECTL];
+                fe_method(d, SE2FE_IDLE_VOICE, v);
+                if (d->regs[NV_PAPU_FECTL] == fectl0)
+                    return 0;           /* FETFORCE1 off: frames handle it */
+                /* Others may be idle too: look again once this is served. */
+                InterlockedExchange(&s_idle_scan_due, 1);
+                return 1;
+            }
+            h = next;
+        }
+    }
+    return 0;
 }
 
 void mcpx_apu_vp_frame(MCPXAPUState *d,

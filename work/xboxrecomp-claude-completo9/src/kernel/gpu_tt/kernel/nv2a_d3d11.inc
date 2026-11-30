@@ -180,6 +180,15 @@ static int movie_fill(int movie, float ww, float wh, float *pw, float *ph)
     if (!movie || ww / wh <= 4.0f / 3.0f + 0.01f) return 0;
     if (mode == 2) { *pw = ww; *ph = wh; return 1; }
     if (mode != 1 || g_aspect <= 1.34f) return 0;
+    static int safe_fit = -1;
+    if (safe_fit < 0) safe_fit = xbox_RecompFix("MOVIE_SAFE_FIT");
+    if (safe_fit) {
+        /* Recorded subtitles can occupy the movie's top or bottom bands.
+         * Scale the whole authored 4:3 image to the available viewport. */
+        *ph = wh;
+        *pw = wh * (4.0f / 3.0f);
+        return 1;
+    }
     *pw = ww; *ph = ww * 0.75f;
     return 1;
 }

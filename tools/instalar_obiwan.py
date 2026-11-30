@@ -12,7 +12,7 @@ Nothing here downloads the game or ships any part of it: everything is made on y
 from the ISO you give it.
 """
 from pathlib import Path, PurePosixPath
-import argparse, ctypes, hashlib, json, os, shutil, struct, subprocess, sys
+import argparse, ctypes, hashlib, json, os, shutil, struct, subprocess, sys, time
 
 ROOT = Path(__file__).resolve().parents[1]
 TITLE = ROOT / 'work' / 'obiwan-claude-completo'
@@ -200,13 +200,25 @@ def open_iso(iso, target):
     return disc, files
 
 
-def run_cmd(script, env, what):
+def run_cmd(script, env, what, stage=None, estimate=0):
     say(f'{what}: running tools\\{script} ...')
     # Relative path + cwd: cmd.exe would expand a literal %...% in an absolute path.
-    r = subprocess.run(['cmd', '/d', '/c', f'tools\\{script}'], cwd=ROOT, env=env)
-    if r.returncode:
-        fail(f'{what} failed (tools\\{script}, code {r.returncode}).',
-             f'Ha fallado: {what} (tools\\{script}, código {r.returncode}).')
+    start = time.monotonic()
+    with subprocess.Popen(['cmd', '/d', '/c', f'tools\\{script}'], cwd=ROOT, env=env) as process:
+        if stage and env.get('RECOMP_FIX_INSTALL_PROGRESS') != '0':
+            while True:
+                elapsed = int(time.monotonic() - start)
+                say(f'INSTALL_PROGRESS {stage} {elapsed} {estimate - elapsed if elapsed < estimate else -1}')
+                try:
+                    process.wait(timeout=10)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+        else:
+            process.wait()
+    if process.returncode:
+        fail(f'{what} failed (tools\\{script}, code {process.returncode}).',
+             f'Ha fallado: {what} (tools\\{script}, código {process.returncode}).')
 
 
 def main():
@@ -304,7 +316,7 @@ def main():
         say('SDL2 not found in upstream\\SDL2: only XInput (Xbox-style) gamepads will work.',
             'No hay SDL2 en upstream\\SDL2: solo funcionarán los mandos XInput (tipo Xbox).')
     say(f'MSVC build jobs / Compiladores en paralelo: {jobs}')
-    run_cmd('build_claude_completo9.cmd', env, 'Game / Juego')
+    run_cmd('build_claude_completo9.cmd', env, 'Game / Juego', 'compile', 300 if jobs <= 4 else 180)
     run_cmd('build_lanzador_obiwan_completo9.cmd', env, 'Launcher / Lanzador')
     run_cmd('build_configurador_obiwan.cmd', env, 'Settings / Configurador')
     run_cmd('build_obiwan_fusion.cmd', env, 'Obi-Wan (settings + game in one window / ajustes y juego en una ventana)')

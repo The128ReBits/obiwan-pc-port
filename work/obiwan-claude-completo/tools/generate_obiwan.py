@@ -8,6 +8,15 @@ SDK=Path(os.environ.get('XBOXRECOMP_DIR', ROOT.parent/'xbox-linux/third_party/xb
 WORK=ROOT/'build/obiwan-analysis'
 GEN=ROOT/'src/recomp/gen'
 
+STAGE_ESTIMATES = {'parse': 1, 'disasm': 300, 'identify': 10, 'abi': 7, 'generate': 270}
+
+
+def install_progress(stage, start, estimate):
+    elapsed = int(time.monotonic() - start)
+    remaining = estimate - elapsed if elapsed < estimate else -1
+    print(f'INSTALL_PROGRESS {stage} {elapsed} {remaining}', flush=True)
+
+
 def fix_legacy_fences(gen_dir):
     """Keep CPU fence semantics when regenerating with the pinned SDK lifter."""
     intrinsic = {
@@ -67,17 +76,31 @@ def main():
           ('abi',['tools.abi_analysis',str(xbe),'--disasm-dir',str(dis),'--func-id-dir',str(ids),'--output-dir',str(abi)]),
           ('generate',['tools.recomp',str(xbe),'--all','--split','100','--disasm-dir',str(dis),'--func-id-dir',str(ids),'--abi-dir',str(abi),'--gen-dir',str(GEN)])]
     report={'framework_revision':head,'xbe_sha256':target['sha256'],'python':sys.version,'capstone':capstone.__version__,'stages':[],'section_policy':'.text plus D3D,D3DX,XGRPH,DSOUND,XPP; data/image sections and DOLBY excluded from initial CPU discovery; revisit if execution reaches an excluded address.'}
+    show_progress = os.environ.get('RECOMP_FIX_INSTALL_PROGRESS') != '0'
+    estimates = dict(STAGE_ESTIMATES)
+    try:
+        previous = json.loads((WORK/'pipeline.json').read_text())
+        for stage in previous['stages']:
+            if stage['returncode'] == 0 and stage['seconds'] >= 1:
+                estimates[stage['stage']] = round(stage['seconds'])
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
     for name,job_args in jobs:
         start=time.monotonic();log=WORK/(name+'.log');cmd=[sys.executable,'-m',*job_args]
         print(f'{name}: running; log {log}',flush=True)
+        if show_progress:
+            install_progress(name, start, estimates[name])
         # (2026-11-29) a line a minute while a stage runs: disasm and generate take
         # tens of minutes and printed nothing in between (issue #1).
         with log.open('w') as f:
             r=subprocess.Popen(cmd,cwd=SDK,stdout=f,stderr=subprocess.STDOUT)
             while True:
-                try:r.wait(timeout=60);break
+                try:r.wait(timeout=10 if show_progress else 60);break
                 except subprocess.TimeoutExpired:
-                    print(f'{name}: still running, {int((time.monotonic()-start)//60)} min (log {log.stat().st_size//1024} KB)',flush=True)
+                    if show_progress:
+                        install_progress(name, start, estimates[name])
+                    else:
+                        print(f'{name}: still running, {int((time.monotonic()-start)//60)} min (log {log.stat().st_size//1024} KB)',flush=True)
         report['stages'].append({'stage':name,'command':cmd,'returncode':r.returncode,'seconds':round(time.monotonic()-start,2)})
         (WORK/'pipeline.json').write_text(json.dumps(report,indent=2)+'\n')
         if r.returncode:

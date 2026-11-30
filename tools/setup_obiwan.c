@@ -165,7 +165,26 @@ static void emit_line(const char *line, wchar_t *out, int cap)
 
 static void status_from_line(const wchar_t *w)
 {
-    if (!wcsncmp(w, L"Extracting ", 11))
+    wchar_t step[16], message[256];
+    int elapsed, remaining;
+    if (swscanf_s(w, L"INSTALL_PROGRESS %15ls %d %d", step, (unsigned)ARRAYSIZE(step), &elapsed, &remaining) == 3) {
+        const wchar_t *label = T("Preparando el juego", "Preparing the game");
+        if (!wcscmp(step, L"parse")) label = T("Leyendo el ejecutable de Xbox", "Reading the Xbox executable");
+        else if (!wcscmp(step, L"disasm")) label = T("Desensamblando el código de Xbox", "Disassembling Xbox code");
+        else if (!wcscmp(step, L"identify")) label = T("Identificando funciones", "Identifying functions");
+        else if (!wcscmp(step, L"abi")) label = T("Analizando llamadas", "Analyzing calls");
+        else if (!wcscmp(step, L"generate")) label = T("Generando el código C", "Generating C code");
+        else if (!wcscmp(step, L"compile")) label = T("Compilando el juego", "Compiling the game");
+        if (remaining < 0)
+            _snwprintf_s(message, ARRAYSIZE(message), _TRUNCATE,
+                         T("%ls… %d min %02d s transcurridos", "%ls… %d min %02d s elapsed"),
+                         label, elapsed / 60, elapsed % 60);
+        else
+            _snwprintf_s(message, ARRAYSIZE(message), _TRUNCATE,
+                         T("%ls… quedan unos %d min %02d s en este paso", "%ls… about %d min %02d s left in this step"),
+                         label, remaining / 60, remaining % 60);
+        status(message);
+    } else if (!wcsncmp(w, L"Extracting ", 11))
         status(T("Copiando los archivos del juego desde tu ISO…", "Copying the game files from your ISO…"));
     else if (!wcsncmp(w, L"Translating ", 12))
         status(T("Traduciendo el código del juego a C (varios minutos)…", "Translating the game code to C (several minutes)…"));

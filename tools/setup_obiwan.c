@@ -167,7 +167,9 @@ static void status_from_line(const wchar_t *w)
 {
     wchar_t step[16], message[256];
     int elapsed, remaining;
-    if (swscanf_s(w, L"INSTALL_PROGRESS %15ls %d %d", step, (unsigned)ARRAYSIZE(step), &elapsed, &remaining) == 3) {
+    /* Ninja and the timer can share a line when the compiler fills the pipe. */
+    const wchar_t *marker = wcsstr(w, L"INSTALL_PROGRESS ");
+    if (marker && swscanf_s(marker, L"INSTALL_PROGRESS %15ls %d %d", step, (unsigned)ARRAYSIZE(step), &elapsed, &remaining) == 3) {
         const wchar_t *label = T("Preparando el juego", "Preparing the game");
         if (!wcscmp(step, L"parse")) label = T("Leyendo el ejecutable de Xbox", "Reading the Xbox executable");
         else if (!wcscmp(step, L"disasm")) label = T("Desensamblando el código de Xbox", "Disassembling Xbox code");

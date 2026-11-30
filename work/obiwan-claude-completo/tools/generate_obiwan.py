@@ -40,7 +40,14 @@ def main():
     for name,job_args in jobs:
         start=time.monotonic();log=WORK/(name+'.log');cmd=[sys.executable,'-m',*job_args]
         print(f'{name}: running; log {log}',flush=True)
-        with log.open('w') as f:r=subprocess.run(cmd,cwd=SDK,stdout=f,stderr=subprocess.STDOUT)
+        # (2026-11-29) a line a minute while a stage runs: disasm and generate take
+        # tens of minutes and printed nothing in between (issue #1).
+        with log.open('w') as f:
+            r=subprocess.Popen(cmd,cwd=SDK,stdout=f,stderr=subprocess.STDOUT)
+            while True:
+                try:r.wait(timeout=60);break
+                except subprocess.TimeoutExpired:
+                    print(f'{name}: still running, {int((time.monotonic()-start)//60)} min (log {log.stat().st_size//1024} KB)',flush=True)
         report['stages'].append({'stage':name,'command':cmd,'returncode':r.returncode,'seconds':round(time.monotonic()-start,2)})
         (WORK/'pipeline.json').write_text(json.dumps(report,indent=2)+'\n')
         if r.returncode:

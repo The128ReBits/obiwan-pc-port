@@ -83,6 +83,16 @@ static void ps_gen_stex(char **p, size_t *cap, size_t *len, const PsKey *K, int 
     if (mode == 4) { hwvp_cat(p, cap, len, "  R%d = saturate(i.t%d);\n", 8 + k, k); return; }
     if (!(fl & 1)) { hwvp_cat(p, cap, len, "  R%d = float4(0, 0, 0, 1);\n", 8 + k); return; }
     if (fl & 32) { hwvp_cat(p, cap, len, "  R%d = sdepth(tx%d, sm%d, i.t%d, %d, %d);\n", 8 + k, k, k, k, k, fl); return; }   /* (Obi-Wan port) */
+    if (fl & 16) {   /* (Claude completo-9) a volume, TEXTURE_3D_PROJECTIVE (gvol_get): s t r over q */
+        hwvp_cat(p, cap, len, "  { float3 uvw = i.t%d.xyz;\n"
+                              "    if (i.t%d.w != 0.0 && i.t%d.w != 1.0) uvw /= i.t%d.w;\n"
+                              "    R%d = tv%d.Sample(sm%d, uvw); }\n", k, k, k, k, 8 + k, k, k);
+        return;
+    }
+    if (fl & 8192) {   /* (Claude completo-9) a cube map, TEXTURE_CUBE_MAP (gcube_get): along s t r */
+        hwvp_cat(p, cap, len, "  R%d = tc%d.Sample(sm%d, i.t%d.xyz);\n", 8 + k, k, k, k);
+        return;
+    }
     hwvp_cat(p, cap, len, "  { float2 uv = i.t%d.xy;\n", k);
     if (mode == 1 || mode == 2) hwvp_cat(p, cap, len, "    if (i.t%d.w != 0.0 && i.t%d.w != 1.0) uv /= i.t%d.w;\n", k, k, k);
     if (!(fl & 4)) hwvp_cat(p, cap, len, "    uv *= sscale[%d].xy;\n", k);
@@ -109,6 +119,8 @@ static char *hwps_translate(const PsKey *K)
     size_t cap = 8192, len = 0;
     char *p = (char *)malloc(cap), a[160], b2[160], c[160], d[160], t[256];
     int k;
+    int reflect_const = K->smode[3] == 18 && (K->sflags[3] & 8192);
+    int diffuse_dots = K->smode[2] == 11 && ((K->sflags[2] & 8192) || reflect_const);
     if (!p) return NULL;
     p[0] = 0;
     /* the shared declarations: everything in s_hlsl_src before ps_main */
@@ -117,6 +129,10 @@ static char *hwps_translate(const PsKey *K)
         if (!end) { free(p); return NULL; }
         hwvp_cat(&p, &cap, &len, "%.*s", (int)(end - s_hlsl_src), s_hlsl_src);
     }
+    /* (Claude completo-9) a volume stage: its view, on the stage's own slot (tx%d stays unused) */
+    for (k = 0; k < 4; k++)
+        if (K->sflags[k] & 16) hwvp_cat(&p, &cap, &len, "Texture3D tv%d:register(t%d);\n", k, k);
+        else if (K->sflags[k] & 8192) hwvp_cat(&p, &cap, &len, "TextureCube tc%d:register(t%d);\n", k, k);
     hwvp_cat(&p, &cap, &len, "float4 ps_spec(VO i) : SV_Target {\n"
                              "  float4 R0 = 0, R1 = 0, R2 = 0, R3 = 0, R4 = 0, R5 = 0, R6 = 0, R7 = 0;\n"
                              "  float4 R8 = 0, R9 = 0, R10 = 0, R11 = 0, R12 = 0, R13 = 0, R14 = 0, R15 = 0;\n"
@@ -127,7 +143,17 @@ static char *hwps_translate(const PsKey *K)
     else if (K->sflags[1] & 2) ps_gen_stex(&p, &cap, &len, K, 1);
     if (K->smode[2] == 17)
         hwvp_cat(&p, &cap, &len, "  dp2 = dot(i.t2.xyz, %s); R10 = 0;\n", ps_dnorm(K->sdot[2], K->sinp[2] ? "R9" : "R8", a, sizeof a));
-    else if (K->smode[2] == 9) {
+    else if (diffuse_dots) {
+        /* (Codex completo-9, 2026-11-29) The diffuse cube uses the three
+         * dot products before stage 3 runs. Reuse them for its reflection. */
+        hwvp_cat(&p, &cap, &len, "  dp2 = dot(i.t2.xyz, %s);\n"
+                                 "  float dp3 = dot(i.t3.xyz, %s);\n",
+                 ps_dnorm(K->sdot[2], K->sinp[2] ? "R9" : "R8", a, sizeof a),
+                 ps_dnorm(K->sdot[3], K->sinp[3] ? "R9" : "R8", b2, sizeof b2));
+        if (K->sflags[2] & 8192)
+            hwvp_cat(&p, &cap, &len, "  R10 = tc2.Sample(sm2, float3(dp1, dp2, dp3));\n");
+        else ps_gen_stex(&p, &cap, &len, K, 2);
+    } else if (K->smode[2] == 9) {
         if (K->sflags[2] & 1)
             hwvp_cat(&p, &cap, &len, "  R10 = tx2.Sample(sm2, float2(dp1, dot(i.t2.xyz, %s)));\n",
                      ps_dnorm(K->sdot[2], K->sinp[2] ? "R9" : "R8", a, sizeof a));
@@ -138,6 +164,17 @@ static char *hwps_translate(const PsKey *K)
         if (K->sflags[3] & 1)
             hwvp_cat(&p, &cap, &len, "  R11 = tx3.Sample(sm3, float2(dp2, dot(i.t3.xyz, %s)));\n", ps_dnorm(K->sdot[3], nn, a, sizeof a));
         else hwvp_cat(&p, &cap, &len, "  R11 = float4(0, 0, 0, 1);\n");
+    } else if ((K->smode[3] == 12 || reflect_const) && (K->sflags[3] & 8192) && (K->sflags[3] & 1)) {
+        /* The eye for mode 12 comes from the three w; mode 18 reads SET_EYE_VECTOR. */
+        const char *nn = K->sinp[3] == 2 ? "R10" : K->sinp[3] == 1 ? "R9" : "R8";
+        if (diffuse_dots) snprintf(b2, sizeof b2, "dp3");
+        else snprintf(b2, sizeof b2, "dot(i.t3.xyz, %s)", ps_dnorm(K->sdot[3], nn, a, sizeof a));
+        hwvp_cat(&p, &cap, &len, "  { float3 N = float3(dp1, dp2, %s);\n"
+                                 "    float3 E = %s;\n"
+                                 "    float nd = dot(N, N);\n"
+                                 "    float3 rv = nd > 0.0 ? 2.0 * N * dot(N, E) / nd - E : E;\n"
+                                 "    R11 = tc3.Sample(sm3, rv); }\n",
+                 b2, reflect_const ? "reflect_eye.xyz" : "float3(i.t1.w, i.t2.w, i.t3.w)");
     } else if (K->sflags[3] & 2) ps_gen_stex(&p, &cap, &len, K, 3);
     hwvp_cat(&p, &cap, &len, "  R4 = i.d0; R5 = i.d1;\n  R3 = float4(fogc.rgb, 1.0);\n");
     if (K->fogen) {
@@ -256,11 +293,14 @@ static uint32_t hwps_hash(const PsKey *k)
 }
 
 /* The shader for the program in this key (ps_main until it is ready). */
-static ID3D11PixelShader *hwps_lookup(const PsKey *k)
+static ID3D11PixelShader *hwps_lookup_k(const PsKey *k)
 {
     uint32_t h, i, n;
     HwPs *e;
     static HwPs *last;
+    static int s_fix_index = -1;
+    static HwPs *recent[256];
+    HwPs **slot = NULL;
     if (g_hwps_on < 0) {
         const char *v = getenv("RECOMP_HW_PS");
         g_hwps_on = !(v && v[0] == '0');
@@ -273,10 +313,27 @@ static ID3D11PixelShader *hwps_lookup(const PsKey *k)
         return g_ps;
     }
     h = hwps_hash(k);
+    /* 2026-11-29 (Claude completo-9, from Codex T17 P2, RECOMP_FIX_HWPS_INDEX):
+     * draws that alternate programs missed `last` and walked up to HWPS_MAX
+     * separately allocated entries (a cache miss each) per lookup. A small
+     * direct-mapped index by hash, checked against the full key, finds them
+     * first; a miss there still falls back to the walk below. */
+    if (s_fix_index < 0) s_fix_index = xbox_RecompFix("HWPS_INDEX");
+    if (s_fix_index) {
+        slot = &recent[(h ^ (h >> 16)) & 255u];
+        e = *slot;
+        if (e && e->hash == h && !memcmp(&e->key, k, sizeof *k)) {
+            last = e;
+            if (e->state == 1) { g_hwps_stat_hw++; return e->ps; }
+            g_hwps_stat_sw++;
+            return g_ps;
+        }
+    }
     n = (uint32_t)g_hwps_n;
     for (i = 0; i < n; i++) {
         e = g_hwps[i];
         if (e->hash == h && !memcmp(&e->key, k, sizeof *k)) {
+            if (slot) *slot = e;
             last = e;
             if (e->state == 1) { g_hwps_stat_hw++; return e->ps; }
             g_hwps_stat_sw++;
@@ -302,7 +359,28 @@ static ID3D11PixelShader *hwps_lookup(const PsKey *k)
     g_hwps[n] = e;
     MemoryBarrier();
     InterlockedIncrement(&g_hwps_n);
+    if (slot) *slot = e;
     last = e;
     if (e->src) SetEvent(g_hwvp_ev);
     return e->state == 1 ? e->ps : g_ps;
+}
+
+/* (Claude completo-9) ps_main reads every stage as a Texture2D: while a
+ * program with a volume stage (sflags 16, RECOMP_FIX_VOLUME_TEX) draws with it
+ * -- its shader still compiling, or it failed -- that stage gets back the 2D
+ * view it had before (the old picture, not an unbound or mismatched one). */
+static ID3D11PixelShader *hwps_lookup(const PsKey *k)
+{
+    ID3D11PixelShader *ps = hwps_lookup_k(k);
+    int s;
+    if (ps == g_ps)
+        for (s = 0; s < 4; s++)
+            if ((k->sflags[s] & 16) && g_sh.srv[s] != g_vol_fb[s]) {
+                ID3D11DeviceContext_PSSetShaderResources(g_ctx, (UINT)s, 1, &g_vol_fb[s]);
+                g_sh.srv[s] = g_vol_fb[s];
+            } else if ((k->sflags[s] & 8192) && g_sh.srv[s] != g_cube_fb[s]) {   /* (and a cube stage) */
+                ID3D11DeviceContext_PSSetShaderResources(g_ctx, (UINT)s, 1, &g_cube_fb[s]);
+                g_sh.srv[s] = g_cube_fb[s];
+            }
+    return ps;
 }

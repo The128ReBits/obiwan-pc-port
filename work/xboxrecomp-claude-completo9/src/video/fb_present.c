@@ -26,6 +26,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <dxgi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,11 +72,221 @@ static HWND          s_fb_hwnd;
 static volatile LONG s_fb_gpu;
 static volatile LONG s_gpu_inspect_request;
 
+/* 2026-11-29 (Codex completo-9): hand off an unchanged window to the
+ * next process at reboot. The window thread owns placement and visibility. */
+enum {
+    FB_WM_RELAUNCH_SNAPSHOT = WM_APP + 21,
+    FB_WM_RELAUNCH_PRESENT,
+    FB_RELAUNCH_FULL = 1,
+    FB_RELAUNCH_MAXIMIZED = 2,
+    FB_RELAUNCH_MINIMIZED = 4,
+    FB_RELAUNCH_FOCUSED = 8
+};
+enum {
+    FB_RELAUNCH_IDLE,
+    FB_RELAUNCH_HIDDEN,
+    FB_RELAUNCH_SHOW_QUEUED,
+    FB_RELAUNCH_VISIBLE,
+    FB_RELAUNCH_ACK_QUEUED
+};
+typedef struct {
+    RECT bounds, monitor;
+    RECT windowed_bounds;
+    WINDOWPLACEMENT placement;
+    DWORD windowed_style, pid, flags;
+    UINT_PTR hwnd;
+    ULONGLONG tick;
+    char event_name[80];
+} FbRelaunchState;
+
+static volatile LONG s_fb_retiring, s_relaunch_stage;
+static int s_fb_fullscreen;
+static RECT s_fb_windowed_bounds;
+static WINDOWPLACEMENT s_fb_windowed_placement;
+static LONG_PTR s_fb_windowed_style;
+static FbRelaunchState s_relaunch_out, s_relaunch_in;
+static HANDLE s_relaunch_ready;
+
+static int fb_relaunch_snapshot(HWND hwnd)
+{
+    FbRelaunchState *state = &s_relaunch_out;
+    MONITORINFO mi = { sizeof mi };
+    BOOL iconic = IsIconic(hwnd);
+
+    memset(state, 0, sizeof *state);
+    state->placement.length = sizeof state->placement;
+    if (!IsWindowVisible(hwnd) || !GetWindowRect(hwnd, &state->bounds) ||
+        !GetWindowPlacement(hwnd, &state->placement) ||
+        !GetMonitorInfoA(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi))
+        return 0;
+    state->monitor = mi.rcMonitor;
+    state->hwnd = (UINT_PTR)hwnd;
+    state->pid = GetCurrentProcessId();
+    state->tick = GetTickCount64();
+    snprintf(state->event_name, sizeof state->event_name, "Local\\ObiWanRecomp.Handoff.%lu.%llu",
+             (unsigned long)state->pid, (unsigned long long)state->tick);
+    if (s_fb_fullscreen) {
+        state->flags |= FB_RELAUNCH_FULL;
+        state->bounds = mi.rcMonitor;
+        state->windowed_bounds = s_fb_windowed_bounds;
+        state->windowed_style = (DWORD)s_fb_windowed_style;
+        state->placement = s_fb_windowed_placement;
+    } else if (iconic) {
+        if (state->placement.flags & WPF_RESTORETOMAXIMIZED) {
+            state->flags |= FB_RELAUNCH_MAXIMIZED;
+            state->bounds = mi.rcWork;
+        } else {
+            state->bounds = state->placement.rcNormalPosition;
+            OffsetRect(&state->bounds, mi.rcWork.left - mi.rcMonitor.left,
+                       mi.rcWork.top - mi.rcMonitor.top);
+        }
+    } else if (IsZoomed(hwnd)) {
+        state->flags |= FB_RELAUNCH_MAXIMIZED;
+    }
+    if (iconic) state->flags |= FB_RELAUNCH_MINIMIZED;
+    if (GetForegroundWindow() == hwnd) state->flags |= FB_RELAUNCH_FOCUSED;
+    return 1;
+}
+
+HANDLE xbox_FramebufferPrepareRelaunch(void)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    HWND hwnd = s_fb_hwnd;
+    DWORD_PTR captured;
+    char packet[2 * sizeof s_relaunch_out + 1];
+    const unsigned char *bytes = (const unsigned char *)&s_relaunch_out;
+    HANDLE ready;
+    size_t i;
+
+    if (!hwnd || !SendMessageTimeoutA(hwnd, FB_WM_RELAUNCH_SNAPSHOT, 0, 0,
+                                      SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 500, &captured)
+        || !captured)
+        return NULL;
+    ready = CreateEventA(NULL, TRUE, FALSE, s_relaunch_out.event_name);
+    if (!ready) return NULL;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(ready);
+        return NULL;
+    }
+    /* The child is the same executable and uses the same Win32 structure
+     * layout. Hex keeps the packet self-contained in the child environment. */
+    for (i = 0; i < sizeof s_relaunch_out; ++i) {
+        packet[2 * i] = hex[bytes[i] >> 4];
+        packet[2 * i + 1] = hex[bytes[i] & 15];
+    }
+    packet[2 * i] = 0;
+    if (!SetEnvironmentVariableA(XBOX_RELAUNCH_WINDOW_ENV, packet)) {
+        CloseHandle(ready);
+        return NULL;
+    }
+    return ready;
+}
+
+void xbox_FramebufferRetireForRelaunch(void)
+{
+    InterlockedExchange(&s_fb_retiring, 1);
+}
+
+static int fb_relaunch_hex(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int fb_relaunch_read(void)
+{
+    char packet[2 * sizeof s_relaunch_in + 1];
+    unsigned char *bytes = (unsigned char *)&s_relaunch_in;
+    DWORD n = GetEnvironmentVariableA(XBOX_RELAUNCH_WINDOW_ENV, packet, sizeof packet);
+    size_t i;
+
+    if (!n) return 0;
+    SetEnvironmentVariableA(XBOX_RELAUNCH_WINDOW_ENV, NULL);
+    if (n != sizeof packet - 1) return 0;
+    for (i = 0; i < sizeof s_relaunch_in; ++i) {
+        int hi = fb_relaunch_hex(packet[2 * i]), lo = fb_relaunch_hex(packet[2 * i + 1]);
+        if (hi < 0 || lo < 0) return 0;
+        bytes[i] = (unsigned char)((hi << 4) | lo);
+    }
+    if (s_relaunch_in.bounds.left >= s_relaunch_in.bounds.right ||
+        s_relaunch_in.bounds.top >= s_relaunch_in.bounds.bottom ||
+        s_relaunch_in.placement.length != sizeof s_relaunch_in.placement ||
+        s_relaunch_in.event_name[sizeof s_relaunch_in.event_name - 1] != 0)
+        return 0;
+    s_relaunch_ready = OpenEventA(EVENT_MODIFY_STATE, FALSE, s_relaunch_in.event_name);
+    return 1;  /* The placement is still useful if the parent timed out. */
+}
+
+static HWND fb_relaunch_old_window(void)
+{
+    HWND hwnd = (HWND)s_relaunch_in.hwnd;
+    DWORD pid = 0;
+    return GetWindowThreadProcessId(hwnd, &pid) && pid == s_relaunch_in.pid ? hwnd : NULL;
+}
+
+static int fb_relaunch_show(HWND hwnd)
+{
+    HWND old = fb_relaunch_old_window();
+    HWND above_old = old ? GetWindow(old, GW_HWNDPREV) : NULL;
+    UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    if (above_old == hwnd) flags |= SWP_NOZORDER;
+    if (s_relaunch_in.flags & FB_RELAUNCH_MINIMIZED) {
+        ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+    } else if (!SetWindowPos(hwnd, above_old ? above_old : HWND_TOP, 0, 0, 0, 0, flags)) {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+    return IsWindowVisible(hwnd);
+}
+
+static void fb_relaunch_finish(HWND hwnd, const char *reason, int confirmed)
+{
+    HWND old = fb_relaunch_old_window();
+    BOOL focused = FALSE;
+    if (old && GetForegroundWindow() == old &&
+        (s_relaunch_in.flags & (FB_RELAUNCH_FOCUSED | FB_RELAUNCH_MINIMIZED)) ==
+            FB_RELAUNCH_FOCUSED)
+        focused = SetForegroundWindow(hwnd);
+    InterlockedExchange(&s_relaunch_stage, FB_RELAUNCH_IDLE);
+    fprintf(stderr, "  [HANDOFF] child pid %lu: %s; foreground=%d\n",
+            (unsigned long)GetCurrentProcessId(), reason, (int)focused);
+    fflush(stderr);
+    if (s_relaunch_ready) {
+        if (confirmed) {
+            /* The new button has appeared. Retire the old one with the window
+             * once a frame is available, then let the old process exit. */
+            if (old) ShowWindowAsync(old, SW_HIDE);
+            SetEvent(s_relaunch_ready);
+        }
+        CloseHandle(s_relaunch_ready);
+        s_relaunch_ready = NULL;
+    }
+}
+
+LONG xbox_FramebufferRelaunchPresentStage(void)
+{
+    return s_relaunch_stage;
+}
+
+void xbox_FramebufferRelaunchPresented(HWND hwnd, LONG stage, HRESULT result)
+{
+    LONG queued;
+    if (stage == FB_RELAUNCH_HIDDEN && (result == S_OK || result == DXGI_STATUS_OCCLUDED))
+        queued = FB_RELAUNCH_SHOW_QUEUED;
+    else if (stage == FB_RELAUNCH_VISIBLE && result == S_OK)
+        queued = FB_RELAUNCH_ACK_QUEUED;
+    else
+        return;
+    if (InterlockedCompareExchange(&s_relaunch_stage, queued, stage) == stage &&
+        !PostMessageA(hwnd, FB_WM_RELAUNCH_PRESENT, (WPARAM)queued, (LPARAM)result))
+        InterlockedCompareExchange(&s_relaunch_stage, stage, queued);
+}
+
 int xbox_FramebufferTakeGpuInspect(void)
 {
     return s_gpu_inspect_request && InterlockedExchange(&s_gpu_inspect_request, 0) != 0;
 }
-HWND xbox_FramebufferHwnd(void) { return s_fb_hwnd; }
+HWND xbox_FramebufferHwnd(void) { return s_fb_retiring ? NULL : s_fb_hwnd; }
 void xbox_FramebufferSetGpuOwned(int on) { InterlockedExchange(&s_fb_gpu, on); }
 
 /* The last PVIDEO frame shown. A frame stays on screen until the next one or
@@ -172,7 +383,7 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
     LONG next;
     uint32_t bpp, x, y;
 
-    if (!s_fb_running || !fb_va || !pitch || s_fb_gpu)
+    if (!s_fb_running || s_fb_retiring || !fb_va || !pitch || s_fb_gpu)
         return;
     if (getenv("RECOMP_FB_VA"))
         return;                       /* pinned: leave the old path alone */
@@ -241,31 +452,56 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws)
  * gpu_present.c; both presenters letterbox to any size.) */
 static void fb_toggle_fullscreen(HWND h)
 {
-    static int full;
-    static RECT saved;
-    static LONG_PTR saved_style;
-    if (!full) {
+    if (!s_fb_fullscreen) {
         MONITORINFO mi;
         mi.cbSize = sizeof mi;
         if (!GetMonitorInfoA(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi))
             return;
-        GetWindowRect(h, &saved);
-        saved_style = GetWindowLongPtrA(h, GWL_STYLE);
-        SetWindowLongPtrA(h, GWL_STYLE, (saved_style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
+        GetWindowRect(h, &s_fb_windowed_bounds);
+        s_fb_windowed_placement.length = sizeof s_fb_windowed_placement;
+        GetWindowPlacement(h, &s_fb_windowed_placement);
+        s_fb_windowed_style = GetWindowLongPtrA(h, GWL_STYLE);
+        SetWindowLongPtrA(h, GWL_STYLE, (s_fb_windowed_style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
         SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
                      mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
                      SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-        full = 1;
+        s_fb_fullscreen = 1;
     } else {
-        SetWindowLongPtrA(h, GWL_STYLE, saved_style);
-        SetWindowPos(h, NULL, saved.left, saved.top, saved.right - saved.left,
-                     saved.bottom - saved.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_SHOWWINDOW);
-        full = 0;
+        const RECT *saved = &s_fb_windowed_bounds;
+        SetWindowLongPtrA(h, GWL_STYLE, s_fb_windowed_style);
+        SetWindowPos(h, NULL, saved->left, saved->top, saved->right - saved->left,
+                     saved->bottom - saved->top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_SHOWWINDOW);
+        if (s_relaunch_in.flags & FB_RELAUNCH_FULL) {
+            SetWindowPlacement(h, &s_fb_windowed_placement);
+            s_relaunch_in.flags &= ~FB_RELAUNCH_FULL;
+        }
+        s_fb_fullscreen = 0;
     }
 }
 
 static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    if (m == FB_WM_RELAUNCH_SNAPSHOT)
+        return fb_relaunch_snapshot(h);
+    if (m == FB_WM_RELAUNCH_PRESENT) {
+        if (w == FB_RELAUNCH_SHOW_QUEUED && s_relaunch_stage == FB_RELAUNCH_SHOW_QUEUED) {
+            if (!fb_relaunch_show(h)) {
+                InterlockedExchange(&s_relaunch_stage, FB_RELAUNCH_HIDDEN);
+            } else if (s_relaunch_in.flags & FB_RELAUNCH_MINIMIZED) {
+                fb_relaunch_finish(h, "minimized window ready", 1);
+            } else {
+                fprintf(stderr, "  [HANDOFF] child window shown after hidden Present (0x%08lX)\n",
+                        (unsigned long)(HRESULT)l);
+                InterlockedExchange(&s_relaunch_stage, FB_RELAUNCH_VISIBLE);
+            }
+        } else if (w == FB_RELAUNCH_ACK_QUEUED && s_relaunch_stage == FB_RELAUNCH_ACK_QUEUED) {
+            fb_relaunch_finish(h, "first visible Present ready", 1);
+        }
+        return 0;
+    }
+    /* Keep the retiring window in its last mode while it still covers the screen. */
+    if (s_fb_retiring && (m == WM_KEYDOWN || m == WM_SYSKEYDOWN))
+        return DefWindowProcA(h, m, w, l);
     /* First press only (bit 30: the key was already down), and with Alt held
      * (bit 29) for Enter; neither reaches the key table. */
     if ((m == WM_SYSKEYDOWN && w == VK_RETURN && (l & (1 << 29)) && !(l & (1 << 30)))
@@ -467,15 +703,17 @@ int xbox_FramebufferDumpBmp(const char *path)
 
 /* GDI: the frame letterboxed into the client area, like the D3D11
  * presenter; the borders are cleared when the size changes. */
-static void gdi_blit(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
+static int gdi_blit(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
 {
     static LONG lw, lh;
     RECT c;
     LONG cw, ch, w, h;
-    GetClientRect(hwnd, &c);
+    int lines;
+    if (!GetClientRect(hwnd, &c))
+        return 0;
     cw = c.right - c.left; ch = c.bottom - c.top;
     if (cw <= 0 || ch <= 0)
-        return;
+        return 0;
     if (cw != lw || ch != lh) {
         FillRect(hdc, &c, (HBRUSH)GetStockObject(BLACK_BRUSH));
         lw = cw; lh = ch;
@@ -487,18 +725,35 @@ static void gdi_blit(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
     }
     SetStretchBltMode(hdc, HALFTONE);
     SetBrushOrgEx(hdc, 0, 0, NULL);     /* HALFTONE wants it after the mode */
-    StretchDIBits(hdc, (cw - w) / 2, (ch - h) / 2, w, h,
-                  0, 0, (int)s_fb_width, (int)s_fb_height,
-                  s_rgb, bi, DIB_RGB_COLORS, SRCCOPY);
+    lines = StretchDIBits(hdc, (cw - w) / 2, (ch - h) / 2, w, h,
+                         0, 0, (int)s_fb_width, (int)s_fb_height,
+                         s_rgb, bi, DIB_RGB_COLORS, SRCCOPY);
+    return lines > 0;
 }
 
 /* The converted frame in s_rgb, on screen: D3D11 when it is up (which waits
  * for vsync, so returns 1 when the loop is already paced), else GDI. */
-static int fb_show(HWND hwnd, HDC hdc, const BITMAPINFO *bi)
+static int fb_show(HWND hwnd, HDC hdc, const BITMAPINFO *bi, int complete_frame)
 {
+    if (s_relaunch_stage == FB_RELAUNCH_HIDDEN && !complete_frame)
+        return 0;
     if (gpu_present_active())
         return gpu_present_frame(s_rgb);
-    gdi_blit(hwnd, hdc, bi);
+    if (s_relaunch_stage == FB_RELAUNCH_HIDDEN) {
+        /* GDI draws directly to a window DC. Prepare the pixels while
+         * hidden, then show and blit on the same window-thread turn. */
+        if (!fb_relaunch_show(hwnd))
+            return 0;
+        if (s_relaunch_in.flags & FB_RELAUNCH_MINIMIZED) {
+            fb_relaunch_finish(hwnd, "minimized window ready", 1);
+            return 0;
+        }
+        InterlockedExchange(&s_relaunch_stage, FB_RELAUNCH_VISIBLE);
+    }
+    if (gdi_blit(hwnd, hdc, bi) && s_relaunch_stage == FB_RELAUNCH_VISIBLE) {
+        GdiFlush();
+        fb_relaunch_finish(hwnd, "first GDI frame ready", 1);
+    }
     return 0;
 }
 
@@ -542,9 +797,70 @@ static int fb_monitor_work(RECT *work)
     return 1;
 }
 
+static HWND fb_relaunch_create_window(void)
+{
+    FbRelaunchState *state = &s_relaunch_in;
+    RECT bounds = state->bounds;
+    MONITORINFO mi = { sizeof mi };
+    DWORD style = WS_OVERLAPPEDWINDOW;
+    HWND hwnd;
+
+    if (state->flags & FB_RELAUNCH_FULL) {
+        style = WS_POPUP;
+        if (GetMonitorInfoA(MonitorFromRect(&state->monitor, MONITOR_DEFAULTTONEAREST), &mi))
+            bounds = mi.rcMonitor;
+    } else if (state->flags & FB_RELAUNCH_MAXIMIZED) {
+        style |= WS_MAXIMIZE;
+    }
+    /* A display can disappear between processes. Favor a usable work area
+     * over reproducing a normal rectangle that is now entirely off-screen. */
+    if (!MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL) &&
+        GetMonitorInfoA(MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST), &mi)) {
+        if (state->flags & FB_RELAUNCH_MAXIMIZED) {
+            bounds = mi.rcWork;
+        } else {
+            LONG w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
+            LONG work_w = mi.rcWork.right - mi.rcWork.left;
+            LONG work_h = mi.rcWork.bottom - mi.rcWork.top;
+            if (w > work_w) w = work_w;
+            if (h > work_h) h = work_h;
+            bounds.left = mi.rcWork.left + (work_w - w) / 2;
+            bounds.top = mi.rcWork.top + (work_h - h) / 2;
+            bounds.right = bounds.left + w;
+            bounds.bottom = bounds.top + h;
+        }
+    }
+    hwnd = CreateWindowExA(0, "XboxRecompFramebuffer", "Xbox Recomp - Framebuffer", style,
+                          bounds.left, bounds.top, bounds.right - bounds.left,
+                          bounds.bottom - bounds.top, NULL, NULL, GetModuleHandleA(NULL), NULL);
+    if (!hwnd) return NULL;
+    if (state->flags & FB_RELAUNCH_FULL) {
+        s_fb_fullscreen = 1;
+        s_fb_windowed_bounds = state->windowed_bounds;
+        s_fb_windowed_placement = state->placement;
+        s_fb_windowed_style = (LONG_PTR)state->windowed_style;
+    } else if (state->flags & FB_RELAUNCH_MAXIMIZED) {
+        WINDOWPLACEMENT placement = state->placement;
+        placement.showCmd = SW_HIDE;
+        SetWindowPlacement(hwnd, &placement);
+        SetWindowPos(hwnd, NULL, bounds.left, bounds.top, bounds.right - bounds.left,
+                     bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_NOZORDER);
+    }
+    GetWindowRect(hwnd, &bounds);
+    GetMonitorInfoA(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+    InterlockedExchange(&s_relaunch_stage, FB_RELAUNCH_HIDDEN);
+    fprintf(stderr, "  [HANDOFF] child pid %lu hidden; rect %ld,%ld-%ld,%ld; monitor %ld,%ld-%ld,%ld;"
+                    " mode=%s minimized=%d\n",
+            (unsigned long)GetCurrentProcessId(), bounds.left, bounds.top, bounds.right, bounds.bottom,
+            mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom,
+            (state->flags & FB_RELAUNCH_FULL) ? "borderless" : IsZoomed(hwnd) ? "maximized" : "windowed",
+            !!(state->flags & FB_RELAUNCH_MINIMIZED));
+    return hwnd;
+}
+
 static DWORD WINAPI fb_thread(LPVOID unused)
 {
-    HWND hwnd;
+    HWND hwnd = NULL;
     HDC hdc;
     BITMAPINFO bi;
     RECT r;
@@ -561,7 +877,15 @@ static DWORD WINAPI fb_thread(LPVOID unused)
         wc.lpszClassName = "XboxRecompFramebuffer";
         RegisterClassA(&wc);
     }
-    {
+    if (fb_relaunch_read()) {
+        hwnd = fb_relaunch_create_window();
+        if (!hwnd) {
+            fprintf(stderr, "  [HANDOFF] hidden window creation failed; using normal startup\n");
+            if (s_relaunch_ready) CloseHandle(s_relaunch_ready);
+            s_relaunch_ready = NULL;
+        }
+    }
+    if (!hwnd) {
         /* RECOMP_WINDOW_SCALE (1-8, default 2, as in the SDL window): the
          * client area is the frame times this, made smaller until the window
          * fits the desktop work area, and centred on it. */
@@ -594,7 +918,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
     }
     s_fb_hwnd = hwnd;
     hdc = GetDC(hwnd);
-    {
+    if (s_relaunch_stage == FB_RELAUNCH_IDLE) {
         const char *fs = getenv("RECOMP_FULLSCREEN");
         if (fs && *fs && *fs != '0')
             fb_toggle_fullscreen(hwnd);
@@ -624,6 +948,17 @@ static DWORD WINAPI fb_thread(LPVOID unused)
             TranslateMessage(&msg);
             DispatchMessageA(&msg);
         }
+        if (s_relaunch_stage != FB_RELAUNCH_IDLE &&
+            GetTickCount64() - s_relaunch_in.tick >= XBOX_RELAUNCH_HANDOFF_TIMEOUT_MS) {
+            if (IsWindowVisible(hwnd) || fb_relaunch_show(hwnd))
+                fb_relaunch_finish(hwnd, "timeout; using visible window", 0);
+        }
+        if (s_fb_retiring) {
+            if (!s_fb_gpu && s_rgb && (s_present_idx >= 0 || (s_fb_va && s_fb_pitch)))
+                fb_show(hwnd, hdc, &bi, 1);
+            Sleep(16);
+            continue;
+        }
         if (s_fb_gpu) {
             /* the renderer presents on its own */
         } else if (s_present_idx >= 0 && s_rgb) {
@@ -636,7 +971,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
                        (size_t)s_fb_width * s_fb_height * 4);
             if (!fb_pinned)
                 fb_overlay();
-            paced = fb_show(hwnd, hdc, &bi);
+            paced = fb_show(hwnd, hdc, &bi, 1);
         } else if (s_fb_va && s_fb_pitch && s_rgb) {
             /* No flip yet, or pinned with RECOMP_FB_VA: read guest memory as
              * before, which is also what a title that never flips needs. */
@@ -645,7 +980,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
             fb_convert(src, s_fb_pitch / s_fb_width);
             if (!fb_pinned)
                 fb_overlay();
-            paced = fb_show(hwnd, hdc, &bi);
+            paced = fb_show(hwnd, hdc, &bi, fb_pinned);
         }
         {
             /* One dump a few seconds in, so the title has had time to render
@@ -690,6 +1025,11 @@ static DWORD WINAPI fb_thread(LPVOID unused)
     }
 
     s_fb_hwnd = NULL;
+    InterlockedExchange(&s_relaunch_stage, FB_RELAUNCH_IDLE);
+    if (s_relaunch_ready) {
+        CloseHandle(s_relaunch_ready);
+        s_relaunch_ready = NULL;
+    }
     gpu_present_shutdown();
     ReleaseDC(hwnd, hdc);
     DestroyWindow(hwnd);

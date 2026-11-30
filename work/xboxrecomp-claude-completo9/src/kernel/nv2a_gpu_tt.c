@@ -88,6 +88,8 @@ void nv2a_gpu_tt_note(uint32_t subch, uint32_t method, uint32_t param)
 }
 
 extern int xbox_FramebufferTakeGpuInspect(void);
+extern void xbox_TitleClockHold(int on);   /* kernel_hal.c, RECOMP_FIX_CAPTURA_PAUSA */
+extern int xbox_RecompFix(const char *name);
 
 /* (Claude completo-9) pushbuffer segments the title kicked off (xbox_memory_layout.c) */
 volatile long g_pb_segments;
@@ -429,6 +431,7 @@ void nv2a_gpu_tt_present(void)
     if (g_inspect_frame == frame) {
         fprintf(stderr, "  [INSPECT] end frame %u\n", frame);
         g_inspect_frame = UINT32_MAX;
+        xbox_TitleClockHold(0);
     }
     /* (Claude completo-7) RECOMP_GPU_INSPECT_EVERY=n: the same
      * capture as F12 (RECOMP_CAPTURA_FRAME) every n presents, without a
@@ -452,9 +455,12 @@ void nv2a_gpu_tt_present(void)
     if (xbox_FramebufferTakeGpuInspect() ||
         (insp_every && g_present_n % (unsigned)insp_every == 0 &&
          (!insp_rng || (g_present_n >= insp_from && g_present_n < insp_to)))) {
+        static int hold = -1;   /* (Obi-Wan port) RECOMP_FIX_CAPTURA_PAUSA, kernel_hal.c */
         g_inspect_frame = g_present_n;
         fprintf(stderr, "  [INSPECT] begin frame %u pid %lu\n", g_inspect_frame,
                 (unsigned long)GetCurrentProcessId());
+        if (hold < 0) hold = xbox_RecompFix("CAPTURA_PAUSA");
+        if (hold) xbox_TitleClockHold(1);
     }
 }
 

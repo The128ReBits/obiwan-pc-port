@@ -27,6 +27,7 @@
 #include "../platform/d3d11_dyn.h"
 #include "nv2a_d3d11_shaders.h"
 #include "nv2a_depth_texture.h"
+#include "video/gpu_present.h"  /* 2026-11-29 (Codex completo-9): relaunch readiness. */
 
 extern HWND xbox_FramebufferHwnd(void);
 extern void xbox_FramebufferSetGpuOwned(int on);
@@ -161,7 +162,13 @@ static int movie_fill(int movie, float ww, float wh, float *pw, float *ph)
 {
     /* (the F10 menu's "Movies in widescreen", off by default: the films look
      * a little close; [Display] movie_fill, RECOMP_MOVIE_FILL) */
-    if (xbox_GfxGet(GFX_MOVIEFILL) != 1 || !movie || g_aspect <= 1.34f || ww / wh <= 4.0f / 3.0f + 0.01f) return 0;
+    /* (Obi-Wan port 2026-11-29) RECOMP_MOVIE_FILL=2: the movie stretched to
+     * the whole window (each player chooses: 0 original 4:3, 1 fill the
+     * width with the top and bottom cut, 2 stretched). Any picture shape. */
+    int mode = xbox_GfxGet(GFX_MOVIEFILL);
+    if (!movie || ww / wh <= 4.0f / 3.0f + 0.01f) return 0;
+    if (mode == 2) { *pw = ww; *ph = wh; return 1; }
+    if (mode != 1 || g_aspect <= 1.34f) return 0;
     *pw = ww; *ph = ww * 0.75f;
     return 1;
 }
@@ -1020,7 +1027,7 @@ static struct {
     ID3D11RasterizerState *rs;
     ID3D11ShaderResourceView *srv[4]; ID3D11SamplerState *smp[4]; int tex_ok;
     float cbvs[4]; int cbvs_ok;
-    unsigned char cbps[1152]; int cbps_ok;     /* the PS constants: 8 stages x 7 + 16 float4 */
+    unsigned char cbps[1168]; int cbps_ok;     /* the PS constants: 8 stages x 7 + 17 float4 */
     int pipe;                                  /* 1: the draw pipeline below is valid */
     ID3D11InputLayout *il; ID3D11Buffer *vb; UINT vbs, vboff;
     ID3D11VertexShader *vs; ID3D11PixelShader *ps; ID3D11Buffer *ib;
@@ -1147,6 +1154,9 @@ static void gpu_set_depth(int have_dsv)
     ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, ds, s_3d.st_ref & 0xFF);
 }
 
+/* (Claude completo-9) the targets made current, defined further down. */
+static GSurf *g_cur_rt, *g_cur_ds;
+
 static int gpu_set_raster(void)
 {
     uint64_t k[3];
@@ -1163,7 +1173,60 @@ static int gpu_set_raster(void)
      * the bias is in depth-buffer units, as D3D's DepthBias on a 24-bit
      * buffer. Obi-Wan pulls its decals forward with (-3, -6) and pushes the
      * depth-only pass back with (1, 2). */
-    if (s_ffr[0x0338 / 4]) { bias = ffr_f(0x0388); slope = ffr_f(0x0384); }
+    if (s_ffr[0x0338 / 4]) {
+        bias = ffr_f(0x0388); slope = ffr_f(0x0384);
+        /* (Claude completo-9, 2026-11-29) RECOMP_FIX_ZBIAS_UNITS: the bias is in
+         * window-z units of the zeta in use (0..zmax, gpu_depth_scale), and window z
+         * reaches D3D as z / zmax; DepthBias counts 1/2^24 steps of our D24 buffer.
+         * Kept as it was, a 16-bit zeta lost 256x of it, and the hero's 256x256
+         * float-Z16 shadow map (offset 1, 2; zmax 511.9375 when the title sets the
+         * format's maximum) about 32768x: with r_maxshadows=1 he is the only caster,
+         * so the missing offset shows as his own shadow speckling his face and tunic
+         * (issue #5 of Obi Comp, read in the code, not yet compared on screen). The
+         * slope term is the same in both (dz/dx of normalised depth). =0: as before. */
+        static int zb = -1, zf = -1;
+        const float zmax = gpu_depth_scale();
+        if (zb < 0) zb = xbox_RecompFix("ZBIAS_UNITS");
+        if (zf < 0) zf = xbox_RecompFix("ZBIAS_FLOAT");
+        /* (Claude completo-9, 2026-11-29) RECOMP_FIX_ZBIAS_FLOAT: on a float zeta
+         * the NV2A adds the bias to the depth word, so one unit is one step of
+         * the float at that depth (2^(exponent-12) for the 16-bit float), not a
+         * whole window-z unit (hakuX #1109 notes, xemu fork; not measured here).
+         * The hero's shadow map sits near window z 21 (c[96] of the caster draws
+         * in superlog2, frame 17311): bias 2 came out 256x too large, which
+         * pushes his shadow off his feet and drops his self-shadowing. D3D takes
+         * one bias per draw, so the step is taken at the draw's origin depth
+         * (vertex program c[96] row z / row w, through the c58/c59 viewport).
+         * Unknown depth: as ZBIAS_UNITS. =0: as ZBIAS_UNITS. */
+        if (zb && zf && s_3d.mode && gpu_zeta_is_float() && gpu_zeta_is_16()
+            && zmax > 0.0f && zmax < 16777215.0f) {
+            const float *M = &s_3d.c[96][0];
+            float zo = (M[15] > 0.0f && isfinite(M[15]) && isfinite(M[11]))
+                     ? (M[11] / M[15]) * s_3d.c[58][2] + s_3d.c[59][2] : 0.0f;
+            if (zo > 0.0f && zo < zmax) {
+                int e;
+                (void)frexpf(zo, &e);
+                e -= 1;                         /* floor(log2 zo) */
+                if (e < -7) e = -7;
+                bias *= ldexpf(1.0f, e - 12);
+            }
+        }
+        if (zb && zmax > 0.0f && zmax < 16777215.0f) bias *= 16777216.0f / zmax;
+        /* (Claude completo-9, 2026-11-29) RECOMP_FIX_ZBIAS_SLOPE: the NV2A takes the
+         * slope across its own pixels; our targets are render_scale times larger,
+         * so the depth change per pixel D3D measures is that many times smaller
+         * and the slope term came out 4.5x weaker at 2160 lines (the decals the
+         * title pulls forward with (-3, -6) on the frame; the 256x256 shadow map
+         * is not scaled, GS_SCALED, so it stays as it was). Scaled by the target's
+         * vertical scale (idea from OpenCE PR #540; not compared on screen).
+         * =0: as before. */
+        {
+            static int zs = -1;
+            const GSurf *t = g_cur_ds ? g_cur_ds : g_cur_rt;
+            if (zs < 0) zs = xbox_RecompFix("ZBIAS_SLOPE");
+            if (zs && t && t->h && t->ph > t->h) slope *= (float)t->ph / (float)t->h;
+        }
+    }
     else if (s_3d.mode == 2 && s_3d.depth_test && ztol < 0) {
         /* Vertex-program draws come one depth unit forward. Training paints
          * its room with the fixed-function unit (on the CPU here) and then
@@ -1445,7 +1508,7 @@ static int gpu_init(void)
         g_hwvp_user = !(e && e[0] == '0');
     }
     g_cb_vs = gpu_cbuf(16);
-    g_cb_ps = gpu_cbuf(sizeof(float) * 4 * (8 * 7 + 3 + 4 + 2 + 4 + 1 + 2));
+    g_cb_ps = gpu_cbuf(sizeof g_sh.cbps);
     g_cb_cl = gpu_cbuf(16);
     g_cb_post = gpu_cbuf(sizeof g_post);
     post_fill();
@@ -1962,6 +2025,245 @@ static int g_stg_dyn;   /* (1.9.5) the last binding sampled a drawn surface or a
 static int g_stg_native;
 static unsigned g_stg_native_frame;
 static int g_stg_lin;   /* (1.9.5) ... or a texture checked again at every pushbuffer run (linear) */
+
+/* (Claude completo-9) RECOMP_FIX_VOLUME_TEX: volume textures. FORMAT bits 4-7
+ * are the dimensionality and bits 28-31 log2 of the depth. Obi-Wan binds a
+ * 16x16x16 X8R8G8B8 volume (format 4441073A) on stage 2 or 3 in
+ * TEXTURE_3D_PROJECTIVE for its dynamic lights (the saber, blaster bolts,
+ * fires): the world's combiner adds it over the lightmap, R12 = t2 + (1 - t2) * R12.
+ * Everything here sampled it as a 16x16 2D texture at t.xy / t.w -- the first
+ * 256 texels of a 3D Z-order layout decoded as a 2D one, a scrambled mix of
+ * slices -- so the light spots came out as blotches and floods of colour.
+ * This uploads it as a Texture3D (the NV2A volume swizzle: x, y and z take the
+ * address bits in turn, as xemu's generate_swizzle_masks) and the specialized
+ * pixel shader samples it at t.xyz / t.w (sflags 16). ps_main, until that
+ * shader is ready, keeps the old 2D view (hwps_lookup puts it back).
+ * A8R8G8B8 / X8R8G8B8 only; any other volume keeps the old path, with a line in
+ * the log. The W axis clamps (the sampler has no third address mode here).
+ * RECOMP_FIX_VOLUME_TEX=0: the old 2D sampling. */
+typedef struct {
+    uint32_t off, fmt, hash, frame, w, h, d;
+    ID3D11Texture3D *tex;
+    ID3D11ShaderResourceView *srv;
+    uint64_t used;
+} GVol;
+#define GVOL_MAX 16
+static GVol g_vol[GVOL_MAX];
+static uint64_t g_vol_clock;
+static ID3D11ShaderResourceView *g_vol_fb[4];   /* each volume stage's old 2D view, for ps_main */
+static int g_vol_on = -1;
+static uint32_t gvol_swz(uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d)
+{
+    uint32_t bit = 1, pos = 0;
+    while (w > 1 || h > 1 || d > 1) {
+        if (w > 1) { if (x & 1) pos |= bit; x >>= 1; bit <<= 1; w >>= 1; }
+        if (h > 1) { if (y & 1) pos |= bit; y >>= 1; bit <<= 1; h >>= 1; }
+        if (d > 1) { if (z & 1) pos |= bit; z >>= 1; bit <<= 1; d >>= 1; }
+    }
+    return pos;
+}
+static ID3D11ShaderResourceView *gvol_get(const Texture *t, uint32_t fmt)
+{
+    uint32_t c = (fmt >> 8) & 0xFF;
+    uint32_t w = 1u << ((fmt >> 20) & 15), h = 1u << ((fmt >> 24) & 15), d = 1u << ((fmt >> 28) & 15);
+    uint32_t n, hsh = 2166136261u, i, x, y, z;
+    const uint8_t *m;
+    const uint32_t *src;
+    uint32_t *buf;
+    GVol *e = NULL, *victim = NULL;
+    if (c != 0x06 && c != 0x07) {
+        static uint32_t seen[8]; static int ns; int q;
+        for (q = 0; q < ns && seen[q] != fmt; q++) {}
+        if (q == ns && ns < 8) { seen[ns++] = fmt; fprintf(stderr, "  [VOLTEX] volume format %08X (colour %02X) not handled: 2D sampling as before\n", fmt, c); }
+        return NULL;
+    }
+    if (w > 256 || h > 256 || d > 256 || (uint64_t)w * h * d > (1u << 20)) return NULL;
+    n = w * h * d;
+    if (!t->offset || !tt_guest_span_valid(t->offset, (size_t)n * 4)) return NULL;
+    for (i = 0; i < GVOL_MAX; i++) {
+        GVol *g = &g_vol[i];
+        if (g->tex && g->off == t->offset && g->fmt == fmt) { e = g; break; }
+        if (!victim || (!g->tex && victim->tex) || (g->tex && victim->tex && g->used < victim->used)) victim = g;
+    }
+    if (e && s_texc_frame && e->frame == s_texc_frame) { e->used = ++g_vol_clock; return e->srv; }
+    m = (const uint8_t *)xbox_GetMemoryOffset() + t->offset;
+    src = (const uint32_t *)m;
+    for (i = 0; i < n; i++) hsh = (hsh ^ src[i]) * 16777619u;
+    if (e && e->hash == hsh) { e->frame = s_texc_frame; e->used = ++g_vol_clock; return e->srv; }
+    buf = (uint32_t *)malloc((size_t)n * 4);
+    if (!buf) return NULL;
+    for (z = 0; z < d; z++)
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++) {
+                uint32_t v = src[gvol_swz(x, y, z, w, h, d)];
+                buf[(z * h + y) * w + x] = c == 0x07 ? (v | 0xFF000000u) : v;
+            }
+    if (e) ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)e->tex, 0, NULL, buf, w * 4, w * h * 4);
+    else {
+        D3D11_TEXTURE3D_DESC td;
+        D3D11_SUBRESOURCE_DATA sd;
+        e = victim;
+        if (e->srv) ID3D11ShaderResourceView_Release(e->srv);
+        if (e->tex) ID3D11Texture3D_Release(e->tex);
+        memset(e, 0, sizeof *e);
+        memset(&td, 0, sizeof td);
+        td.Width = w; td.Height = h; td.Depth = d; td.MipLevels = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        sd.pSysMem = buf; sd.SysMemPitch = w * 4; sd.SysMemSlicePitch = w * h * 4;
+        if (FAILED(ID3D11Device_CreateTexture3D(g_dev, &td, &sd, &e->tex))
+            || FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)e->tex, NULL, &e->srv))) {
+            static int said;
+            if (!said++) fprintf(stderr, "  [VOLTEX] the graphics card took no 3D texture: 2D sampling as before\n");
+            if (e->tex) ID3D11Texture3D_Release(e->tex);
+            memset(e, 0, sizeof *e);
+            free(buf);
+            return NULL;
+        }
+        e->off = t->offset; e->fmt = fmt; e->w = w; e->h = h; e->d = d;
+        {
+            static int told;
+            if (told++ < 4) fprintf(stderr, "  [VOLTEX] volume %ux%ux%u fmt %08X at %08X as a 3D texture\n", w, h, d, fmt, t->offset);
+        }
+    }
+    free(buf);
+    e->hash = hsh; e->frame = s_texc_frame; e->used = ++g_vol_clock;
+    return e->srv;
+}
+
+/* (Claude completo-9) RECOMP_FIX_CUBE_REFLECT: cube maps. FORMAT bit 2 marks a
+ * cube map: six square faces (+X -X +Y -Y +Z -Z, the D3D order), each its whole
+ * mip chain, each face's start aligned to 128 bytes. Obi-Wan's water binds a
+ * 128x128 DXT1 cube (format 07780C2E) on stage 3 in DOT_REFLECT_SPECULAR (mode
+ * 12): stages 1 and 2 are DOTPRODUCT, the three dots are the normal N in eye
+ * space, E is (t1.w, t2.w, t3.w), and the texel is the cube read along the
+ * reflection 2N(N.E)/(N.N) - E. Everything here read the first face as a 2D
+ * texture at t3.xy -- the reflection a smear of one face that slid with the
+ * camera. This uploads the six faces as a TextureCube (DXT1/3/5 as they are,
+ * A8R8G8B8 / X8R8G8B8 unswizzled) and the specialized pixel shader samples it
+ * (sflags 8192). ps_main, until that shader is ready, keeps the old 2D view
+ * (hwps_lookup puts it back). Any other cube format keeps the old path, with a
+ * line in the log. RECOMP_FIX_CUBE_REFLECT=0: the old 2D sampling. */
+typedef struct {
+    uint32_t off, fmt, frame;
+    uint64_t hash, used;
+    ID3D11Texture2D *tex;
+    ID3D11ShaderResourceView *srv;
+} GCube;
+#define GCUBE_MAX 16
+static GCube g_cube[GCUBE_MAX];
+static uint64_t g_cube_clock;
+static ID3D11ShaderResourceView *g_cube_fb[4];   /* each cube stage's old 2D view, for ps_main */
+static int g_cube_on = -1;
+static ID3D11ShaderResourceView *gcube_get(const Texture *t, uint32_t fmt)
+{
+    uint32_t c = (fmt >> 8) & 0xFF;
+    uint32_t w = 1u << ((fmt >> 20) & 15), h = 1u << ((fmt >> 24) & 15);
+    uint32_t levels = (fmt >> 16) & 15, maxl = 1, face = 0, total, l, f, x, y;
+    uint32_t loff[12], lpitch[12], lbytes[12];
+    UINT block = 0;
+    DXGI_FORMAT dx = DXGI_FORMAT_UNKNOWN;
+    D3D11_SUBRESOURCE_DATA sd[6 * 12];
+    const uint8_t *m, *data;
+    uint8_t *buf = NULL;
+    uint64_t hsh;
+    GCube *e = NULL, *victim = NULL;
+    int i;
+    if (c == 0x0C) { dx = DXGI_FORMAT_BC1_UNORM; block = 8; }
+    else if (c == 0x0E) { dx = DXGI_FORMAT_BC2_UNORM; block = 16; }
+    else if (c == 0x0F) { dx = DXGI_FORMAT_BC3_UNORM; block = 16; }
+    else if (c == 0x06 || c == 0x07) dx = DXGI_FORMAT_B8G8R8A8_UNORM;
+    if (dx == DXGI_FORMAT_UNKNOWN || w != h || w > 2048 || (block && w < 4)) {
+        static uint32_t seen[8]; static int ns; int q;
+        for (q = 0; q < ns && seen[q] != fmt; q++) {}
+        if (q == ns && ns < 8) { seen[ns++] = fmt; fprintf(stderr, "  [CUBETEX] cube format %08X (colour %02X, %ux%u) not handled: 2D sampling as before\n", fmt, c, w, h); }
+        return NULL;
+    }
+    while ((1u << maxl) <= w) maxl++;
+    if (!levels) levels = 1;
+    if (levels > maxl) levels = maxl;
+    if (levels > 12) levels = 12;
+    for (l = 0; l < levels; l++) {
+        uint32_t lw = w >> l ? w >> l : 1, lh = h >> l ? h >> l : 1;
+        if (block) { lpitch[l] = ((lw + 3) / 4) * block; lbytes[l] = lpitch[l] * ((lh + 3) / 4); }
+        else { lpitch[l] = lw * 4; lbytes[l] = lw * lh * 4; }
+        loff[l] = face; face += lbytes[l];
+    }
+    face = (face + 127u) & ~127u;
+    total = face * 6;
+    if (!t->offset || !tt_guest_span_valid(t->offset, total)) return NULL;
+    for (i = 0; i < GCUBE_MAX; i++) {
+        GCube *g = &g_cube[i];
+        if (g->tex && g->off == t->offset && g->fmt == fmt) { e = g; break; }
+        if (!victim || (!g->tex && victim->tex) || (g->tex && victim->tex && g->used < victim->used)) victim = g;
+    }
+    if (e && s_texc_frame && e->frame == s_texc_frame) { e->used = ++g_cube_clock; return e->srv; }
+    m = (const uint8_t *)xbox_GetMemoryOffset() + t->offset;
+    hsh = gpu_bc_hash(m, total);
+    if (e && e->hash == hsh) { e->frame = s_texc_frame; e->used = ++g_cube_clock; return e->srv; }
+    data = m;
+    if (!block) {   /* each face level is a swizzled 2D picture: unswizzle it */
+        buf = (uint8_t *)malloc(total);
+        if (!buf) return NULL;
+        for (f = 0; f < 6; f++)
+            for (l = 0; l < levels; l++) {
+                uint32_t lw = w >> l ? w >> l : 1, lh = h >> l ? h >> l : 1;
+                const uint32_t *s = (const uint32_t *)(m + f * face + loff[l]);
+                uint32_t *d = (uint32_t *)(buf + f * face + loff[l]);
+                for (y = 0; y < lh; y++)
+                    for (x = 0; x < lw; x++) {
+                        uint32_t v = s[gvol_swz(x, y, 0, lw, lh, 1)];
+                        d[y * lw + x] = c == 0x07 ? (v | 0xFF000000u) : v;
+                    }
+            }
+        data = buf;
+    }
+    for (f = 0; f < 6; f++)
+        for (l = 0; l < levels; l++) {
+            sd[f * levels + l].pSysMem = data + f * face + loff[l];
+            sd[f * levels + l].SysMemPitch = lpitch[l];
+            sd[f * levels + l].SysMemSlicePitch = lbytes[l];
+        }
+    if (e) {
+        for (f = 0; f < 6 * levels; f++)
+            ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)e->tex, f, NULL,
+                                                  sd[f].pSysMem, sd[f].SysMemPitch, sd[f].SysMemSlicePitch);
+    } else {
+        D3D11_TEXTURE2D_DESC td;
+        D3D11_SHADER_RESOURCE_VIEW_DESC vd;
+        e = victim;
+        if (e->srv) ID3D11ShaderResourceView_Release(e->srv);
+        if (e->tex) ID3D11Texture2D_Release(e->tex);
+        memset(e, 0, sizeof *e);
+        memset(&td, 0, sizeof td);
+        td.Width = w; td.Height = h; td.MipLevels = levels; td.ArraySize = 6;
+        td.Format = dx; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        td.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE;
+        memset(&vd, 0, sizeof vd);
+        vd.Format = dx; vd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE;
+        vd.TextureCube.MostDetailedMip = 0; vd.TextureCube.MipLevels = levels;
+        if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, sd, &e->tex))
+            || FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)e->tex, &vd, &e->srv))) {
+            static int said;
+            if (!said++) fprintf(stderr, "  [CUBETEX] the graphics card took no cube texture: 2D sampling as before\n");
+            if (e->tex) ID3D11Texture2D_Release(e->tex);
+            memset(e, 0, sizeof *e);
+            free(buf);
+            return NULL;
+        }
+        e->off = t->offset; e->fmt = fmt;
+        {
+            static int told;
+            if (told++ < 4) fprintf(stderr, "  [CUBETEX] cube %ux%u, %u levels, fmt %08X at %08X (face %u bytes) as a cube texture\n",
+                                    w, h, levels, fmt, t->offset, face);
+        }
+    }
+    free(buf);
+    e->hash = hsh; e->frame = s_texc_frame; e->used = ++g_cube_clock;
+    return e->srv;
+}
+
 static void gpu_bind_stages(void)
 {
     struct {
@@ -1975,11 +2277,30 @@ static void gpu_bind_stages(void)
         int atest[4];
         int sdot[4];      /* per stage: dot-product normal mapping (SET_DOT_RGBMAPPING) */
         int sinp[4];      /* per stage: which earlier stage supplies the normal */
+        float reflect_eye[4];
     } tail;
     char cb[sizeof st + sizeof tail];
     ID3D11ShaderResourceView *srv[4] = { 0 };
     ID3D11SamplerState *smp[4] = { 0 };
+    ID3D11ShaderResourceView *feedback[2] = { 0 };   /* this draw's feedback copies (FEEDBACK_REUSE) */
     int k, i;
+    /* (Codex completo-9, 2026-11-29) Modes 11 and 18 used 2D sampling.
+     * Mode 11 looks ahead to stage 3, whose input must already be available. */
+    static int s_fix_cube_reflect2 = -1;
+    int dot_stage1 = s_stage[1].mode == 17;
+    int reflect_input2 = (s_other_in >> 16) & 0xF;
+    int reflect_input3 = (s_other_in >> 20) & 0xF;
+    int diffuse_dots = s_stage[2].mode == 11 && reflect_input3 < 2;
+    int diffuse_cube = dot_stage1 && reflect_input2 < 2 && diffuse_dots
+                       && s_stage[2].enabled && (s_tex_reg[0x21] & 4);
+    int const_cube = dot_stage1 && reflect_input2 < 2 && reflect_input3 < 3
+                     && (s_stage[2].mode == 17 || diffuse_dots)
+                     && s_stage[3].mode == 18 && s_stage[3].enabled && (s_tex_reg[0x31] & 4);
+
+    if (diffuse_cube || const_cube) {
+        if (s_fix_cube_reflect2 < 0) s_fix_cube_reflect2 = xbox_RecompFix("CUBE_REFLECT2");
+        if (!s_fix_cube_reflect2) diffuse_cube = const_cube = 0;
+    }
 
     memset(st, 0, sizeof st);
     memset(&tail, 0, sizeof tail);
@@ -2028,7 +2349,8 @@ static void gpu_bind_stages(void)
             }
         }
         if (S->enabled) fl |= 1;
-        if (s_tex_used[k] || (S->mode && S->mode != 1 && S->mode != 2)) fl |= 2;
+        if (s_tex_used[k] || (S->mode && S->mode != 1 && S->mode != 2)
+                || (k == 0 && (diffuse_cube || const_cube))) fl |= 2;
         if (S->normalized) fl |= 4;
         tail.sscale[k][0] = S->t.width ? 1.0f / (float)S->t.width : 1.0f;
         tail.sscale[k][1] = S->t.height ? 1.0f / (float)S->t.height : 1.0f;
@@ -2054,8 +2376,20 @@ static void gpu_bind_stages(void)
             if (gs) {
                 gsurf_resolve(gs);
                 if (gs == g_cur_rt || gs == g_cur_ds) {
+                    /* 2026-11-29 (Claude completo-9, from Codex T17 P3,
+                     * RECOMP_FIX_FEEDBACK_REUSE): gpu_feedback_view keeps one
+                     * copy per kind (colour/zeta), so a second stage reading
+                     * the same bound target in this draw only repeated the
+                     * full-size CopyResource. Take the copy once per draw. */
+                    static int s_fix_feedback_reuse = -1;
+                    int fbk = gs->is_depth != 0;
+                    if (s_fix_feedback_reuse < 0) s_fix_feedback_reuse = xbox_RecompFix("FEEDBACK_REUSE");
                     g_stg_feedback = 1;
-                    srv[k] = gpu_feedback_view(gs);
+                    if (s_fix_feedback_reuse && feedback[fbk]) srv[k] = feedback[fbk];
+                    else {
+                        srv[k] = gpu_feedback_view(gs);
+                        if (s_fix_feedback_reuse) feedback[fbk] = srv[k];
+                    }
                 } else srv[k] = gs->srv;
                 if (isd) { fl |= 8; tail.sscale[k][2] = gs->depth_scale; }
                 if (!S->normalized) { tail.sscale[k][0] = 1.0f / (float)gs->w; tail.sscale[k][1] = 1.0f / (float)gs->h; }
@@ -2066,6 +2400,32 @@ static void gpu_bind_stages(void)
                 else srv[k] = gtex_get(&S->t, levels);
                 PT_ADD(PT_TEX, pt_t0);
                 if ((texc_epoch(&S->t) & 0xC0000000u) == 0) g_stg_lin = 1;   /* (checked again every run: see gpu_stages) */
+                /* (Claude completo-9) a volume in TEXTURE_3D_PROJECTIVE: a Texture3D (gvol_get) */
+                if (((reg[1] >> 4) & 0xF) == 3 && S->mode == 2) {
+                    ID3D11ShaderResourceView *v;
+                    if (g_vol_on < 0) g_vol_on = xbox_RecompFix("VOLUME_TEX");
+                    if (g_vol_on && (v = gvol_get(&S->t, reg[1]))) {
+                        g_vol_fb[k] = srv[k]; srv[k] = v; fl |= 16;
+                        g_stg_lin = 1;   /* (its content is checked once a frame) */
+                    }
+                }
+                /* (Claude completo-9) a cube map in TEXTURE_CUBE_MAP, or on stage 3 in
+                 * DOT_REFLECT_SPECULAR after two DOTPRODUCT stages: a TextureCube (gcube_get) */
+                if ((reg[1] & 4) && srv[k]) {
+                    int cube_on = (k == 2 && diffuse_cube) || (k == 3 && const_cube);
+                    ID3D11ShaderResourceView *v;
+                    if (S->mode == 3 || (S->mode == 12 && k == 3 && tail.smode[1] == 17
+                            && (tail.smode[2] == 17 || (diffuse_cube && (tail.sflags[2] & 8192))))) {
+                        if (g_cube_on < 0) g_cube_on = xbox_RecompFix("CUBE_REFLECT");
+                        cube_on = g_cube_on;
+                    }
+                    if (cube_on && (v = gcube_get(&S->t, reg[1]))) {
+                        g_cube_fb[k] = srv[k]; srv[k] = v; fl |= 8192;
+                        g_stg_lin = 1;   /* (its content is checked once a frame) */
+                        if (k == 3 && const_cube)
+                            memcpy(tail.reflect_eye, &s_ffr[0x181C / 4], 3 * sizeof(float)); /* SET_EYE_VECTOR */
+                    }
+                }
             }
             if (g_present_n == g_inspect_frame)
                 fprintf(stderr, "  [FSTAGE] draw %u stage %d mode %u fmt %02X va %08X %ux%u source %s%s\n",
@@ -2119,7 +2479,14 @@ static void gpu_bind_stages(void)
                          * enhancement, not hardware behaviour; =0 is the exact NV2A 2x2 filter. */
                         static int soft = -1;
                         if (soft < 0) soft = xbox_RecompFix("SHADOW_SOFT");
-                        if (soft) fl |= 4096;
+                        if (soft) {
+                            /* 2026-11-29 (Claude completo-9, from Codex T17 P1): the same tent in
+                             * four gathers instead of nine (sdepth, flag 16384). =0: nine. */
+                            static int pcf4 = -1;
+                            if (pcf4 < 0) pcf4 = xbox_RecompFix("SHADOW_PCF4");
+                            fl |= 4096;
+                            if (pcf4) fl |= 16384;
+                        }
                     }
                     if (!told) {
                         told = 1;
@@ -2157,6 +2524,11 @@ static void gpu_bind_stages(void)
         K->at_en = tail.atest[0] ? 1 : 0;
         K->at_func = K->at_en ? tail.atest[1] : 0;
         memcpy(K->sdot, tail.sdot, 16); memcpy(K->sinp, tail.sinp, 16);
+        /* Decode the hardware selector fields for the new variants only. */
+        if ((diffuse_cube && (K->sflags[2] & 8192)) || (const_cube && (K->sflags[3] & 8192))) {
+            K->sinp[2] = reflect_input2;
+            K->sinp[3] = reflect_input3;
+        }
     }
     /* A helper draw may have changed the output and raster state. Restore
      * it before binding the real shader resources. */
@@ -2388,6 +2760,15 @@ static void gpu_ps_log(void)
         static uint32_t seen[256]; static int ns; int q;
         uint32_t h = hwps_hash(&g_pskey);
         fprintf(stderr, "  [FPS] draw %u ps %08X\n", s_3d.batches - g_frame_b0, h);
+        /* 2026-11-29 (Codex completo-9): FPSSRC can describe a shader still compiling. */
+        if (g_pskey.smode[3] == 12) {
+            static int s_fix_draw_diag = -1;
+            if (s_fix_draw_diag < 0) s_fix_draw_diag = xbox_RecompFix("T16_WATER_DIAG");
+            if (s_fix_draw_diag)
+                fprintf(stderr, "  [FPIX] draw %u ps %08X specialized %d cube_active %d\n",
+                        s_3d.batches - g_frame_b0, h, g_ps_cur != g_ps,
+                        g_ps_cur != g_ps && (g_pskey.sflags[3] & 8192) != 0);
+        }
         for (q = 0; q < ns && seen[q] != h; q++) {}
         if (q == ns && ns < 256) {
             char *src = hwps_translate(&g_pskey);
@@ -3051,6 +3432,19 @@ static void gpu_batch(void)
                     s_3d.shader_prog, r0[1], r0[0], r0[2] & 0xFFFF, r1[1], r1[0], s_gpu.blend_enable, s_gpu.blend_sfactor & 0xFFF,
                     s_gpu.blend_dfactor & 0xFFF, s_3d.blend_eq, s_3d.depth_test, s_3d.depth_func & 0xF, s_3d.depth_mask, s_3d.stencil_test, s_3d.alpha_test,
                     s_3d.color_mask, s_3d.fog_enable);
+            /* 2026-11-29 (Codex completo-9): identify fog, cutouts and geometry in the captured frame. */
+            {
+                static int s_fix_state_diag = -1;
+                if (s_fix_state_diag < 0) s_fix_state_diag = xbox_RecompFix("T16_SWAMP_DIAG");
+                if (s_fix_state_diag) {
+                    uint32_t vp = s_3d.mode == 2 && s_vpd_len ? hwvp_hash((const uint32_t (*)[4])s_vpd_src, s_vpd_len) : 0;
+                    fprintf(stderr, "  [FSTATE] frame %u draw %u batch %u vp %08X@%u fog %u mode %X gen %u color %08X p %g %g alpha %u func %X ref %u cull %u/%X/%X zclip %g..%g window %X\n",
+                            g_present_n, fb, s_3d.batches, vp, s_3d.start, s_3d.fog_enable, s_3d.fog_mode,
+                            s_ffr[0x02A0 / 4], s_3d.fog_color, s_3d.fog_params[0], s_3d.fog_params[1],
+                            s_3d.alpha_test, s_3d.alpha_func, s_3d.alpha_ref, s_3d.cull_enable,
+                            s_3d.cull_face, s_3d.front_face, s_clip_min, s_clip_max, s_ffr[0x02B4 / 4]);
+                }
+            }
             fprintf(stderr, "  [FDRAW]   target %08X zeta %08X fmt %X clip %ux%u zmax %.9g\n", s_gpu.color_offset, s_zeta_offset, s_gpu.format, s_gpu.clip_w, s_gpu.clip_h, s_clip_max);
             if (!s_3d.mode)
                 fprintf(stderr, "  [FDRAW]   light %u mask %X colmat %X alpha %.3f attr2 %u attr3 %u texmat %u %u\n",
@@ -3067,6 +3461,15 @@ static void gpu_batch(void)
                       M[0],M[1],M[2],M[3],M[4],M[5],M[6],M[7],M[8],M[9],M[10],M[11],M[12],M[13],M[14],M[15],
                       s_3d.c[59][0], s_3d.c[59][1], s_3d.c[59][2], s_3d.c[58][0], s_3d.c[58][1], s_3d.c[58][2]); }
             fprintf(stderr, "  [FDRAW]   polyoffset fill %u scale %g bias %g ctl0 %X zminmax %X\n", s_ffr[0x0338 / 4], ffr_f(0x0384), ffr_f(0x0388), s_ffr[0x0290 / 4], s_ffr[0x1D78 / 4]);
+            {   /* (Obi-Wan port) the combiner constants: the shadow
+                 * receive pass picks c0 or t3.rgb by t3.a */
+                uint32_t k, ns = s_3d.comb_ctl & 0xFF;
+                fprintf(stderr, "  [FDRAW]   comb ctl %08X cw %08X/%08X f0", s_3d.comb_ctl, s_3d.spec_fog0, s_3d.spec_fog1);
+                for (k = 0; k < 8 && k < ns; k++) fprintf(stderr, " %08X", s_3d.factor0[k]);
+                fprintf(stderr, " f1");
+                for (k = 0; k < 8 && k < ns; k++) fprintf(stderr, " %08X", s_3d.factor1[k]);
+                fprintf(stderr, "\n");
+            }
         }
         if (lo >= 0 && (int)fb >= lo && (int)fb <= hi) return;
     }
@@ -4008,9 +4411,27 @@ static void gpu_present(uint32_t base, uint32_t pitch)
         float black[4] = { 0, 0, 0, 1 };
         int wide = g_aspect > 1.34f && g_frame_3d && !xbox_MoviePlaying()
                    && g_ws_cam_tick != 0;
-        float a = wide ? g_aspect : 4.0f / 3.0f, ww = (float)g_sc_w, wh = (float)g_sc_h, pw, ph;
+        /* (Obi-Wan port 2026-11-29) RECOMP_MENU_STRETCH=1: with a wide picture,
+         * the 2D frames (menus, loading screens, the opening crawl) are
+         * stretched to its width too instead of kept at 4:3 in the middle.
+         * Each player chooses; off is the console's shape. */
+        static int menus_wide = -1;
+        float a, ww = (float)g_sc_w, wh = (float)g_sc_h, pw, ph;
         extern volatile int xbox_frontend_hint;
+        if (menus_wide < 0) { const char *e = getenv("RECOMP_MENU_STRETCH"); menus_wide = e && e[0] == '1'; }
+        a = (wide || (menus_wide && g_aspect > 1.34f && !xbox_MoviePlaying())) ? g_aspect : 4.0f / 3.0f;
         float mz = menu_fill_zoom((!g_frame_3d || xbox_frontend_hint == 1) && !xbox_MoviePlaying());
+        /* 2026-11-29 (Codex completo-9): record how the presenter classified the intro and HUD. */
+        int present_diag = 0;
+        if (inspect) {
+            static int s_fix_present_diag = -1;
+            if (s_fix_present_diag < 0) s_fix_present_diag = xbox_RecompFix("T16_PRESENT_DIAG");
+            present_diag = s_fix_present_diag;
+            if (present_diag)
+                fprintf(stderr, "  [FPRES] frame %u mode movie %d movie_fill %d 3d %d camera %d wide %d wide_prev %d menus_wide %d frontend %d aspect %g zoom %g\n",
+                        frame, xbox_MoviePlaying(), xbox_GfxGet(GFX_MOVIEFILL), g_frame_3d, g_ws_cam_tick != 0,
+                        wide, g_wide_prev, menus_wide, xbox_frontend_hint, a, mz);
+        }
         g_wide_prev = wide; g_frame_3d = 0; g_present_n++; g_frame_b0 = s_3d.batches;
         if (gpu_diag_timers()) {   /* (1.9.3) [SLOWFRAME]: a frame the render thread took over 25 ms
              * over, with where that time went (at most one line a second) */
@@ -4053,6 +4474,9 @@ static void gpu_present(uint32_t base, uint32_t pitch)
         movie_fill(xbox_MoviePlaying(), ww, wh, &pw, &ph);
         vp.TopLeftX = (float)(int)((ww - pw) * 0.5f); vp.TopLeftY = (float)(int)((wh - ph) * 0.5f);
         vp.Width = pw; vp.Height = ph; vp.MinDepth = 0; vp.MaxDepth = 1;
+        if (present_diag)
+            fprintf(stderr, "  [FPRES] frame %u viewport %g,%g %gx%g client %gx%g stretch %d\n",
+                    frame, vp.TopLeftX, vp.TopLeftY, pw, ph, ww, wh, g_stretch_on);
         present_map_set(vp.TopLeftX / ww, vp.TopLeftY / wh, pw / ww, ph / wh, wide ? g_aspect / (4.0f / 3.0f) : 1.0f);
     }
     ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &vp);
@@ -4181,10 +4605,14 @@ static void gpu_present(uint32_t base, uint32_t pitch)
             {
                 UINT iv = (g_vsync_on || vk_sync) ? 1 : 0;
                 LARGE_INTEGER pa, pb;
+                LONG stage;
                 if (gpu_diag_timers()) QueryPerformanceCounter(&pa);
                 frame_limit();
+                if (xbox_FramebufferHwnd() != hwnd) return;
+                stage = xbox_FramebufferRelaunchPresentStage();
                 hr = IDXGISwapChain_Present(g_sc, iv, (!iv && g_tear) ? DXGI_PRESENT_ALLOW_TEARING : 0);
                 if (gpu_diag_timers()) { QueryPerformanceCounter(&pb); g_perf_present_ticks += pb.QuadPart - pa.QuadPart; }
+                if (stage) xbox_FramebufferRelaunchPresented(hwnd, stage, hr);
             }
         }
         static int said;

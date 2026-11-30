@@ -31,6 +31,11 @@
 #include "xbox_memory_layout.h"
 #include "platform/host_time.h"
 #include "recomp_icall_feedback.h"
+#if defined(_WIN32)
+#include "video/gpu_present.h"
+extern void xbox_GuestCpuRetireForRelaunch(void);
+extern void xbox_GuestCpuParkIfRetiring(void);
+#endif
 #include <stdio.h>
 /* stdlib.h is load-bearing, not tidiness. Without it C89 implicit declaration
  * makes malloc return `int`, so bridge_spawn_thread truncated its heap pointer
@@ -1829,12 +1834,18 @@ static void title_relaunch(uint32_t page, const char *path)
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     uint32_t i;
+    DWORD create_flags = 0, exit_code = 0;
+    HANDLE ready = NULL;
+    static int s_fix_handoff = -1;
+    static volatile LONG s_relaunch_started;
 
     if (off && off[0] == '0')
         return;
     if (_strnicmp(path, "\\Device\\CdRom0;", 15) != 0 || !file
         || _stricmp(file + 1, "default.xbe") != 0)
         return;
+    if (InterlockedCompareExchange(&s_relaunch_started, 1, 0) != 0)
+        Sleep(INFINITE);  /* One Win32 child and one launch page per reboot. */
     text = (char *)malloc(0x2000 + 1);
     cmd = _wcsdup(GetCommandLineW());
     if (!text || !cmd
@@ -1849,8 +1860,25 @@ static void title_relaunch(uint32_t page, const char *path)
         text[i * 2 + 1] = hex[b & 15];
     }
     text[0x2000] = 0;
-    SetEnvironmentVariableA("RECOMP_LAUNCH_PAGE", text);
+    if (!SetEnvironmentVariableA("RECOMP_LAUNCH_PAGE", text)) {
+        fprintf(stderr, "  [KERNEL] relaunch could not pass launch data (error %lu)\n",
+                (unsigned long)GetLastError());
+        free(text);
+        free(cmd);
+        return;
+    }
     free(text);
+
+    /* 2026-11-29 (Codex completo-9): let the child draw before the old
+     * window goes away. Start suspended so focus permission and retirement
+     * are in place before the child executes any guest code. */
+    SetEnvironmentVariableA(XBOX_RELAUNCH_WINDOW_ENV, NULL);
+    if (s_fix_handoff < 0) s_fix_handoff = xbox_RecompFix("RELAUNCH_HANDOFF");
+    if (s_fix_handoff) {
+        ready = xbox_FramebufferPrepareRelaunch();
+        if (ready) create_flags = CREATE_SUSPENDED;
+        else fprintf(stderr, "  [HANDOFF] no usable window or event; immediate relaunch\n");
+    }
 
     memset(&si, 0, sizeof si);
     si.cb = sizeof si;
@@ -1860,10 +1888,14 @@ static void title_relaunch(uint32_t page, const char *path)
     si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     fflush(stdout);
     fflush(stderr);
-    if (!CreateProcessW(exe, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+    if (!CreateProcessW(exe, cmd, NULL, NULL, TRUE, create_flags, NULL, NULL, &si, &pi)) {
         fprintf(stderr, "  [KERNEL] relaunch failed (error %lu), exiting instead\n",
                 (unsigned long)GetLastError());
         SetEnvironmentVariableA("RECOMP_LAUNCH_PAGE", NULL);
+        if (ready) {
+            SetEnvironmentVariableA(XBOX_RELAUNCH_WINDOW_ENV, NULL);
+            CloseHandle(ready);
+        }
         free(cmd);
         return;
     }
@@ -1871,9 +1903,45 @@ static void title_relaunch(uint32_t page, const char *path)
     fprintf(stderr, "  [KERNEL] relaunch: %s again, new process pid %lu\n",
             path, (unsigned long)pi.dwProcessId);
     fflush(stderr);
+    if (ready) {
+        HANDLE wait_for[] = { ready, pi.hProcess };
+        DWORD result, error = 0;
+        BOOL foreground_granted;
+        SetEnvironmentVariableA(XBOX_RELAUNCH_WINDOW_ENV, NULL);
+        foreground_granted = AllowSetForegroundWindow(pi.dwProcessId);
+        fprintf(stderr, "  [HANDOFF] old pid %lu waiting for %lu; foreground grant=%d\n",
+                (unsigned long)GetCurrentProcessId(), (unsigned long)pi.dwProcessId,
+                (int)foreground_granted);
+        fflush(stderr);
+
+        xbox_FramebufferRetireForRelaunch();
+        xbox_GuestCpuRetireForRelaunch();
+        if (ResumeThread(pi.hThread) == (DWORD)-1) {
+            error = GetLastError();
+            TerminateProcess(pi.hProcess, 1);
+            exit_code = 1;
+            result = WAIT_FAILED;
+        } else {
+            result = WaitForMultipleObjects(2, wait_for, FALSE, XBOX_RELAUNCH_HANDOFF_TIMEOUT_MS);
+            if (result == WAIT_FAILED) error = GetLastError();
+        }
+        CloseHandle(ready);
+        if (result == WAIT_OBJECT_0)
+            fprintf(stderr, "  [HANDOFF] child ready; old window exiting\n");
+        else if (result == WAIT_OBJECT_0 + 1) {
+            /* The launcher can see our exit last. Preserve a boot failure. */
+            if (!GetExitCodeProcess(pi.hProcess, &exit_code)) exit_code = 1;
+            fprintf(stderr, "  [HANDOFF] child exited before readiness (code %lu)\n",
+                    (unsigned long)exit_code);
+        } else if (result == WAIT_TIMEOUT)
+            fprintf(stderr, "  [HANDOFF] wait timed out; old window exiting\n");
+        else
+            fprintf(stderr, "  [HANDOFF] start/wait failed (error %lu)\n", (unsigned long)error);
+        fflush(stderr);
+    }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    ExitProcess(0);
+    ExitProcess(exit_code);
 #else
     (void)page;
     (void)path;
@@ -11447,10 +11515,17 @@ void guest_cpu_part(void)
 static void kernel_thunk_dispatch(void)
 {
     int slot = g_kernel_dispatch_slot;
-    int held = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL,
+    int held;
+#if defined(_WIN32)
+    xbox_GuestCpuParkIfRetiring();
+#endif
+    held = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL,
                                     slot >= 0 && slot < XBOX_KERNEL_THUNK_TABLE_SIZE
                                     ? g_slot_ordinals[slot] : 0);
     kernel_thunk_dispatch_body();
+#if defined(_WIN32)
+    xbox_GuestCpuParkIfRetiring();
+#endif
     if (held)
         xbox_GuestCpuAcquire();
 }

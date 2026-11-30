@@ -491,21 +491,136 @@ int nv2a_pb_scan_in_call(void) { return s_in_call; }
  * clamped to the end of RAM. RECOMP_FIX_PB_BOUNDS=0: as before. */
 extern size_t g_xbox_total_ram;                 /* xbox_memory_layout.c */
 extern int xbox_RecompFix(const char *name);    /* kernel_bridge.c */
+/* (Claude completo-9, 2026-11-29) Where a PB_BOUNDS word came from, for its
+ * log line: the segment being walked, the word's place, the last method header
+ * before it. A measure only; two stores per method header. */
+static uint32_t s_dbg_seg_a, s_dbg_seg_b, s_dbg_at, s_dbg_hdr_va, s_dbg_hdr_w;
+/* (Claude completo-9, 2026-11-29) RECOMP_PB_SNAP=1, a measure: the segment as it
+ * was when its walk began, and how many words the walk read that the title had
+ * rewritten by then (s_snap_stale: commands lost to the race PB_GET_LIVE fixes). */
+static uint8_t *s_snap;
+static int s_snap_on = -1;
+static unsigned s_snap_stale;
+
+/* (Claude completo-9, 2026-11-29, RECOMP_FIX_PB_GET_LIVE) DMA_GET during a
+ * segment walk. Only the ack thread wrote it, after the walk, so for the whole
+ * walk (close to a second per segment in busy levels: [PORTPERF] walk_ms ~1000
+ * per 1000 ms) it said the GPU was still at the segment's start -- while the
+ * semaphore releases the walk executes said it was far past it. Obi-Wan's D3D
+ * MakeSpace (sub_003706A0) trusts both: it waits on the fences to go on past
+ * GET, writes to the end of the ring, jumps back to its start, and there finds
+ * GET -- still the old segment start, now ahead of it -- with "room" up to it
+ * (put < GET, GET > put + need, 0x370773), so it writes over the part of the
+ * segment the walk had not read yet. RECOMP_PB_SNAP measured it: in SA_03 and
+ * SA_08 segments were rewritten while walked, and the PB_BOUNDS CALL/JUMPs past
+ * RAM were index data written over method words that were valid when the walk
+ * began (00A500A3 -> 0CEE0FB6). The GPU's GET moves as it fetches; now the walk
+ * publishes the address of the next top-level word before reading it, so GET
+ * and the semaphore tell D3D the same story. Inside a CALL GET stays at the
+ * CALL, behind the walk, which is safe. RECOMP_FIX_PB_GET_LIVE=0: as before.
+ * Measured (t30/t31, SA_03 + SA_08): PB_BOUNDS 0 (t25..t29: 1..5 per level);
+ * the only words still rewritten ahead of the walk are D3D's own fence patches
+ * (BlockOnTime turns 00041D90 into the NOP 00040100), which is by design. */
+static volatile uint32_t *s_live_get;
 static int pb_target_ok(uint32_t target, uint32_t *va, uint32_t *end_va)
 {
     static int fix = -1, told;
     uint32_t phys = target & 0x0FFFFFFFu, ram = (uint32_t)g_xbox_total_ram;
     if (fix < 0) fix = xbox_RecompFix("PB_BOUNDS");
     if (fix && ram && phys + 4u > ram) {
-        if (told++ < 5)
+        if (told++ < 5) {
+            const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
+            uint32_t a = s_dbg_at;
             fprintf(stderr, "[FIX] PB_BOUNDS: pushbuffer CALL/JUMP to %08X is past guest RAM (%u MB): subroutine ended\n",
                     target, ram >> 20);
+            fprintf(stderr, "  [PBDBG] word at %08X (%s), segment %08X..%08X, last header %08X at %08X (count %u, method %04X), words %08X %08X [%08X] %08X\n",
+                    a & 0x0FFFFFFFu, s_in_call ? "in a CALL" : "top level",
+                    s_dbg_seg_a & 0x0FFFFFFFu, s_dbg_seg_b & 0x0FFFFFFFu,
+                    s_dbg_hdr_w, s_dbg_hdr_va & 0x0FFFFFFFu,
+                    (s_dbg_hdr_w >> 18) & 0x7FFu, s_dbg_hdr_w & 0x1FFCu,
+                    *(const uint32_t *)(mem + a - 8), *(const uint32_t *)(mem + a - 4),
+                    *(const uint32_t *)(mem + a), *(const uint32_t *)(mem + a + 4));
+            if (!s_in_call && s_snap && a >= s_dbg_seg_a && a + 4u <= s_dbg_seg_b)
+                fprintf(stderr, "  [PBSNAP] that word when the walk began: %08X (now %08X)\n",
+                        *(const uint32_t *)(s_snap + (a - s_dbg_seg_a)), *(const uint32_t *)(mem + a));
+            if (!s_in_call) {
+                extern void xbox_pb_hist_dump(void);   /* xbox_memory_layout.c */
+                xbox_pb_hist_dump();
+            }
+        }
         return 0;
     }
     *va = 0x80000000u | phys;
     *end_va = *va + 0x400000u;
     if (fix && ram && phys + 0x400000u > ram) *end_va = 0x80000000u | ram;
     return 1;
+}
+
+/* (Claude completo-9, 2026-11-29, RECOMP_FIX_PB_SEG_PEND) The segment scan
+ * walks last PUT .. PUT and forgot a method whose parameters ran past PUT: the
+ * next segment then began on those parameters and decoded them as headers --
+ * vertex floats and 16-bit index pairs read as methods and as CALL/JUMPs (the
+ * sweep's "[FIX] PB_BOUNDS: pushbuffer CALL/JUMP to 0A460A48" / "3E82D174"
+ * lines, and FOG_MODE/FOG_GEN_MODE holding index pairs such as 0x032E032E in
+ * SA_07, SA_08, L05_7...). The DMA walk above already keeps such a method
+ * pending (s_pend_*), as the DMA engine does: it stalls at PUT and goes on with
+ * the same method when PUT moves. The segment scan now does the same: the
+ * rest of the method is finished at the start of the next segment when that
+ * segment starts where this one stopped; otherwise it is dropped, as before.
+ * RECOMP_FIX_PB_SEG_PEND=0: as before (the leftover read as headers). */
+static int s_fix_seg_pend = -1;
+static struct { uint32_t va, left, i, method, subch; int noninc; } s_seg_pend;
+static unsigned s_seg_pend_kept, s_seg_pend_dropped;
+
+static void pb_seg_pend_keep(uint32_t va, uint32_t left, uint32_t i,
+                             uint32_t method, uint32_t subch, int noninc)
+{
+    if (s_fix_seg_pend < 0) s_fix_seg_pend = xbox_RecompFix("PB_SEG_PEND");
+    if (!s_fix_seg_pend) return;
+    s_seg_pend.va = va; s_seg_pend.left = left; s_seg_pend.i = i;
+    s_seg_pend.method = method; s_seg_pend.subch = subch; s_seg_pend.noninc = noninc;
+    if (s_seg_pend_kept++ < 5)
+        fprintf(stderr, "[FIX] PB_SEG_PEND: method %u:%04X split at PUT %08X: %u of %u words carried to the next segment\n",
+                subch, method, va & 0x0FFFFFFFu, left, left + i);
+}
+
+/* Bytes at va that are the pending method's parameters (0 if none pend there):
+ * xbox_memory_layout.c's ring-wrap search must not read them as headers. */
+uint32_t nv2a_pb_seg_pend_bytes(uint32_t va)
+{
+    return s_seg_pend.left && s_seg_pend.va == va ? s_seg_pend.left * 4u : 0u;
+}
+
+/* The pending method's parameters from *va on, up to end_va. */
+static uint32_t pb_seg_pend_take(uint32_t *va, uint32_t end_va)
+{
+    const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
+    uint32_t n = 0;
+    if (!s_seg_pend.left) return 0;
+    if (*va != s_seg_pend.va) {
+        if (s_seg_pend_dropped++ < 5) {
+            extern void xbox_pb_hist_dump(void);       /* xbox_memory_layout.c */
+            fprintf(stderr, "[FIX] PB_SEG_PEND: next segment starts at %08X, not %08X: %u words of method %04X dropped\n",
+                    *va & 0x0FFFFFFFu, s_seg_pend.va & 0x0FFFFFFFu, s_seg_pend.left, s_seg_pend.method);
+            xbox_pb_hist_dump();
+        }
+        s_seg_pend.left = 0;
+        return 0;
+    }
+    while (s_seg_pend.left && *va < end_va) {
+        uint32_t m = s_seg_pend.noninc ? s_seg_pend.method : s_seg_pend.method + s_seg_pend.i * 4;
+        if (!s_fix_pb_inventory || s_scan_enabled > 0) note(s_seg_pend.subch, m);
+        if (s_exec_enabled) {
+            pb_ack_tick();
+            nv2a_pb_exec_method(s_seg_pend.subch, m, *(const uint32_t *)(mem + *va));
+        }
+        *va += 4;
+        n++;
+        s_seg_pend.i++;
+        s_seg_pend.left--;
+    }
+    s_seg_pend.va = *va;
+    return n;
 }
 
 static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
@@ -515,7 +630,20 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
     uint32_t words = 0;
 
     while (va < end_va && words < 0x100000u) {
-        uint32_t w = *(const uint32_t *)(mem + va);
+        uint32_t w;
+        if (!in_call && s_live_get)
+            *s_live_get = va & 0x0FFFFFFFu;   /* (PB_GET_LIVE) all before va is consumed */
+        w = *(const uint32_t *)(mem + va);
+        if (s_snap_on > 0 && !in_call && s_snap && va >= s_dbg_seg_a && va + 4u <= s_dbg_seg_b
+                && w != *(const uint32_t *)(s_snap + (va - s_dbg_seg_a))) {
+            static unsigned said;
+            if (said++ < 12)
+                fprintf(stderr, "  [PBSNAP] rewritten ahead: %08X was %08X, read %08X (last header %08X at %08X, segment %08X..%08X)\n",
+                        va & 0x0FFFFFFFu, *(const uint32_t *)(s_snap + (va - s_dbg_seg_a)), w,
+                        s_dbg_hdr_w, s_dbg_hdr_va & 0x0FFFFFFFu,
+                        s_dbg_seg_a & 0x0FFFFFFFu, s_dbg_seg_b & 0x0FFFFFFFu);
+            s_snap_stale++;
+        }
         va += 4;
         words++;
 
@@ -525,6 +653,7 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
             (*jumps)++;
             if (!in_call)
                 break;                        /* the ring: a jump ends it */
+            s_dbg_at = va - 4;
             if (!pb_target_ok(target, &va, &end_va))
                 break;
             continue;
@@ -537,6 +666,7 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
         if ((w & 3u) == 2u) {                    /* CALL */
             if (!in_call) {
                 uint32_t sub, sub_end;
+                s_dbg_at = va - 4;
                 if (!pb_target_ok(w & 0xFFFFFFFCu, &sub, &sub_end))
                     continue;
                 s_tot_calls++;
@@ -551,8 +681,10 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
             uint32_t subch  = (w >> 13) & 7u;
             uint32_t method =  w & 0x1FFCu;
             int noninc = (w & 0xE0000000u) == 0x40000000u;
+            uint32_t i;
 
-            for (uint32_t i = 0; i < count && va < end_va; i++) {
+            s_dbg_hdr_va = va - 4; s_dbg_hdr_w = w;
+            for (i = 0; i < count && va < end_va; i++) {
                 uint32_t m = noninc ? method : method + i * 4;
                 if (!s_fix_pb_inventory || s_scan_enabled > 0) note(subch, m);
                 if (s_exec_enabled) {
@@ -563,6 +695,8 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
                 va += 4;
                 words++;
             }
+            if (i < count && !in_call)        /* PUT came first: see pb_seg_pend_keep */
+                pb_seg_pend_keep(va, count - i, i, method, subch, noninc);
             continue;
         }
         (*unknown)++;
@@ -606,7 +740,60 @@ void nv2a_pb_scan_segment(uint32_t start_va, uint32_t end_va)
 
     if (s_exec_enabled)
         nv2a_pb_exec_walk_begin();
-    words = pb_walk_segment(start_va, end_va, 0, &jumps, &unknown);
+    {   /* (PB_GET_LIVE) GET is only told the truth when the walk executes the
+         * title's commands; a scan-only walk leaves GET to the ack thread. */
+        static int live = -1;
+        if (live < 0) {
+            live = s_exec_enabled > 0 && xbox_RecompFix("PB_GET_LIVE");
+            if (live) s_live_get = (volatile uint32_t *)xbox_Nv2aRegPtr(0x800044u);
+            fprintf(stderr, "[PB_GET_LIVE] %s\n", s_live_get ? "on: the walk moves DMA_GET as it reads" : "off");
+        }
+    }
+    if (s_snap_on < 0) s_snap_on = getenv("RECOMP_PB_SNAP") != NULL;
+    s_dbg_seg_a = start_va; s_dbg_seg_b = end_va;
+    {   /* (Claude completo-9, 2026-11-29) RECOMP_PB_SNAP=1, a measure: does the title
+         * rewrite the segment while it is walked? A copy at the start, compared at the
+         * end. Off by default: 4 MB copied per segment costs the walk thread time. */
+        uint8_t *snap = NULL;
+        static unsigned said, segs, changed_segs, stale_segs;
+        const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
+        uint32_t len = end_va - start_va;
+        if (s_snap_on > 0) {
+            if (!s_snap) s_snap = (uint8_t *)malloc(0x400000u);
+            snap = s_snap;
+            if (snap) memcpy(snap, mem + start_va, len);
+        }
+        s_snap_stale = 0;
+        words = pb_seg_pend_take(&start_va, end_va);   /* (PB_SEG_PEND) the method PUT split */
+        if (start_va < end_va)
+            words += pb_walk_segment(start_va, end_va, 0, &jumps, &unknown);
+        segs++;
+        if (snap) {
+            if (s_snap_stale) {
+                stale_segs++;
+                if (stale_segs <= 10 || (stale_segs & 0xFFu) == 0)
+                    fprintf(stderr, "[PBSNAP] segment %08X..%08X: the walk read %u words the title had rewritten ahead of it; %u of %u segments so far\n",
+                            s_dbg_seg_a & 0x0FFFFFFFu, end_va & 0x0FFFFFFFu, s_snap_stale, stale_segs, segs);
+            }
+        }
+        if (snap) {
+            uint32_t k, n = 0, first = 0, last = 0;
+            const uint32_t *a = (const uint32_t *)snap, *b = (const uint32_t *)(mem + s_dbg_seg_a);
+            for (k = 0; k < len / 4u; k++)
+                if (a[k] != b[k]) { if (!n) first = k; last = k; n++; }
+            if (n) {
+                changed_segs++;
+                if (said++ < 10)
+                    fprintf(stderr, "[PBSNAP] segment %08X..%08X: %u words changed while walked (first at %08X, last at %08X); %u of %u segments so far\n",
+                            s_dbg_seg_a & 0x0FFFFFFFu, end_va & 0x0FFFFFFFu, n,
+                            (s_dbg_seg_a + first * 4u) & 0x0FFFFFFFu, (s_dbg_seg_a + last * 4u) & 0x0FFFFFFFu,
+                            changed_segs, segs);
+            }
+            if ((segs & 0x3FFFu) == 0)   /* changed: also words already read and reused */
+                fprintf(stderr, "[PBSNAP] of %u segments %u changed while walked, %u had words rewritten ahead of the walk\n",
+                        segs, changed_segs, stale_segs);
+        }
+    }
 
     s_tot_words += words;
     s_tot_unknown += unknown;

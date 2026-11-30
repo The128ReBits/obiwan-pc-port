@@ -66,6 +66,30 @@ size_t g_xbox_map_size = 0;   /* 0 = same as RAM */
  * JUMP and the next one from the JUMP's target, as the DMA engine does. Falls back to the
  * old bounds when no JUMP back to the ring's start is found. RECOMP_FIX_PB_WRAP=0: as before
  * (no search at all). RECOMP_FLIP_LOG=1 logs each wrap with both pairs of bounds (a measure). */
+/* (Claude completo-9, 2026-11-29) A measure: the last pushbuffer polls (last PUT, PUT, which
+ * path walked them, the wrap's JUMP and target), printed by nv2a_pb_scan.c when a segment
+ * starts inside data (a PB_BOUNDS at a segment's first word, a split method dropped). */
+static struct { uint32_t lp, p, kind, jat, tgt, g, gw; } s_pbh[16];
+static unsigned s_pbh_n;
+static uint32_t s_pbh_jat, s_pbh_tgt;           /* the last wrap search's result */
+static void pb_hist(uint32_t lp, uint32_t p, uint32_t kind, uint32_t g, uint32_t gw)
+{
+    unsigned k = s_pbh_n++ & 15u;
+    s_pbh[k].lp = lp; s_pbh[k].p = p; s_pbh[k].kind = kind; s_pbh[k].jat = 0; s_pbh[k].tgt = 0;
+    s_pbh[k].g = g; s_pbh[k].gw = gw;
+}
+void xbox_pb_hist_dump(void)
+{
+    static const char *const name[] = { "segment", "wrap by JUMP", "wrap, old bounds", "PUT back, not walked", "same PUT" };
+    unsigned i, n = s_pbh_n < 16u ? s_pbh_n : 16u;
+    for (i = n; i > 0; i--) {
+        unsigned k = (s_pbh_n - i) & 15u;
+        fprintf(stderr, "    [PBHIST] -%u: last PUT %08X PUT %08X GET %08X (we left %08X) %s JUMP at %08X -> %08X\n", i,
+                s_pbh[k].lp, s_pbh[k].p, s_pbh[k].g, s_pbh[k].gw, name[s_pbh[k].kind < 5 ? s_pbh[k].kind : 0],
+                s_pbh[k].jat & 0x0FFFFFFFu, s_pbh[k].tgt);
+    }
+}
+
 static int pb_wrap_by_jump(uint32_t last_put, uint32_t put, uint32_t put_lo, uint32_t put_hi)
 {
     extern int xbox_RecompFix(const char *name);
@@ -81,7 +105,13 @@ static int pb_wrap_by_jump(uint32_t last_put, uint32_t put, uint32_t put_lo, uin
     if (!fix || lp >= win || p >= win)      /* off: exactly the old path, no search */
         return 0;
     lim = XBOX_CONTIG_BASE | (lp + 0x400000u < win ? lp + 0x400000u : win);
-    tgt = nv2a_pb_ring_jump(from, lim, &jat);
+    {   /* (Claude completo-9, RECOMP_FIX_PB_SEG_PEND) the parameters of a method the last
+         * PUT split come first at from: the search starts after them, as the walk will */
+        extern uint32_t nv2a_pb_seg_pend_bytes(uint32_t va);
+        uint32_t skip = nv2a_pb_seg_pend_bytes(from);
+        tgt = skip < lim - from ? nv2a_pb_ring_jump(from + skip, lim, &jat) : 0xFFFFFFFFu;
+    }
+    s_pbh_jat = jat; s_pbh_tgt = tgt;
     if (wl)
         fprintf(stderr, "  [PBWRAP] last PUT %08X PUT %08X | old bounds hi %08X lo %08X | JUMP at %08X -> %08X\n",
                 last_put, put, put_hi, put_lo, jat & 0x0FFFFFFFu, tgt);
@@ -89,8 +119,15 @@ static int pb_wrap_by_jump(uint32_t last_put, uint32_t put, uint32_t put_lo, uin
      * at or below every PUT seen (put_lo, this PUT included) and within 1 MB of it. Any other
      * JUMP (to a pushbuffer elsewhere, a stale word) keeps the old bounds rather than scanning
      * unrelated memory. In every measured run (31303 wraps) the target was the ring's start. */
-    if (tgt == 0xFFFFFFFFu || tgt >= win || tgt > p || tgt > lo || lo - tgt > 0x100000u)
+    if (tgt == 0xFFFFFFFFu || tgt >= win || tgt > p || tgt > lo || lo - tgt > 0x100000u) {
+        /* (Claude completo-9, 2026-11-29) a measure: these wraps take the old bounds, whose
+         * second piece starts at the lowest PUT ever seen, maybe inside a method this lap */
+        static unsigned said;
+        if (said++ < 5)
+            fprintf(stderr, "  [PBWRAP] old bounds used: last PUT %08X PUT %08X lo %08X hi %08X, JUMP at %08X -> %08X\n",
+                    last_put, put, put_lo, put_hi, jat & 0x0FFFFFFFu, tgt);
         return 0;
+    }
     nv2a_pb_scan_segment(from, jat + 4u);           /* the walk stops at the JUMP */
     nv2a_pb_scan_segment(XBOX_CONTIG_BASE | tgt, XBOX_CONTIG_BASE | p);
     return 1;
@@ -1606,14 +1643,27 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                          * wrap, not a rewind; the ring's bounds are learned
                          * from the lowest and highest PUT seen. */
                         static uint32_t put_lo, put_hi;
+                        uint32_t get_now = *(volatile uint32_t *)
+                                           ((char *)regs + NV2A_USER_DMA_GET);
+                        uint32_t last_put_seen = last_put;
+                        /* (2026-11-29) Tried: the title moving DMA_GET itself (an XDK
+                         * ring restart). Never seen -- GET was always what this thread
+                         * left; the stale words were the title's writes during the walk
+                         * (RECOMP_FIX_PB_GET_LIVE, nv2a_pb_scan.c). */
                         if (!put_lo || put < put_lo) put_lo = put;
                         if (put > put_hi) put_hi = put;
+                        s_pbh_jat = 0; s_pbh_tgt = 0;
+                        pb_hist(last_put_seen, put, !last_put || put == last_put ? 4u : put > last_put ? 0u : 3u,
+                                get_now, get_written);
                         if (last_put && put > last_put) {
                             nv2a_pb_scan_segment(XBOX_CONTIG_BASE | (last_put & 0x0FFFFFFFu),
                                                  XBOX_CONTIG_BASE | (put      & 0x0FFFFFFFu));
                         } else if (last_put && put < last_put && pb_wrap_by_jump(last_put, put, put_lo, put_hi)) {
                             /* (Claude completo-8) RECOMP_FIX_PB_WRAP: scanned up to the JUMP and from its target */
+                            s_pbh[(s_pbh_n - 1) & 15u].kind = 1; s_pbh[(s_pbh_n - 1) & 15u].jat = s_pbh_jat; s_pbh[(s_pbh_n - 1) & 15u].tgt = s_pbh_tgt;
                         } else if (last_put && put < last_put) {
+                            s_pbh[(s_pbh_n - 1) & 15u].jat = s_pbh_jat; s_pbh[(s_pbh_n - 1) & 15u].tgt = s_pbh_tgt;
+                            if (put_hi > last_put || put > put_lo) s_pbh[(s_pbh_n - 1) & 15u].kind = 2;
                             if (put_hi > last_put)
                                 nv2a_pb_scan_segment(
                                     XBOX_CONTIG_BASE | (last_put & 0x0FFFFFFFu),

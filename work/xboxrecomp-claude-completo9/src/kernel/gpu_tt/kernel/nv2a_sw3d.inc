@@ -279,7 +279,12 @@ static int sw3d_method(uint32_t method, uint32_t param)
         for (m = 0; m < 0x2000; m += 4)
             ff_dirty[m / 4] = (uint8_t)(m == 0x0298 || m == 0x0314 || m == 0x03B4 || m == 0x03BC ||
                 (m >= 0x03C0 && m < 0x0800) || (m >= 0x0840 && m < 0x0940) ||
-                (m >= 0x0A10 && m < 0x0A30) || (m >= 0x1000 && m < 0x1400));
+                (m >= 0x0A10 && m < 0x0A30) || (m >= 0x1000 && m < 0x1400) ||
+                /* (Claude completo-9) FF_LIGHT2: emission, specular params, eye */
+                (m >= 0x03A8 && m < 0x03B4) || (m >= 0x09E0 && m < 0x0A00) ||
+                (m >= 0x0A50 && m < 0x0A60) ||
+                /* (Codex completo-9, 2026-11-29) Refresh FF_GPU fog constants on method writes. */
+                m == 0x02A0 || m == 0x02A4 || (m >= 0x09D0 && m < 0x09E0));
     }
     memcpy(&f, &param, 4);
     if (method < 0x2000) {
@@ -289,7 +294,11 @@ static int sw3d_method(uint32_t method, uint32_t param)
              (method >= 0x03C0 && method < 0x0800) ||
              (method >= 0x0840 && method < 0x0940) ||
              (method >= 0x0A10 && method < 0x0A30) ||
-             (method >= 0x1000 && method < 0x1400)))) s_ff_gpu_gen++;
+             (method >= 0x1000 && method < 0x1400) ||
+             (method >= 0x03A8 && method < 0x03B4) ||
+             (method >= 0x09E0 && method < 0x0A00) ||
+             (method >= 0x0A50 && method < 0x0A60) ||
+             method == 0x02A0 || method == 0x02A4 || (method >= 0x09D0 && method < 0x09E0)))) s_ff_gpu_gen++;
         s_ffr[method / 4] = param;
     }
 
@@ -725,7 +734,103 @@ static int fetch_attr_any(uint32_t a, uint32_t index, float out[4])
  * white: Star Wars: Obi-Wan's fading light shafts in Training covered the
  * room in green. Same limits as 0.16: normals through the model-view itself,
  * no specular, spot cones or back colours. */
-static int sw3d_lit_color(const float in[16][4], float out[4])
+#include "nv2a_ff_light2.inc"
+extern int xbox_RecompFix(const char *name);   /* kernel_bridge.c */
+static int s_fix_light2 = -1;
+static int sw3d_fix_light2(void) { if (s_fix_light2 < 0) s_fix_light2 = xbox_RecompFix("FF_LIGHT2"); return s_fix_light2; }
+/* (Claude completo-9, 2026-11-29) RECOMP_LUZ_LOG=1 (also RECOMP_MEDIR=1),
+ * diagnostic, off by default: each distinct fixed-function lighting state the
+ * game draws with is written once as a [LUZ2] line (up to 96), with the
+ * values that the new lighting reads and the old one did not (spot cone,
+ * range, specular, emission, inverse model-view). Lit colours that come out
+ * NaN or infinite are counted ([LUZ2] nan). The quick check is one compare
+ * per vertex; the rest runs only when the state changes. */
+static int s_luz_log = -1;
+static uint64_t s_luz_last;
+static volatile LONG s_luz_lock;
+static uint64_t s_luz_seen[256];
+static unsigned s_luz_n;
+static volatile LONG s_luz_nan;
+static int sw3d_luz_on(void)
+{
+    if (s_luz_log < 0) {
+        const char *a = getenv("RECOMP_LUZ_LOG"), *b = getenv("RECOMP_MEDIR");
+        s_luz_log = (a && a[0] == '1') || (b && b[0] == '1');
+        if (s_luz_log) fprintf(stderr, "[LUZ2] lighting state log on (FF_LIGHT2 %s)\n",
+                               sw3d_fix_light2() ? "on" : "off");
+    }
+    return s_luz_log;
+}
+static void sw3d_luz_note(int have_vd, int have_vs)
+{
+    const uint32_t *r = s_ffr;
+    uint32_t mask = r[0x03BC / 4], flags = ffl2_flags(r, have_vs);
+    uint32_t cm = r[0x0298 / 4];
+    uint64_t quick = (uint64_t)mask | (uint64_t)(cm & 0xFF) << 16 | (uint64_t)flags << 24 |
+                     (uint64_t)(have_vd != 0) << 31 | (s_ff_gpu_gen << 32);
+    uint64_t sig;
+    unsigned i, inv_zero = 1, nspot = 0, nlocal = 0, ninf = 0, nrange0 = 0;
+    if (quick == s_luz_last) return;
+    if (InterlockedCompareExchange(&s_luz_lock, 1, 0) != 0) return;
+    s_luz_last = quick;
+    for (i = 0; i < 16; i++) if (r[0x0580 / 4 + i]) { inv_zero = 0; break; }
+    for (i = 0; i < 8; i++) {
+        uint32_t kind = (mask >> (2 * i)) & 3, b = 0x1000 + i * 0x80;
+        if (kind == 1) ninf++;
+        else if (kind == 2) nlocal++;
+        else if (kind == 3) nspot++;
+        if (kind >= 2 && ffl2_f(r, b + 0x24) <= 0.0f) nrange0++;
+    }
+    sig = (uint64_t)mask | (uint64_t)(cm & 0xFF) << 16 | (uint64_t)flags << 24 |
+          (uint64_t)(have_vd != 0) << 31 | (uint64_t)inv_zero << 32 | (uint64_t)nrange0 << 33;
+    for (i = 0; i < s_luz_n; i++) if (s_luz_seen[i] == sig) break;
+    if (i == s_luz_n && s_luz_n < 256) {
+        s_luz_seen[s_luz_n++] = sig;
+        if (s_luz_n <= 96) {
+            fprintf(stderr, "[LUZ2] state %u: mask %04X (inf %u local %u spot %u, range0 %u) flags %02X "
+                    "(spec %u sep %u eye %u alpha %u norm %u vs %u) colmat %02X->%02X vd %u inv0580 %s "
+                    "amb %.3f %.3f %.3f emis %.3f %.3f %.3f matA %.3f specp %.3f %.3f %.3f\n",
+                    s_luz_n, mask, ninf, nlocal, nspot, nrange0, flags,
+                    !!(flags & FFL2_SPEC), !!(flags & FFL2_SEP), !!(flags & FFL2_EYE),
+                    !!(flags & FFL2_ALPHA), !!(flags & FFL2_NORM), !!(flags & FFL2_VS),
+                    cm & 0xFF, ffl2_colmat(cm, have_vd, have_vs), have_vd != 0,
+                    inv_zero ? "zero" : "set",
+                    ffl2_f(r, 0x0A10), ffl2_f(r, 0x0A14), ffl2_f(r, 0x0A18),
+                    ffl2_f(r, 0x03A8), ffl2_f(r, 0x03AC), ffl2_f(r, 0x03B0), ffl2_f(r, 0x03B4),
+                    ffl2_f(r, 0x09E0), ffl2_f(r, 0x09E4), ffl2_f(r, 0x09E8));
+            for (i = 0; i < 8; i++) {
+                uint32_t kind = (mask >> (2 * i)) & 3, b = 0x1000 + i * 0x80;
+                if (kind < 2) continue;
+                fprintf(stderr, "[LUZ2]   light %u %s range %.3f att %.4f %.4f %.4f falloff %.3f %.3f %.3f "
+                        "dir %.3f %.3f %.3f w %.3f diff %.3f %.3f %.3f spec %.3f %.3f %.3f\n",
+                        i, kind == 3 ? "spot" : "local", ffl2_f(r, b + 0x24),
+                        ffl2_f(r, b + 0x68), ffl2_f(r, b + 0x6C), ffl2_f(r, b + 0x70),
+                        ffl2_f(r, b + 0x40), ffl2_f(r, b + 0x44), ffl2_f(r, b + 0x48),
+                        ffl2_f(r, b + 0x4C), ffl2_f(r, b + 0x50), ffl2_f(r, b + 0x54), ffl2_f(r, b + 0x58),
+                        ffl2_f(r, b + 0x0C), ffl2_f(r, b + 0x10), ffl2_f(r, b + 0x14),
+                        ffl2_f(r, b + 0x18), ffl2_f(r, b + 0x1C), ffl2_f(r, b + 0x20));
+            }
+        } else if (s_luz_n == 97) fprintf(stderr, "[LUZ2] more than 96 states, the rest not shown\n");
+        fflush(stderr);
+    }
+    InterlockedExchange(&s_luz_lock, 0);
+}
+static void sw3d_luz_check(const float *c, const float *c1)
+{
+    if (isfinite(c[0]) && isfinite(c[1]) && isfinite(c[2]) && isfinite(c[3]) &&
+        isfinite(c1[0]) && isfinite(c1[1]) && isfinite(c1[2]))
+        return;
+    {
+        LONG n = InterlockedIncrement(&s_luz_nan);
+        if (n <= 8 || (n & (n - 1)) == 0)
+            fprintf(stderr, "[LUZ2] nan: lit colour not finite (%ld so far) d0 %g %g %g %g d1 %g %g %g mask %04X\n",
+                    (long)n, c[0], c[1], c[2], c[3], c1[0], c1[1], c1[2], s_ffr[0x03BC / 4]);
+    }
+}
+
+/* Returns 0 unlit, 1 D0 written (old path), 2 D0 and D1 written
+ * (RECOMP_FIX_FF_LIGHT2, nv2a_ff_light2.inc). */
+static int sw3d_lit_color(const float in[16][4], float out[4], float out1[4])
 {
     const float *mv = (const float *)&s_ffr[0x0480 / 4];
     const float *pos = in[0], *nrm = in[2], *vc = in[3];
@@ -735,6 +840,13 @@ static int sw3d_lit_color(const float in[16][4], float out[4])
 
     if (!s_ffr[0x0314 / 4] || !s_gpu.attr[2].size || !s_gpu.attr[2].stride)
         return 0;
+    if (sw3d_fix_light2()) {
+        int have_vs = s_gpu.attr[4].size && s_gpu.attr[4].stride;
+        if (sw3d_luz_on()) sw3d_luz_note(have_vc, have_vs);
+        ff_light2(s_ffr, in, have_vc, have_vs, out, out1);
+        if (s_luz_log) sw3d_luz_check(out, out1);
+        return 2;
+    }
     for (i = 0; i < 3; i++) {
         e[i] = mv[4*i] * pos[0] + mv[4*i+1] * pos[1] + mv[4*i+2] * pos[2] + mv[4*i+3];
         n[i] = mv[4*i] * nrm[0] + mv[4*i+1] * nrm[1] + mv[4*i+2] * nrm[2];
@@ -827,6 +939,46 @@ static void sw3d_texgen(uint32_t a, const float in[16][4], float eye[4], int *ha
     }
 }
 
+/* (Claude completo-9, 2026-11-29) RECOMP_FIX_FF_FOGGEN, on unless set to 0.
+ * Without a vertex program the fog distance comes from SET_FOG_GEN_MODE
+ * (0x02A0), not always from the fog attribute: 0 specular alpha, 1 radial
+ * (eye distance), 2 planar (FOG_PLANE 0x09D0 against the eye position),
+ * 3 the same with abs, 6 the fog attribute (what the port always used).
+ * Same meaning as xemu's fixed-function fog; our own code. The game's
+ * captures show mode 0 with fog off; the first fogged fixed-function draw
+ * writes one [FOGGEN] line with the mode it used. */
+static int s_fix_foggen = -1;
+static volatile LONG s_foggen_said;
+static float sw3d_ff_fog_dist(float in[16][4], const SwVert *v)
+{
+    uint32_t gm;
+    float e[4];
+    int i;
+    if (s_fix_foggen < 0) s_fix_foggen = xbox_RecompFix("FF_FOGGEN");
+    if (!s_fix_foggen || !s_3d.fog_enable) return in[5][0];
+    gm = s_ffr[0x02A0 / 4];
+    if (!s_foggen_said && InterlockedExchange(&s_foggen_said, 1) == 0)
+        fprintf(stderr, "[FOGGEN] first fogged FF draw: gen mode %u, fog mode 0x%X\n",
+                (unsigned)gm, (unsigned)s_ffr[0x029C / 4]);
+    if (gm == 0) {
+        float s = v->a[SA_D1 + 3];
+        return s < 0.0f ? 0.0f : (s > 1.0f ? 1.0f : s);
+    }
+    if (gm != 1 && gm != 2 && gm != 3) return in[5][0];
+    {
+        const float *mv = (const float *)&s_ffr[0x0480 / 4], *P = in[0];
+        for (i = 0; i < 4; i++)
+            e[i] = mv[4*i] * P[0] + mv[4*i+1] * P[1] + mv[4*i+2] * P[2] + mv[4*i+3] * P[3];
+        if (e[3] != 0.0f && e[3] != 1.0f) { e[0] /= e[3]; e[1] /= e[3]; e[2] /= e[3]; }
+    }
+    if (gm == 1) return sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+    {
+        const float *pl = (const float *)&s_ffr[0x09D0 / 4];
+        float d = pl[0] * e[0] + pl[1] * e[1] + pl[2] * e[2] + pl[3];
+        return gm == 3 ? fabsf(d) : d;
+    }
+}
+
 /* (Claude completo-9) The A/B uses frozen decoded inputs for both processors.
  * The ordinary CPU path still fetches exactly the same sixteen attributes. */
 static int sw3d_transform_loaded(float in[16][4], SwVert *v)
@@ -858,12 +1010,15 @@ static int sw3d_transform_loaded(float in[16][4], SwVert *v)
         w = c[3];
         if (w == 0.0f) w = 1.0f;
         sx = c[0] / w + s_3d.vp_off[0]; sy = c[1] / w + s_3d.vp_off[1]; sz = c[2] / w + s_3d.vp_off[2];
-        if (sw3d_lit_color(in, &v->a[SA_D0])) {}
+        int lit = sw3d_lit_color(in, &v->a[SA_D0], &v->a[SA_D1]);
+        if (lit) {}
         else if (s_gpu.attr[3].size) memcpy(&v->a[SA_D0], in[3], 4 * sizeof(float));
         else v->a[SA_D0] = v->a[SA_D0 + 1] = v->a[SA_D0 + 2] = v->a[SA_D0 + 3] = 1.0f;
-        memcpy(&v->a[SA_D1], in[4], 4 * sizeof(float));
-        if (!s_gpu.attr[4].size) v->a[SA_D1] = v->a[SA_D1 + 1] = v->a[SA_D1 + 2] = v->a[SA_D1 + 3] = 0.0f;
-        v->a[SA_FOG] = in[5][0];
+        if (lit != 2) {
+            memcpy(&v->a[SA_D1], in[4], 4 * sizeof(float));
+            if (!s_gpu.attr[4].size) v->a[SA_D1] = v->a[SA_D1 + 1] = v->a[SA_D1 + 2] = v->a[SA_D1 + 3] = 0.0f;
+        }
+        v->a[SA_FOG] = sw3d_ff_fog_dist(in, v);
         float eye[4];
         int have_eye = 0;
         if (s_fix_texgen < 0) sw3d_texgen_init();
@@ -1047,6 +1202,16 @@ static uint32_t texc_sum(const Texture *t, uint32_t bytes)
          * part of the render thread's own time in a busy scene */
         uint32_t step = (t->pitch && !tex_size_from_format(t->color)) ? 64   /* (1.9.3: by the format -- see texc_epoch) */
                       : bytes > 16384 ? (bytes / 4096) & ~3u : 4;
+        /* (Obi-Wan port 2026-11-29) RECOMP_FIX_TEXSUM_FULL (on; =0 off): a
+         * linear texture up to 256 KB is summed word by word. 4 bytes in 64
+         * left whole columns unread, and the crawl's font texture, which the
+         * game fills glyph by glyph as the text needs them (24 pixels wide),
+         * kept the glyphs written there blank: half the third paragraph. */
+        {
+            static int full = -1;
+            if (full < 0) { const char *e = getenv("RECOMP_FIX_TEXSUM_FULL"); full = !(e && e[0] == '0'); }
+            if (full && step == 64 && bytes <= (256u << 10)) step = 4;
+        }
         uint32_t h1 = 0x01000193u, h2 = 0x9E3779B9u, h3 = 0x85EBCA6Bu, s4 = step * 4;
         for (i = 0; i + 3 * step + 4 <= words_end; i += s4) {
             h  = (h  ^ *(const uint32_t *)(m + i))            * 16777619u;

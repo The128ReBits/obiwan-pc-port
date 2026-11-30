@@ -12,5 +12,13 @@ int  gpu_present_init(HWND hwnd, uint32_t width, uint32_t height);
 int  gpu_present_frame(const uint32_t *pixels);
 int  gpu_present_active(void);
 void gpu_present_shutdown(void);
+
+/* 2026-11-29 (Codex completo-9): Win32 window handoff on title relaunch. */
+#define XBOX_RELAUNCH_HANDOFF_TIMEOUT_MS 20000u
+#define XBOX_RELAUNCH_WINDOW_ENV "RECOMP_RELAUNCH_WINDOW"
+HANDLE xbox_FramebufferPrepareRelaunch(void);
+void xbox_FramebufferRetireForRelaunch(void);
+LONG xbox_FramebufferRelaunchPresentStage(void);
+void xbox_FramebufferRelaunchPresented(HWND hwnd, LONG stage, HRESULT result);
 #endif
 #endif

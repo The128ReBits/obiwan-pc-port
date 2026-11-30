@@ -937,6 +937,7 @@ static void preset_desde_calidad(void)
     const char *p = V("Graphics", "preset"), *nuevo;
     if (!strcmp(e, "1") && !strcmp(a, "no") && !strcmp(an, "1") && !strcmp(m, "si")) nuevo = !strcmp(p, "rendimiento") ? "rendimiento" : "original";
     else if (!strcmp(e, "2") && !strcmp(a, "msaa4") && !strcmp(an, "16") && !strcmp(m, "si")) nuevo = "calidad";
+    else if (!strcmp(e, "4.5") && !strcmp(a, "msaa8_fxaa") && !strcmp(an, "16") && !strcmp(m, "si")) nuevo = "maximo";
     else nuevo = "personalizado";
     poner_val(AJ("Graphics", "preset"), nuevo);
 }
@@ -953,6 +954,9 @@ static void al_cambiar(int i)
             poner_val(AJ("Graphics", "anisotropico"), "1"); poner_val(AJ("Graphics", "mipmaps"), "si");
         } else if (!strcmp(p, "calidad")) {
             poner_val(AJ("Graphics", "escala_interna"), "2"); poner_val(AJ("Graphics", "antialias"), "msaa4");
+            poner_val(AJ("Graphics", "anisotropico"), "16"); poner_val(AJ("Graphics", "mipmaps"), "si");
+        } else if (!strcmp(p, "maximo")) {
+            poner_val(AJ("Graphics", "escala_interna"), "4.5"); poner_val(AJ("Graphics", "antialias"), "msaa8_fxaa");
             poner_val(AJ("Graphics", "anisotropico"), "16"); poner_val(AJ("Graphics", "mipmaps"), "si");
         }
         pedir_rehacer();

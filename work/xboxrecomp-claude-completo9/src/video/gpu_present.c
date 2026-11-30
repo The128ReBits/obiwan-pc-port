@@ -212,7 +212,14 @@ int gpu_present_frame(const uint32_t *pixels)
     ID3D11DeviceContext_Draw(s_ctx, 3, 0);
     /* Paced only when Present waited for the vblank: with RECOMP_PRESENT_VSYNC=0
      * the caller keeps its own 16 ms sleep instead of spinning a core. */
-    return IDXGISwapChain_Present(s_chain, (UINT)s_vsync, 0) == S_OK && s_vsync;
+    /* 2026-11-29 (Codex completo-9): visibility is confirmed separately
+     * from vsync pacing during a relaunch. This chain uses the blt model. */
+    {
+        LONG stage = xbox_FramebufferRelaunchPresentStage();
+        HRESULT hr = IDXGISwapChain_Present(s_chain, (UINT)s_vsync, 0);
+        if (stage) xbox_FramebufferRelaunchPresented(s_hwnd, stage, hr);
+        return hr == S_OK && s_vsync;
+    }
 }
 
 void gpu_present_shutdown(void)

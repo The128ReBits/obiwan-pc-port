@@ -23,7 +23,32 @@ file(GLOB GENERATED CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/ge
 if(NOT GENERATED)
   message(FATAL_ERROR "Run tools/generate_obiwan.py before configuring this project")
 endif()
-add_executable(obiwan_recomp src/main.c src/manual.c src/perfil.c ${GENERATED})
+# (2026-11-29) Real widescreen: the generated camera field-of-view function
+# (0x2F7A0) and the projection builder (0x118540) are compiled under other
+# names and src/panoramica.c takes their place, so the generated code itself
+# stays as the generator wrote it.
+function(obiwan_rename_gen _sub _new _what)
+  set(_file "")
+  foreach(_g IN LISTS GENERATED)
+    file(STRINGS "${_g}" _hit REGEX "^void ${_sub}\\(void\\)$" LIMIT_COUNT 1)
+    if(_hit)
+      set(_file "${_g}")
+      break()
+    endif()
+  endforeach()
+  if(NOT _file)
+    message(FATAL_ERROR "${_sub} (${_what}) not found in the generated code")
+  endif()
+  get_source_file_property(_defs "${_file}" COMPILE_DEFINITIONS)
+  if(NOT _defs)
+    set(_defs "")
+  endif()
+  list(APPEND _defs "${_sub}=${_new}")
+  set_source_files_properties("${_file}" PROPERTIES COMPILE_DEFINITIONS "${_defs}")
+endfunction()
+obiwan_rename_gen(sub_0002F7A0 obiwan_fov_orig "camera field of view")
+obiwan_rename_gen(sub_00118540 obiwan_proj_orig "projection builder")
+add_executable(obiwan_recomp src/main.c src/manual.c src/perfil.c src/panoramica.c ${GENERATED})
 target_include_directories(obiwan_recomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen")
 if(WIN32)
   # CNG hashes the XBE; dbghelp names the host function in a fatal report.

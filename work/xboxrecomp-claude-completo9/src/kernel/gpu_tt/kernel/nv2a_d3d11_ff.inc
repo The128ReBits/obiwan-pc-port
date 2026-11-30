@@ -6,6 +6,7 @@
  * SHAPE/BIGTRI/CPU-address hooks and debug marking stay on the CPU. */
 typedef struct {
     uint32_t light, mask, colmat, d0, d1, vc, tg[16], tm[4];
+    uint32_t l2;   /* (Claude completo-9) ffl2_flags() when FF_LIGHT2 lights */
 } FfKey;
 typedef struct {
     FfKey key;
@@ -77,24 +78,46 @@ static void ffgpu_perf(void)
  * dot()/mul()/normalize() would obscure the CPU's rounding order. */
 static const char g_ff_hlsl[] =
 "cbuffer VSC:register(b0){float4 vp;};\n"
-"cbuffer FFC:register(b3){float4 rr[512];float4 cm[4];float4 vo;};\n"
+"cbuffer FFC:register(b3){float4 rr[512];float4 cm[4];float4 vo;uint foggen;};\n"
 "float f(uint b){return rr[b/16][(b/4)%4];}\n"
 "precise float row(float4 a,float4 b){precise float x=a.x*b.x+a.y*b.y; x=x+a.z*b.z; return x+a.w*b.w;}\n"
 "precise float nr(float4 a,float4 b){precise float x=a.x*b.x+a.y*b.y;return x+a.z*b.z;}\n"
 "float4 mv(float4 p){return float4(row(rr[72],p),row(rr[73],p),row(rr[74],p),row(rr[75],p));}\n"
 "float3 normal(float4 n){return float3(nr(rr[72],n),nr(rr[73],n),nr(rr[74],n));}\n"
 "precise float len3(float3 n){precise float a=n.x*n.x+n.y*n.y;return sqrt(a+n.z*n.z);}\n"
+"precise float dp(float3 a,float3 b){precise float x=a.x*b.x+a.y*b.y;return x+a.z*b.z;}\n"
+"float3 nz(float3 a){precise float l=len3(a);return l>1e-12?a/l:a;}\n"
 "struct VI{float4 p:TEXCOORD0;float4 n:TEXCOORD1;float4 d0:TEXCOORD2;float4 d1:TEXCOORD3;float4 fog:TEXCOORD4;float4 t0:TEXCOORD5;float4 t1:TEXCOORD6;float4 t2:TEXCOORD7;float4 t3:TEXCOORD8;};\n"
 "struct VO{float4 pos:SV_Position;float4 d0:COLOR0;float4 d1:COLOR1;float4 fog:TEXCOORD4;float4 t0:TEXCOORD0;float4 t1:TEXCOORD1;float4 t2:TEXCOORD2;float4 t3:TEXCOORD3;float4 win:TEXCOORD5;};\n"
 "VO vs_ff(VI v){VO o;precise float4 c=float4(row(cm[0],v.p),row(cm[1],v.p),row(cm[2],v.p),row(cm[3],v.p));\n"
 "precise float w=c.w;if(w==0)w=1;precise float3 s=c.xyz/w+vo.xyz;o.win=float4(s*w,w);\n"
-"o.d0=D0?v.d0:float4(1,1,1,1);o.d1=D1?v.d1:float4(0,0,0,0);o.fog=float4(v.fog.x,0,0,0);\n"
+"o.d0=D0?v.d0:float4(1,1,1,1);o.d1=D1?v.d1:float4(0,0,0,0);\n"
+"#if !L2\n"
 "if(LIT){precise float3 e=float3(row(rr[72],float4(v.p.xyz,1)),row(rr[73],float4(v.p.xyz,1)),row(rr[74],float4(v.p.xyz,1)));precise float3 n=normal(v.n);precise float nl=len3(n);if(nl>1e-8)n=n/nl;precise float3 col=float3(f(0xA10),f(0xA14),f(0xA18));\n"
 "[unroll]for(int j=0;j<8;j++){uint kind=(MASK>>(j*2))&3;uint b=0x1000+j*128;if(kind){precise float3 l;precise float att=1;bool range=true;\n"
 "if(kind==1)l=float3(f(b+0x34),f(b+0x38),f(b+0x3c));else{l=float3(f(b+0x5c),f(b+0x60),f(b+0x64))-e;precise float d=len3(l);if(d>f(b+0x24)&&f(b+0x24)>0)range=false;if(d>1e-8)l=l/d;att=f(b+0x68)+f(b+0x6c)*d;att=att+(f(b+0x70)*d)*d;att=att>1e-8?1/att:1;}\n"
 "if(range){precise float ndl=n.x*l.x+n.y*l.y;ndl=ndl+n.z*l.z;if(ndl<0)ndl=0;[unroll]for(int k=0;k<3;k++){precise float amb=f(b+4*k),dif=f(b+12+4*k);if(VC&&((COLMAT>>2)&3)==1)amb=amb*v.d0[k];if(VC&&((COLMAT>>4)&3)==1)dif=dif*v.d0[k];col[k]=col[k]+att*(amb+dif*ndl);}}}}\n"
 "o.d0=float4(col,(VC&&((COLMAT>>4)&3)==1)?v.d0.w:f(0x3b4));}\n"
-"precise float4 eye=mv(v.p);float4 tc[4]={v.t0,v.t1,v.t2,v.t3};\n"
+"#else\n"
+"if(LIT){precise float4 e4=mv(v.p);precise float3 tp=e4.xyz;if(e4.w!=0)tp=tp/e4.w;bool inv=false;[unroll]for(int q=0;q<3;q++)if(any(rr[88+q].xyz!=0))inv=true;\n"
+"precise float3 n=inv?float3(nr(rr[88],v.n),nr(rr[89],v.n),nr(rr[90],v.n)):normal(v.n);if(!inv||(L2&32))n=nz(n);\n"
+"float4 one=float4(1,1,1,1),vdf=VC?v.d0:one,vsp=(L2&64)?v.d1:float4(0,0,0,0);float4 S[3]={one,vdf,vsp};uint es=COLMAT&3,as=(COLMAT>>2)&3,ds=(COLMAT>>4)&3,ss=(COLMAT>>6)&3;\n"
+"precise float3 col=0,sp=0,ve=0;if(es==0||as==0)col=float3(f(0xA10),f(0xA14),f(0xA18));else{[unroll]for(int k=0;k<3;k++){precise float t=S[as][k]*f(0x3A8+4*k);col[k]=S[es][k]+t;}}\n"
+"precise float alpha=ds==0?f(0x3B4):S[ds].w;if(L2&8){float ew=f(0xA5C);[unroll]for(int k=0;k<3;k++){precise float ep=f(0xA50+4*k);if(ew!=0)ep=ep/ew;ve[k]=ep-tp[k];}ve=nz(ve);}\n"
+"precise float sL=f(0x9E0),sM=f(0x9E4),sN=f(0x9E8);\n"
+"[unroll]for(int j=0;j<8;j++){uint kind=(MASK>>(j*2))&3;uint b=0x1000+j*128;if(kind){precise float3 l=0,h=0;precise float att=1,ndh=0,pf=0;bool on=true;\n"
+"if(kind==1){l=nz(float3(f(b+0x34),f(b+0x38),f(b+0x3c)));h=(L2&8)?nz(l+ve):float3(f(b+0x28),f(b+0x2c),f(b+0x30));ndh=dp(n,h);}\n"
+"else{l=float3(f(b+0x5c),f(b+0x60),f(b+0x64))-tp;precise float d=len3(l);if(!(d<=f(b+0x24)))on=false;else{if(d>1e-12)l=l/d;precise float a=f(b+0x68)+f(b+0x6c)*d;a=a+(f(b+0x70)*d)*d;att=a>1e-8?1/a:1;h=nz(l+ve);ndh=dp(n,h);\n"
+"if(kind==3){precise float s=dp(float3(f(b+0x4c),f(b+0x50),f(b+0x54)),l)+f(b+0x58);precise float sf=0;if(s>-f(b+0x40)){precise float dn=f(b+0x44)*s+f(b+0x48);if(dn==0)sf=1;else if(dn>0){sf=(s+f(b+0x40))/dn;sf=sf>0?(sf>1?1:sf):0;}}if(s<=0)sf=0;att=att*sf;}}}\n"
+"if(on){precise float ndv=dp(n,l);if(ndv<0)ndv=0;if(ndh<0)ndh=0;if(ndv>0&&ndh>-sL){precise float q=(ndh+sL)/(sM*ndh+sN);pf=q>0?(q>10000?10000:q):0;}\n"
+"[unroll]for(int k=0;k<3;k++){precise float am=f(b+4*k)*att,di=(f(b+12+4*k)*att)*ndv,sc=(f(b+0x18+4*k)*att)*pf;col[k]=col[k]+S[as][k]*am;col[k]=col[k]+S[ds][k]*di;sp[k]=sp[k]+S[ss][k]*sc;}}}}\n"
+"precise float4 d1=(L2&2)?float4(sp,vsp.w):float4(0,0,0,1);if(!(L2&4)){col=col+d1.xyz;d1=vsp;}if(!(L2&16))d1.w=1;o.d0=float4(col,alpha);o.d1=d1;}\n"
+"#endif\n"
+"precise float4 eye=mv(v.p);precise float fog=v.fog.x;\n"
+"if(foggen==0)fog=o.d1.w<0?0:(o.d1.w>1?1:o.d1.w);\n"
+"else if(foggen<=3){precise float3 e=eye.xyz;if(eye.w!=0&&eye.w!=1)e=e/eye.w;\n"
+"if(foggen==1)fog=len3(e);else{fog=row(rr[0x09d0/16],float4(e,1));if(foggen==3)fog=abs(fog);}}\n"
+"o.fog=float4(fog,0,0,0);float4 tc[4]={v.t0,v.t1,v.t2,v.t3};\n"
 "[unroll]for(int a=0;a<4;a++){precise float3 n=normal(v.n);precise float nl=len3(n);if(nl>1e-12)n=n/nl;precise float el=len3(eye.xyz);precise float3 u=el>1e-12?eye.xyz/el:float3(0,0,0);precise float dd=n.x*u.x+n.y*u.y;dd=2*(dd+n.z*u.z);precise float3 r=u-dd*n;\n"
 "[unroll]for(int k=0;k<4;k++){uint g=TG[a*4+k];float4 pl=rr[(0x840+a*64+k*16)/16];if(g==0x2400)tc[a][k]=row(pl,eye);else if(g==0x2401)tc[a][k]=row(pl,v.p);else if(g==0x8511)tc[a][k]=k<3?n[k]:1;else if(g==0x8512)tc[a][k]=k<3?r[k]:1;else if(g==0x2402&&k<2){precise float z=r.z+1;precise float m=r.x*r.x+r.y*r.y;m=2*sqrt(m+z*z);tc[a][k]=m>1e-12?r[k]/m+0.5:0.5;}}\n"
 "if(TM[a]){float4 t=tc[a];[unroll]for(int k=0;k<4;k++)tc[a][k]=row(rr[(0x6c0+a*64+k*16)/16],t);}}\n"
@@ -109,7 +132,7 @@ static char *ffgpu_source(const FfKey *k)
     int i;
     if (!s) return NULL;
     s[0] = 0;
-    hwvp_cat(&s,&cap,&len,"#define LIT %u\n#define MASK %u\n#define COLMAT %u\n#define D0 %u\n#define D1 %u\n#define VC %u\nstatic const uint TG[16]={", k->light,k->mask,k->colmat,k->d0,k->d1,k->vc);
+    hwvp_cat(&s,&cap,&len,"#define LIT %u\n#define MASK %u\n#define COLMAT %u\n#define D0 %u\n#define D1 %u\n#define VC %u\n#define L2 %u\nstatic const uint TG[16]={", k->light,k->mask,k->colmat,k->d0,k->d1,k->vc,k->l2);
     for(i=0;i<16;i++) hwvp_cat(&s,&cap,&len,"%s%u",i?",":"",k->tg[i]);
     hwvp_cat(&s,&cap,&len,"};\nstatic const uint TM[4]={%u,%u,%u,%u};\n%s",k->tm[0],k->tm[1],k->tm[2],k->tm[3],g_ff_hlsl);
     return s;
@@ -180,11 +203,16 @@ static FfShader *ffgpu_lookup(const FfKey *k, int *reason)
 }
 static int ffgpu_constants(void)
 {
-    struct { uint32_t r[0x800]; float m[16],v[4]; } cb;
+    struct { uint32_t r[0x800]; float m[16],v[4]; uint32_t foggen[4]; } cb;
     if(!g_ff_cb){g_ff_cb=gpu_cbuf(sizeof cb);g_ff_cb_gen=0;}
     if(!g_ff_cb)return 0;
     if(g_ff_cb_gen!=s_ff_gpu_gen){
         memcpy(cb.r,s_ffr,sizeof cb.r);memcpy(cb.m,s_3d.composite,sizeof cb.m);memcpy(cb.v,s_3d.vp_off,sizeof cb.v);
+        /* (Codex completo-9, 2026-11-29) FF_GPU used the vertex attribute for
+         * all fog modes. Share the CPU fix and use the uploaded modelview/plane. */
+        if (s_fix_foggen < 0) s_fix_foggen = xbox_RecompFix("FF_FOGGEN");
+        cb.foggen[0] = s_fix_foggen && s_3d.fog_enable ? s_ffr[0x02A0/4] : 6;
+        cb.foggen[1] = cb.foggen[2] = cb.foggen[3] = 0;
         ID3D11DeviceContext_UpdateSubresource(g_ctx,(ID3D11Resource*)g_ff_cb,0,NULL,&cb,0,0);
         g_ff_cb_gen=s_ff_gpu_gen;
     }
@@ -277,6 +305,11 @@ static int gpu_batch_ff(uint32_t nverts)
     key.light=s_ffr[0x0314/4]&&s_gpu.attr[2].size&&s_gpu.attr[2].stride;
     key.mask=key.light?s_ffr[0x03BC/4]:0;key.colmat=key.light?s_ffr[0x0298/4]:0;
     key.d0=!!s_gpu.attr[3].size;key.d1=!!s_gpu.attr[4].size;key.vc=key.d0&&s_gpu.attr[3].stride;
+    /* (Claude completo-9) FF_LIGHT2 as the CPU computes it (nv2a_ff_light2.inc). */
+    if(key.light&&sw3d_fix_light2()){
+        int vs=s_gpu.attr[4].size&&s_gpu.attr[4].stride;
+        key.l2=ffl2_flags(s_ffr,vs);key.colmat=ffl2_colmat(s_ffr[0x0298/4],key.vc,vs);
+    }
     for(i=0;i<4;i++){
         key.tm[i]=!!s_ffr[0x0420/4+i];
         for(j=0;j<4;j++){

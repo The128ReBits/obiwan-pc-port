@@ -34,7 +34,11 @@ static int aa_index(void) { return env_int("RECOMP_AA", 0, 0, 6); }
 
 float xbox_GfxScaleF(void)
 {
-    return (float)env_int("RECOMP_RENDER_SCALE", 1, 1, 12);
+    /* (2026-11-29) read as a number: the configurator offers 1.5, which
+     * atoi made 1. The renderer sizes its surfaces from this value. */
+    const char *e = getenv("RECOMP_RENDER_SCALE");
+    float v = e && *e ? (float)atof(e) : 1.0f;
+    return v < 1.0f ? 1.0f : v > 12.0f ? 12.0f : v;
 }
 
 int xbox_GfxMsaa(void)
@@ -60,7 +64,8 @@ int xbox_GfxGet(int id)
     case GFX_VP:    return env_int("RECOMP_HW_VP", 1, 0, 1);
     case GFX_LOOKSTR: return 3;
     case GFX_HDRPAPER: return 1;
-    default:        return 0;   /* fps 0, stretch off, HUD at edges, Ultra/E3/HDR off */
+    case GFX_MOVIEFILL: return env_int("RECOMP_MOVIE_FILL", 0, 0, 2);   /* (2026-11-29) movies: 0 original, 1 fill width, 2 stretched */
+    default:       return 0;   /* fps 0, stretch off, HUD at edges, Ultra/E3/HDR off */
     }
 }
 
@@ -82,6 +87,13 @@ float xbox_GfxAspect(void)
         if (!strcmp(e, "16:9")) return 16.0f / 9.0f;
         if (!strcmp(e, "16:10")) return 16.0f / 10.0f;
         if (!strcmp(e, "21:9")) return 21.0f / 9.0f;
+        /* (2026-11-29) the launcher writes a number (1.7778); the renderer
+         * reads it once at start-up, but its settings pass asked here and
+         * put 4:3 back on the first frame. */
+        {
+            float a = (float)atof(e);
+            if (a > 1.34f && a < 6.0f) return a;
+        }
     }
     return 4.0f / 3.0f;
 }

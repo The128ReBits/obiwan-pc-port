@@ -1212,10 +1212,60 @@ static void xbox_update_tick_count(void)
  * Both Xbox and Windows return LARGE_INTEGER.
  * ============================================================================ */
 
+/* (Obi-Wan port, RECOMP_FIX_CAPTURA_PAUSA) The title's clock, held back
+ * while a frame capture (F12, RECOMP_CAPTURA_FRAME) writes its draw list.
+ *
+ * A capture keeps the render thread busy for seconds (4.1 s measured in
+ * Theed, 2026-11-29), and the title took that as one frame step: Obi-Wan fell
+ * through the floor and the next capture showed the level from below. While
+ * held, the title's time runs at 1/64 of the host's (4 s -> 64 ms), not
+ * stopped, so a wait that spins on the counter still ends. The hidden part is
+ * kept as an offset afterwards, so the counter never goes back. A sequence
+ * count lets readers on other threads see the hold and the offset together. */
+static volatile LONG s_tclk_seq;
+static volatile LONGLONG s_tclk_off, s_tclk_hold;
+#define TCLK_HOLD_SHIFT 6
+
+static LONGLONG title_qpc(void)
+{
+    LARGE_INTEGER c;
+    LONGLONG off, hold;
+    LONG s;
+    QueryPerformanceCounter(&c);
+    do {
+        s = s_tclk_seq;
+        MemoryBarrier();
+        off = s_tclk_off; hold = s_tclk_hold;
+        MemoryBarrier();
+    } while ((s & 1) || s != s_tclk_seq);
+    if (hold && c.QuadPart > hold) {
+        LONGLONG d = c.QuadPart - hold;
+        off += d - (d >> TCLK_HOLD_SHIFT);
+    }
+    return c.QuadPart - off;
+}
+
+void xbox_TitleClockHold(int on)
+{
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    if (on ? s_tclk_hold != 0 : s_tclk_hold == 0)
+        return;
+    InterlockedIncrement(&s_tclk_seq);
+    if (on) {
+        s_tclk_hold = c.QuadPart;
+    } else {
+        LONGLONG d = c.QuadPart - s_tclk_hold;
+        if (d > 0) s_tclk_off += d - (d >> TCLK_HOLD_SHIFT);
+        s_tclk_hold = 0;
+    }
+    InterlockedIncrement(&s_tclk_seq);
+}
+
 LARGE_INTEGER __stdcall xbox_KeQueryPerformanceCounter(void)
 {
     LARGE_INTEGER counter;
-    QueryPerformanceCounter(&counter);
+    counter.QuadPart = title_qpc();
     return counter;
 }
 
@@ -1253,7 +1303,7 @@ static BOOL CALLBACK anchor_system_time(PINIT_ONCE once, PVOID param, PVOID *ctx
     (void)once; (void)param; (void)ctx;
     QueryPerformanceFrequency(&f);
     GetSystemTimeAsFileTime(&ft);
-    QueryPerformanceCounter(&now);
+    now.QuadPart = title_qpc();
     s_time_freq_counts = f.QuadPart ? f.QuadPart : 1;
     s_time_anchor_100ns = ((LONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
     s_time_anchor_counts = now.QuadPart;
@@ -1286,7 +1336,7 @@ VOID __stdcall xbox_KeQuerySystemTime(PLARGE_INTEGER CurrentTime)
         return;
 
     InitOnceExecuteOnce(&s_time_once, anchor_system_time, NULL, NULL);
-    QueryPerformanceCounter(&now);
+    now.QuadPart = title_qpc();
     delta = now.QuadPart - s_time_anchor_counts;
     CurrentTime->QuadPart = s_time_anchor_100ns
         + (delta / s_time_freq_counts) * 10000000LL
@@ -1941,11 +1991,11 @@ uint64_t xbox_ReadTimeStampCounter(void)
 
     if (freq.QuadPart == 0) {
         QueryPerformanceFrequency(&freq);
-        QueryPerformanceCounter(&origin);
+        origin.QuadPart = title_qpc();
         if (freq.QuadPart == 0)
             freq.QuadPart = 1;
     }
-    QueryPerformanceCounter(&now);
+    now.QuadPart = title_qpc();
 
     {
         uint64_t ticks = (uint64_t)(now.QuadPart - origin.QuadPart);

@@ -550,6 +550,8 @@ static BOOL do_install(void)
     _snwprintf_s(logp, 1024, _TRUNCATE, L"%s\\instalacion.log", dir);
     g_logfile = CreateFileW(logp, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     say(L"Instalar-Obi-Wan " APP_VERSION L" -> %s", dir);
+    say(T("Registro de la instalación: %s (si algo falla, adjúntalo en la issue).",
+          "Install log: %s (if something fails, attach it to the issue)."), logp);
 
     ULARGE_INTEGER freeb;
     if (GetDiskFreeSpaceExW(dir, &freeb, NULL, NULL) && freeb.QuadPart < NEED_BYTES) {

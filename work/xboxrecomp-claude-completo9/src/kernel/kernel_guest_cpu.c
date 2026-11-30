@@ -58,6 +58,25 @@
  * check costs is the price of a turn bounded without a kernel call. */
 int32_t g_xbox_guest_cpu_preempt;
 
+#if defined(_WIN32)
+/* 2026-11-29 (Codex completo-9): park the outgoing title at existing guest
+ * boundaries while Windows and the framebuffer thread stay responsive. */
+static volatile LONG s_relaunch_retiring;
+
+void xbox_GuestCpuParkIfRetiring(void)
+{
+    if (s_relaunch_retiring)
+        Sleep(INFINITE);
+}
+
+void xbox_GuestCpuRetireForRelaunch(void)
+{
+    InterlockedExchange(&s_relaunch_retiring, 1);
+    /* Lifted back edges already poll this word, including without the CPU lock. */
+    InterlockedExchange((volatile LONG *)&g_xbox_guest_cpu_preempt, 1);
+}
+#endif
+
 static int32_t preempt_get(void)
 {
     return (int32_t)InterlockedCompareExchange(
@@ -67,6 +86,11 @@ static int32_t preempt_get(void)
 static void preempt_set(int32_t v)
 {
     InterlockedExchange((volatile LONG *)&g_xbox_guest_cpu_preempt, (LONG)v);
+#if defined(_WIN32)
+    /* A scheduler handoff racing with retirement must leave the poll armed. */
+    if (!v && s_relaunch_retiring)
+        InterlockedExchange((volatile LONG *)&g_xbox_guest_cpu_preempt, 1);
+#endif
 }
 
 #define GUEST_CPU_POLL_MS 2             /* a waiter's own look at a free CPU */
@@ -328,6 +352,9 @@ static int ordinal_may_block(uint32_t ordinal)
 
 void xbox_GuestCpuJoin(void)
 {
+#if defined(_WIN32)
+    xbox_GuestCpuParkIfRetiring();
+#endif
     t_guest = 1;
     if (xbox_GuestCpuOn() && !t_held)
         guest_cpu_acquire(0);
@@ -404,6 +431,9 @@ void xbox_GuestCpuBlocked(void)
  * it still waits. */
 void xbox_GuestCpuPreempt(uint32_t va)
 {
+#if defined(_WIN32)
+    xbox_GuestCpuParkIfRetiring();
+#endif
     if (!t_held)
         return;
     if (!s_waiting || xbox_IrqlThisThreadBlocksDpcs()) {
@@ -421,6 +451,9 @@ void xbox_GuestCpuPreempt(uint32_t va)
  * call. 1 when this took it, for the leave. */
 int xbox_GuestCpuEnterCallback(void)
 {
+#if defined(_WIN32)
+    if (t_guest) xbox_GuestCpuParkIfRetiring();
+#endif
     if (!t_guest || t_held || !xbox_GuestCpuOn())
         return 0;
     guest_cpu_acquire(1);

@@ -12,7 +12,7 @@ Nothing here downloads the game or ships any part of it: everything is made on y
 from the ISO you give it.
 """
 from pathlib import Path, PurePosixPath
-import argparse, hashlib, json, os, shutil, struct, subprocess, sys
+import argparse, ctypes, hashlib, json, os, shutil, struct, subprocess, sys
 
 ROOT = Path(__file__).resolve().parents[1]
 TITLE = ROOT / 'work' / 'obiwan-claude-completo'
@@ -22,6 +22,29 @@ GEN = TITLE / 'src' / 'recomp' / 'gen'
 SECTOR = 2048
 PARTITIONS = (0, 0x18300000, 0x0FD90000, 0x02080000)
 NEED_GB = 4.0  # game files 2.1 GB + generated C + build
+
+
+def build_jobs():
+    if os.environ.get('RECOMP_FIX_INSTALL_JOBS') == '0':
+        return 4
+    processors = os.cpu_count() or 1
+    try:
+        processors = min(processors, max(1, int(os.environ.get('NUMBER_OF_PROCESSORS', processors))))
+    except ValueError:
+        pass
+
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [('size', ctypes.c_uint32), ('load', ctypes.c_uint32)] + [
+            (name, ctypes.c_uint64) for name in (
+                'total_physical', 'available_physical', 'total_page_file',
+                'available_page_file', 'total_virtual', 'available_virtual', 'extended_virtual')]
+
+    memory = MemoryStatus(size=ctypes.sizeof(MemoryStatus))
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory)):
+        return min(processors, 4)
+    gib = 1024 ** 3
+    memory_jobs = (min(memory.available_physical, memory.available_page_file) - 2 * gib) // gib
+    return max(1, min(processors, memory_jobs))
 
 
 def say(en, es=None):
@@ -249,7 +272,9 @@ def main():
              'note': 'Extracted from your own copy. Do not share or upload it.'}, indent=1) + '\n')
 
     # 3. game code -> C
-    env = dict(os.environ, XBOXRECOMP_DIR=str(SDK), VS=vs, PYTHONDONTWRITEBYTECODE='1')
+    jobs = build_jobs()
+    env = dict(os.environ, XBOXRECOMP_DIR=str(SDK), VS=vs, PYTHONDONTWRITEBYTECODE='1',
+               OBIWAN_BUILD_JOBS=str(jobs), OBIWAN_BUILD_PYTHON=sys.executable)
     installer = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')) / \
         'Microsoft Visual Studio' / 'Installer'
     if installer.is_dir():  # vcvars64.bat calls vswhere.exe from PATH
@@ -278,6 +303,7 @@ def main():
     elif not sdl.exists():
         say('SDL2 not found in upstream\\SDL2: only XInput (Xbox-style) gamepads will work.',
             'No hay SDL2 en upstream\\SDL2: solo funcionarán los mandos XInput (tipo Xbox).')
+    say(f'MSVC build jobs / Compiladores en paralelo: {jobs}')
     run_cmd('build_claude_completo9.cmd', env, 'Game / Juego')
     run_cmd('build_lanzador_obiwan_completo9.cmd', env, 'Launcher / Lanzador')
     run_cmd('build_configurador_obiwan.cmd', env, 'Settings / Configurador')

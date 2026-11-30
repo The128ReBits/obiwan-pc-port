@@ -316,7 +316,7 @@ def main():
         say('SDL2 not found in upstream\\SDL2: only XInput (Xbox-style) gamepads will work.',
             'No hay SDL2 en upstream\\SDL2: solo funcionarán los mandos XInput (tipo Xbox).')
     say(f'MSVC build jobs / Compiladores en paralelo: {jobs}')
-    run_cmd('build_claude_completo9.cmd', env, 'Game / Juego', 'compile', 300 if jobs <= 4 else 180)
+    run_cmd('build_claude_completo9.cmd', env, 'Game / Juego', 'compile', 330 if jobs <= 4 else 270)
     run_cmd('build_lanzador_obiwan_completo9.cmd', env, 'Launcher / Lanzador')
     run_cmd('build_configurador_obiwan.cmd', env, 'Settings / Configurador')
     run_cmd('build_obiwan_fusion.cmd', env, 'Obi-Wan (settings + game in one window / ajustes y juego en una ventana)')

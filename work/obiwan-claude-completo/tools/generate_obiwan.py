@@ -8,7 +8,8 @@ SDK=Path(os.environ.get('XBOXRECOMP_DIR', ROOT.parent/'xbox-linux/third_party/xb
 WORK=ROOT/'build/obiwan-analysis'
 GEN=ROOT/'src/recomp/gen'
 
-STAGE_ESTIMATES = {'parse': 1, 'disasm': 300, 'identify': 10, 'abi': 7, 'generate': 270}
+# Rounded estimates for the USA disc on the release test machine.
+STAGE_ESTIMATES = {'parse': 1, 'disasm': 420, 'identify': 10, 'abi': 7, 'generate': 330}
 
 
 def install_progress(stage, start, estimate):

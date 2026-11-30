@@ -1442,13 +1442,26 @@ static void accion_restaurar(void)
 
 static void accion_cache(void)
 {
-    wchar_t exe[MAX_PATH], *sl, dbl[MAX_PATH + 2], s[200]; SHFILEOPSTRUCTW op; int r;
+    wchar_t exe[MAX_PATH], *sl, dbl[2 * MAX_PATH + 2] = {0}, s[200];
+    SHFILEOPSTRUCTW op;
+    int r;
+    size_t used = 0;
     if (!juego_cerrado_o_aviso()) return;
     ruta_exe(exe, MAX_PATH);
     sl = wcsrchr(exe, L'\\'); if (sl) *sl = 0;
-    memset(dbl, 0, sizeof dbl);
     _snwprintf_s(dbl, MAX_PATH, _TRUNCATE, L"%s\\shadercache", exe);
-    if (!es_dir(dbl)) { poner_estado(C_GRIS, L"%s", T(T_CACHE_NO)); return; }
+    if (es_dir(dbl)) used = wcslen(dbl) + 1;
+    else dbl[0] = 0;
+    const wchar_t *fix = _wgetenv(L"RECOMP_FIX_SHADER_CACHE_PATH");
+    if (g_local[0] && (!fix || fix[0] != L'0')) {
+        wchar_t user[MAX_PATH];
+        if (_snwprintf_s(user, MAX_PATH, _TRUNCATE, L"%s\\shadercache", g_local) >= 0 &&
+            (!used || _wcsicmp(dbl, user)) && es_dir(user)) {
+            wcscpy_s(dbl + used, ARRAYSIZE(dbl) - used, user);
+            used += wcslen(user) + 1;
+        }
+    }
+    if (!used) { poner_estado(C_GRIS, L"%s", T(T_CACHE_NO)); return; }
     memset(&op, 0, sizeof op);
     op.hwnd = g_main; op.wFunc = FO_DELETE; op.pFrom = dbl;
     op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;   /* a la papelera */

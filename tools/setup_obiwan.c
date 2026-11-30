@@ -437,33 +437,60 @@ static void known_folder(REFKNOWNFOLDERID id, wchar_t *out, int cap)
     CoTaskMemFree(p);
 }
 
+static void remove_own_link(const wchar_t *link, const wchar_t *dir)
+{
+    IShellLinkW *sl = NULL;
+    IPersistFile *pf = NULL;
+    if (FAILED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                &IID_IShellLinkW, (void **)&sl))) return;
+    if (SUCCEEDED(IShellLinkW_QueryInterface(sl, &IID_IPersistFile, (void **)&pf))) {
+        wchar_t target[1024];
+        size_t n = wcslen(dir);
+        if (SUCCEEDED(IPersistFile_Load(pf, link, STGM_READ)) &&
+            SUCCEEDED(IShellLinkW_GetPath(sl, target, 1024, NULL, SLGP_RAWPATH)) &&
+            !_wcsnicmp(dir, target, n) && target[n] == L'\\' &&
+            !wcschr(target + n + 1, L'\\'))
+            DeleteFileW(link);
+        IPersistFile_Release(pf);
+    }
+    IShellLinkW_Release(sl);
+}
+
 static void make_shortcuts(const wchar_t *dir, BOOL desktop)
 {
     wchar_t base[MAX_PATH], menu[1024], lnk[1024], exe[1024];
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     known_folder(&FOLDERID_Programs, base, MAX_PATH);
+    if (!base[0]) {
+        say(T("Windows no encuentra la carpeta del menú Inicio.", "Windows could not locate the Start menu folder."));
+        CoUninitialize();
+        return;
+    }
     _snwprintf_s(menu, 1024, _TRUNCATE, L"%s\\%s", base, APP_NAME);
     CreateDirectoryW(menu, NULL);
     /* One entry: Obi-Wan.exe opens the settings and the game in the same window.
        The separate shortcuts of earlier versions are removed when updating. */
     _snwprintf_s(exe, 1024, _TRUNCATE, L"%s\\" GAME_EXE, dir);
     _snwprintf_s(lnk, 1024, _TRUNCATE, L"%s\\Obi-Wan.lnk", menu);
-    make_link(lnk, exe, dir, NULL);
+    if (!make_link(lnk, exe, dir, NULL))
+        say(T("No se pudo crear el acceso del menú Inicio.", "Could not create the Start menu shortcut."));
     {
         const wchar_t *old[] = { L"Jugar Obi-Wan", L"Play Obi-Wan", L"Configurar Obi-Wan", L"Obi-Wan settings" };
         for (int i = 0; i < 4; i++) {
             _snwprintf_s(lnk, 1024, _TRUNCATE, L"%s\\%s.lnk", menu, old[i]);
-            DeleteFileW(lnk);
+            remove_own_link(lnk, dir);
         }
     }
-    _snwprintf_s(exe, 1024, _TRUNCATE, L"%s\\" UNINST_EXE, dir);
-    _snwprintf_s(lnk, 1024, _TRUNCATE, L"%s\\%s.lnk", menu, T("Desinstalar Obi-Wan", "Uninstall Obi-Wan"));
-    make_link(lnk, exe, dir, L"/desinstalar");
+    const wchar_t *old_uninstall[] = { L"Desinstalar Obi-Wan", L"Uninstall Obi-Wan" };
+    for (int i = 0; i < ARRAYSIZE(old_uninstall); ++i) {
+        _snwprintf_s(lnk, 1024, _TRUNCATE, L"%s\\%s.lnk", menu, old_uninstall[i]);
+        remove_own_link(lnk, dir);
+    }
     if (desktop) {
         known_folder(&FOLDERID_Desktop, base, MAX_PATH);
         _snwprintf_s(exe, 1024, _TRUNCATE, L"%s\\" GAME_EXE, dir);
         _snwprintf_s(lnk, 1024, _TRUNCATE, L"%s\\%s.lnk", base, APP_NAME);
-        if (!make_link(lnk, exe, dir, NULL))
+        if (!base[0] || !make_link(lnk, exe, dir, NULL))
             say(T("No se ha podido crear el acceso directo del escritorio (¿«Acceso controlado a carpetas» activado?). "
                   "Tienes el juego en el menú Inicio.",
                   "Could not create the desktop shortcut (is \"Controlled folder access\" on?). "
@@ -528,7 +555,7 @@ static void write_marker(const wchar_t *dir, const wchar_t *version)
     char buf[512];
     int n = _snprintf_s(buf, sizeof buf, _TRUNCATE,
                         "Star Wars Obi-Wan PC port, installed by Instalar-Obi-Wan.exe\r\nversion=%ls\r\n"
-                        "The uninstaller deletes this whole folder.\r\n", version);
+                        "Uninstall keeps saved games, profiles and extracted files.\r\n", version);
     DWORD w; WriteFile(f, buf, (DWORD)n, &w, NULL);
     CloseHandle(f);
 }
@@ -606,7 +633,11 @@ static BOOL do_install(void)
     wchar_t self[1024], un[1024];
     GetModuleFileNameW(NULL, self, 1024);
     _snwprintf_s(un, 1024, _TRUNCATE, L"%s\\" UNINST_EXE, dir);
-    if (_wcsicmp(self, un) != 0) CopyFileW(self, un, FALSE);
+    if (_wcsicmp(self, un) != 0 && !CopyFileW(self, un, FALSE)) {
+        say(T("No se pudo actualizar el desinstalador (error %lu).",
+              "Could not update the uninstaller (error %lu)."), GetLastError());
+        return FALSE;
+    }
     write_marker(dir, APP_VERSION);
     make_shortcuts(dir, g_want_desktop);
     register_uninstall(dir);
@@ -633,58 +664,67 @@ static int uninstall(void)
     if (slash) *slash = 0;
     _snwprintf_s(marker, 1024, _TRUNCATE, L"%s\\" MARKER, dir);
     if (!file_exists(marker)) {
-        MessageBoxW(NULL, T("Esta carpeta no parece una instalación de Obi-Wan; no borro nada.",
-                            "This folder does not look like an Obi-Wan install; nothing deleted."), APP_NAME, MB_ICONERROR);
+        MessageBoxW(NULL, T("Esta carpeta no parece una instalación de Obi-Wan.",
+                            "This folder does not look like an Obi-Wan install."), APP_NAME, MB_ICONERROR);
         return 1;
     }
     wchar_t q[2048];
     _snwprintf_s(q, 2048, _TRUNCATE,
-                 T("Se borrará la carpeta\n%s\ncon todo lo que contiene (los archivos del juego copiados de tu ISO y lo compilado), "
-                   "los accesos directos y la entrada de «Aplicaciones instaladas».\n\n"
-                   "Tus partidas guardadas y tu ISO no se tocan.\n\n¿Desinstalar?",
-                   "This deletes the folder\n%s\nwith everything in it (game files copied from your ISO and the compiled game), "
-                   "the shortcuts and the \"Installed apps\" entry.\n\nYour saved games and your ISO are not touched.\n\nUninstall?"),
+                 T("Se retirará el juego de «Aplicaciones instaladas» y se quitarán sus accesos directos de\n%s\n\n"
+                   "La carpeta conservará partidas, ajustes, perfiles y datos extraídos de tu ISO.\n\n¿Desinstalar?",
+                   "This removes the game from Installed apps and removes its shortcuts for\n%s\n\n"
+                   "The folder will retain saves, settings, profiles and files extracted from your ISO.\n\nUninstall?"),
                  dir);
     if (MessageBoxW(NULL, q, APP_NAME, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return 0;
 
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     known_folder(&FOLDERID_Desktop, base, MAX_PATH);
     _snwprintf_s(p, 1024, _TRUNCATE, L"%s\\%s.lnk", base, APP_NAME);
-    DeleteFileW(p);
+    if (base[0]) remove_own_link(p, dir);
     known_folder(&FOLDERID_Programs, base, MAX_PATH);
     const wchar_t *links[] = { L"Obi-Wan", L"Jugar Obi-Wan", L"Play Obi-Wan", L"Configurar Obi-Wan", L"Obi-Wan settings",
                                L"Desinstalar Obi-Wan", L"Uninstall Obi-Wan" };
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; base[0] && i < ARRAYSIZE(links); i++) {
         _snwprintf_s(p, 1024, _TRUNCATE, L"%s\\%s\\%s.lnk", base, APP_NAME, links[i]);
-        DeleteFileW(p);
+        remove_own_link(p, dir);
     }
-    _snwprintf_s(p, 1024, _TRUNCATE, L"%s\\%s", base, APP_NAME);
-    RemoveDirectoryW(p);
     CoUninitialize();
-    RegDeleteKeyW(HKEY_CURRENT_USER, UNINST_KEY);
+    DWORD bytes = sizeof p;
+    if (!RegGetValueW(HKEY_CURRENT_USER, UNINST_KEY, L"InstallLocation", RRF_RT_REG_SZ, NULL, p, &bytes) &&
+        !_wcsicmp(p, dir)) RegDeleteKeyW(HKEY_CURRENT_USER, UNINST_KEY);
 
-    if (wcschr(dir, L'%')) {   /* cmd.exe would expand %...% in the path: don't let it delete anything */
-        _snwprintf_s(q, 2048, _TRUNCATE, T("Obi-Wan se ha desinstalado. Borra tú la carpeta\n%s",
-                                           "Obi-Wan has been uninstalled. Please delete the folder\n%s"), dir);
-        MessageBoxW(NULL, q, APP_NAME, MB_ICONINFORMATION);
-        return 0;
+    wchar_t preserve[8];
+    DWORD option = GetEnvironmentVariableW(L"RECOMP_FIX_SETUP_PRESERVE", preserve, ARRAYSIZE(preserve));
+    if (option != 1 || preserve[0] != L'0') {
+        const wchar_t *programs[] = {
+            GAME_EXE, L"Configurar Obi-Wan.exe", L"Jugar Obi-Wan.exe"
+        };
+        BOOL failed = FALSE;
+        for (int i = 0; i < ARRAYSIZE(programs); ++i) {
+            _snwprintf_s(p, 1024, _TRUNCATE, L"%s\\%s", dir, programs[i]);
+            if (file_exists(p) && !DeleteFileW(p)) failed = TRUE;
+        }
+        _snwprintf_s(p, 1024, _TRUNCATE, L"%s\\build", dir);
+        DWORD build = GetFileAttributesW(p);
+        if (build != INVALID_FILE_ATTRIBUTES && (build & FILE_ATTRIBUTE_DIRECTORY) &&
+            !(build & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            _snwprintf_s(p, 1024, _TRUNCATE, L"%s\\build\\obiwan-claude-completo-9", dir);
+            DWORD runtime = GetFileAttributesW(p);
+            if (runtime != INVALID_FILE_ATTRIBUTES && (runtime & FILE_ATTRIBUTE_DIRECTORY) &&
+                !(runtime & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                _snwprintf_s(p, 1024, _TRUNCATE, L"%s\\build\\obiwan-claude-completo-9\\obiwan_recomp.exe", dir);
+                if (file_exists(p) && !DeleteFileW(p)) failed = TRUE;
+            }
+        }
+        if (failed) {
+            MessageBoxW(NULL, T("Quedan ejecutables en uso. Cierra Obi-Wan y vuelve a desinstalar.",
+                                "Some executables are still in use. Close Obi-Wan and uninstall again."),
+                        APP_NAME, MB_ICONWARNING);
+            return 1;
+        }
     }
     MessageBoxW(NULL, T("Obi-Wan se ha desinstalado.", "Obi-Wan has been uninstalled."), APP_NAME, MB_ICONINFORMATION);
 
-    /* This exe lives in the folder: a hidden cmd deletes it once we have exited (it retries for ~40 s,
-       because the exe cannot be deleted while it is still running). */
-    wchar_t sys[MAX_PATH], tmp[MAX_PATH], cmd[2048];
-    GetSystemDirectoryW(sys, MAX_PATH);
-    GetTempPathW(MAX_PATH, tmp);
-    _snwprintf_s(cmd, 2048, _TRUNCATE,
-                 L"\"%s\\cmd.exe\" /d /c for /l %%i in (1,1,20) do @(ping -n 3 127.0.0.1 >nul & rmdir /s /q \"%s\" 2>nul & if not exist \"%s\" exit)",
-                 sys, dir, dir);
-    STARTUPINFOW si = { sizeof si };
-    PROCESS_INFORMATION pi;
-    if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, tmp, &si, &pi)) {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-    }
     return 0;
 }
 
@@ -772,16 +812,16 @@ static void start_install(HWND h)
                     APP_NAME, MB_ICONWARNING);
         return;
     }
-    /* The uninstaller deletes the whole install folder, so it must be new, empty, or a previous install. */
+    /* Avoid overwriting files in unrelated folders. */
     wchar_t mk[1100];
     _snwprintf_s(mk, 1100, _TRUNCATE, L"%s\\" MARKER, g_dir_path);
     if (dir_exists(g_dir_path) && !dir_empty(g_dir_path) && !file_exists(mk)) {
         wchar_t m[2400];
         _snwprintf_s(m, 2400, _TRUNCATE,
-                     T("La carpeta\n%s\nya tiene otras cosas dentro. Al desinstalar se borra la carpeta de instalación entera, "
-                       "así que hace falta una carpeta nueva o vacía, por ejemplo\n%s\\" FOLDER_NAME,
-                       "The folder\n%s\nalready has other things in it. Uninstalling deletes the whole install folder, "
-                       "so a new or empty folder is needed, for example\n%s\\" FOLDER_NAME),
+                     T("La carpeta\n%s\nya contiene archivos ajenos a la instalación. "
+                       "Elige una carpeta nueva, vacía o con una instalación anterior, por ejemplo\n%s\\" FOLDER_NAME,
+                       "The folder\n%s\nalready contains unrelated files. "
+                       "Choose a new, empty or previously installed folder, for example\n%s\\" FOLDER_NAME),
                      g_dir_path, g_dir_path);
         MessageBoxW(h, m, APP_NAME, MB_ICONWARNING);
         return;

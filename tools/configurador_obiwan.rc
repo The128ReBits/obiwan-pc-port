@@ -1,5 +1,5 @@
 // configurador_obiwan.rc -- recursos de "Configurar Obi-Wan.exe" (Claude completo-4, 2026-11-06).
-// Se compila desde la raíz de Desarrollo-PC (tools\build_configurador_obiwan.cmd).
+// Se compila desde la raíz del repositorio (tools\build_configurador_obiwan.cmd).
 #pragma code_page(65001)
 #include <winver.h>
 #include <winuser.h>
@@ -30,12 +30,21 @@ BEGIN
     BEGIN
         BLOCK "0c0a04b0"
         BEGIN
+#ifdef OBIWAN_FUSION
+            VALUE "FileDescription", "Obi-Wan para PC"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "obiwan_fusion"
+            VALUE "OriginalFilename", "Obi-Wan.exe"
+            VALUE "ProductName", "Port Obi-Wan para PC (proyecto de aficionados)"
+            VALUE "ProductVersion", "Fusion"
+#else
             VALUE "FileDescription", "Configurar Obi-Wan (port no oficial para PC)"
             VALUE "FileVersion", "1.0.0.0"
             VALUE "InternalName", "configurador_obiwan"
             VALUE "OriginalFilename", "Configurar Obi-Wan.exe"
             VALUE "ProductName", "Port Obi-Wan para PC (proyecto de aficionados)"
             VALUE "ProductVersion", "completo-4"
+#endif
         END
     END
     BLOCK "VarFileInfo"

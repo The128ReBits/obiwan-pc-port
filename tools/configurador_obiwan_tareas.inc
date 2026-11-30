@@ -742,7 +742,11 @@ static void leer_ultimo_log(UltimoLog *u)
     wchar_t dir[MAX_PATH]; FILETIME ft, lft; HANDLE f; static char buf[1 << 20]; char linea[2048]; size_t ll = 0; DWORD rd;
     memset(u, 0, sizeof *u);
     _snwprintf_s(dir, MAX_PATH, _TRUNCATE, L"%s\\logs", g_local);
-    if (!mas_nuevo(dir, L"claude-completo4-normal-*.log", u->ruta, MAX_PATH, &ft)) return;
+#ifdef OBIWAN_FUSION
+    if (!mas_nuevo(dir, L"obiwan-fusion-*.log", u->ruta, MAX_PATH, &ft)) return;
+#else
+    if (!mas_nuevo(dir, L"claude-completo9-normal-*.log", u->ruta, MAX_PATH, &ft)) return;
+#endif
     u->hay = 1;
     { const wchar_t *b = wcsrchr(u->ruta, L'\\'); wcsncpy_s(u->nombre, MAX_PATH, b ? b + 1 : u->ruta, _TRUNCATE); }
     FileTimeToLocalFileTime(&ft, &lft); FileTimeToSystemTime(&lft, &u->fecha);
@@ -768,9 +772,10 @@ static void leer_ultimo_log(UltimoLog *u)
                         u->ft_n++;
                     }
                 }
-                /* lanzador 6: líneas de cierre */
-                else if ((p = strstr(linea, "[LAUNCH] todos los procesos del juego han terminado; codigo del ultimo: ")) != NULL) {
-                    u->cierre = 1; u->codigo = strtoul(p + 72, NULL, 10);
+                /* Both launchers report the job exit code after the colon. */
+                else if ((p = strstr(linea, "[LAUNCH] todos los procesos del juego han terminado")) != NULL) {
+                    const char *code = strchr(p, ':');
+                    if (code) { u->cierre = 1; u->codigo = strtoul(code + 1, NULL, 10); }
                 } else if ((p = strstr(linea, "[LAUNCH] primer proceso finalizado: ")) != NULL) {
                     u->cierre = 1; u->codigo = strtoul(p + 36, NULL, 10);
                 } else if (!strncmp(linea, "[LAUNCH] ", 9) && (p = strstr(linea, " modo=")) != NULL) {

@@ -40,6 +40,8 @@
  * them. */
 #include "keyboard.h"   /* src/input */
 #include "gpu_present.h"
+#include "fb_host_window.h"
+#include "../kernel/gpu_tt/video/gfx_menu.h"
 #include "recomp_exit_hook.h"   /* src/platform */
 #include <stdbool.h>
 #include "pvideo_scanout.h"
@@ -106,6 +108,7 @@ static WINDOWPLACEMENT s_fb_windowed_placement;
 static LONG_PTR s_fb_windowed_style;
 static FbRelaunchState s_relaunch_out, s_relaunch_in;
 static HANDLE s_relaunch_ready;
+static HWND s_fb_host;
 
 static int fb_relaunch_snapshot(HWND hwnd)
 {
@@ -227,6 +230,12 @@ static HWND fb_relaunch_old_window(void)
 
 static int fb_relaunch_show(HWND hwnd)
 {
+    if (s_fb_host) {
+        if (!SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
+                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW))
+            return 0;
+        return PostMessageW(s_fb_host, OBIWAN_HOST_ATTACH, (WPARAM)hwnd, 0) != 0;
+    }
     HWND old = fb_relaunch_old_window();
     HWND above_old = old ? GetWindow(old, GW_HWNDPREV) : NULL;
     UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
@@ -481,6 +490,10 @@ static void fb_toggle_fullscreen(HWND h)
 
 static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    if (m == OBIWAN_HOST_FOCUS && s_fb_host && GetForegroundWindow() == s_fb_host) {
+        SetFocus(h);
+        return 0;
+    }
     if (m == FB_WM_RELAUNCH_SNAPSHOT)
         return fb_relaunch_snapshot(h);
     if (m == FB_WM_RELAUNCH_PRESENT) {
@@ -506,7 +519,8 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
      * (bit 29) for Enter; neither reaches the key table. */
     if ((m == WM_SYSKEYDOWN && w == VK_RETURN && (l & (1 << 29)) && !(l & (1 << 30)))
         || (m == WM_KEYDOWN && w == VK_F11 && !(l & (1 << 30)))) {
-        fb_toggle_fullscreen(h);
+        if (s_fb_host) PostMessageW(s_fb_host, OBIWAN_HOST_FULLSCREEN, (WPARAM)h, 0);
+        else fb_toggle_fullscreen(h);
         return 0;
     }
     if (m == WM_SYSKEYDOWN && w == VK_RETURN)
@@ -865,6 +879,8 @@ static DWORD WINAPI fb_thread(LPVOID unused)
     BITMAPINFO bi;
     RECT r;
     int fb_pinned;
+    const char *test_headless = getenv("RECOMP_FB_HEADLESS");
+    int headless = test_headless && test_headless[0] == '1';
 
     (void)unused;
 
@@ -877,7 +893,21 @@ static DWORD WINAPI fb_thread(LPVOID unused)
         wc.lpszClassName = "XboxRecompFramebuffer";
         RegisterClassA(&wc);
     }
-    if (fb_relaunch_read()) {
+    int relaunch = fb_relaunch_read();
+    s_fb_host = obiwan_host_from_env();
+    if (s_fb_host && GetClientRect(s_fb_host, &r)) {
+        hwnd = CreateWindowExA(0, "XboxRecompFramebuffer", "Star Wars Obi-Wan",
+                              WS_CHILD | WS_CLIPSIBLINGS, 0, 0, r.right, r.bottom,
+                              s_fb_host, NULL, GetModuleHandleA(NULL), NULL);
+        if (hwnd) {
+            if (!relaunch) s_relaunch_in.tick = GetTickCount64();
+            InterlockedExchange(&s_relaunch_stage, FB_RELAUNCH_HIDDEN);
+            fprintf(stderr, "  [WINDOW] game pid %lu host %p child %p\n",
+                    (unsigned long)GetCurrentProcessId(), (void *)s_fb_host, (void *)hwnd);
+        }
+    }
+    if (!hwnd) s_fb_host = NULL;
+    if (!hwnd && relaunch) {
         hwnd = fb_relaunch_create_window();
         if (!hwnd) {
             fprintf(stderr, "  [HANDOFF] hidden window creation failed; using normal startup\n");
@@ -887,10 +917,12 @@ static DWORD WINAPI fb_thread(LPVOID unused)
     }
     if (!hwnd) {
         /* RECOMP_WINDOW_SCALE (1-8, default 2, as in the SDL window): the
-         * client area is the frame times this, made smaller until the window
-         * fits the desktop work area, and centred on it. */
+         * client height is the frame height times this. Use the selected
+         * aspect for the width, then fit the window on the selected monitor. */
         const char *e = getenv("RECOMP_WINDOW_SCALE");
         int scale = e ? atoi(e) : 2;
+        float aspect = getenv("RECOMP_ASPECT") ? xbox_GfxAspect()
+                                               : (float)s_fb_width / s_fb_height;
         RECT work;
         if (scale < 1 || scale > 8)
             scale = 2;
@@ -899,14 +931,16 @@ static DWORD WINAPI fb_thread(LPVOID unused)
         }
         for (;; scale--) {
             r.left = 0; r.top = 0;
-            r.right = (LONG)s_fb_width * scale; r.bottom = (LONG)s_fb_height * scale;
+            r.bottom = (LONG)s_fb_height * scale;
+            r.right = (LONG)(r.bottom * aspect + 0.5f);
             AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
             if (scale <= 1 || (r.right - r.left <= work.right - work.left
                                && r.bottom - r.top <= work.bottom - work.top))
                 break;
         }
-        hwnd = CreateWindowExA(0, "XboxRecompFramebuffer", "Xbox Recomp - Framebuffer",
-                               WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        hwnd = CreateWindowExA(headless ? WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW : 0,
+                               "XboxRecompFramebuffer", "Xbox Recomp - Framebuffer",
+                               WS_OVERLAPPEDWINDOW | (headless ? 0 : WS_VISIBLE),
                                work.left + ((work.right - work.left) - (r.right - r.left)) / 2,
                                work.top + ((work.bottom - work.top) - (r.bottom - r.top)) / 2,
                                r.right - r.left, r.bottom - r.top,
@@ -918,7 +952,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
     }
     s_fb_hwnd = hwnd;
     hdc = GetDC(hwnd);
-    if (s_relaunch_stage == FB_RELAUNCH_IDLE) {
+    if (s_relaunch_stage == FB_RELAUNCH_IDLE && !headless) {
         const char *fs = getenv("RECOMP_FULLSCREEN");
         if (fs && *fs && *fs != '0')
             fb_toggle_fullscreen(hwnd);
@@ -1017,6 +1051,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
                            (long)s_frame_draws);
                 tb[127] = 0;
                 SetWindowTextW(hwnd, tb);
+                if (s_fb_host) PostMessageW(s_fb_host, OBIWAN_HOST_TITLE, (WPARAM)hwnd, 0);
                 t0 = now; f0 = f;
             }
         }

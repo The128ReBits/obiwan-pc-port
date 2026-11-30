@@ -44,6 +44,7 @@ static uint32_t s_tot_calls;
  * the executor writes to guest memory. */
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 extern void nv2a_pb_exec_report(void);
+extern int nv2a_pb_exec_stream(uint32_t method, const uint32_t *words, uint32_t count, int noninc);
 extern void nv2a_pb_exec_walk_begin(void);
 static int s_exec_enabled = -1;
 static int s_scan_enabled = -1;
@@ -591,6 +592,41 @@ uint32_t nv2a_pb_seg_pend_bytes(uint32_t va)
     return s_seg_pend.left && s_seg_pend.va == va ? s_seg_pend.left * 4u : 0u;
 }
 
+/* Consume only the part published at DMA_PUT. A partial packet continues
+ * at the next PUT, and top-level GET remains at the previous packet until
+ * all of these words have been read. */
+static void pb_segment_params(const uint32_t *data, uint32_t count,
+                              uint32_t subch, uint32_t method, int noninc)
+{
+    static int bulk = -1;
+    int inventory = !s_fix_pb_inventory || s_scan_enabled > 0;
+    if (bulk < 0) bulk = xbox_RecompFix("PB_LIVE_BULK");
+    if (bulk && !inventory && !s_snap_on && s_exec_enabled && !subch && count >= 4 &&
+        ((method >= 0x0B80u && method < 0x0C00u &&
+          (noninc || count <= (0x0C00u - method) / 4)) ||
+         (noninc && (method == 0x1800u || method == 0x1808u || method == 0x1818u)))) {
+        while (count) {
+            uint32_t before_ack = 255u - (s_ack_tick & 255u);
+            uint32_t chunk = before_ack ? before_ack : 256u;
+            if (chunk > count) chunk = count;
+            if (!nv2a_pb_exec_stream(method, data, chunk, noninc)) break;
+            if (!before_ack) xbox_Nv2aAckBusyBits();
+            s_ack_tick += chunk;
+            data += chunk;
+            count -= chunk;
+            if (!noninc) method += chunk * 4;
+        }
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t m = noninc ? method : method + i * 4;
+        if (inventory) note(subch, m);
+        if (s_exec_enabled) {
+            pb_ack_tick();
+            nv2a_pb_exec_method(subch, m, data[i]);
+        }
+    }
+}
+
 /* The pending method's parameters from *va on, up to end_va. */
 static uint32_t pb_seg_pend_take(uint32_t *va, uint32_t end_va)
 {
@@ -607,17 +643,14 @@ static uint32_t pb_seg_pend_take(uint32_t *va, uint32_t end_va)
         s_seg_pend.left = 0;
         return 0;
     }
-    while (s_seg_pend.left && *va < end_va) {
-        uint32_t m = s_seg_pend.noninc ? s_seg_pend.method : s_seg_pend.method + s_seg_pend.i * 4;
-        if (!s_fix_pb_inventory || s_scan_enabled > 0) note(s_seg_pend.subch, m);
-        if (s_exec_enabled) {
-            pb_ack_tick();
-            nv2a_pb_exec_method(s_seg_pend.subch, m, *(const uint32_t *)(mem + *va));
-        }
-        *va += 4;
-        n++;
-        s_seg_pend.i++;
-        s_seg_pend.left--;
+    if (*va < end_va) {
+        uint32_t room = (end_va - *va) / 4;
+        uint32_t method = s_seg_pend.method + (s_seg_pend.noninc ? 0 : s_seg_pend.i * 4);
+        n = s_seg_pend.left < room ? s_seg_pend.left : room;
+        pb_segment_params((const uint32_t *)(mem + *va), n, s_seg_pend.subch, method, s_seg_pend.noninc);
+        *va += n * 4;
+        s_seg_pend.i += n;
+        s_seg_pend.left -= n;
     }
     s_seg_pend.va = *va;
     return n;
@@ -681,22 +714,15 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
             uint32_t subch  = (w >> 13) & 7u;
             uint32_t method =  w & 0x1FFCu;
             int noninc = (w & 0xE0000000u) == 0x40000000u;
-            uint32_t i;
+            uint32_t available = (end_va - va) / 4;
+            uint32_t n = count < available ? count : available;
 
             s_dbg_hdr_va = va - 4; s_dbg_hdr_w = w;
-            for (i = 0; i < count && va < end_va; i++) {
-                uint32_t m = noninc ? method : method + i * 4;
-                if (!s_fix_pb_inventory || s_scan_enabled > 0) note(subch, m);
-                if (s_exec_enabled) {
-                    pb_ack_tick();
-                    nv2a_pb_exec_method(subch, m,
-                                        *(const uint32_t *)(mem + va));
-                }
-                va += 4;
-                words++;
-            }
-            if (i < count && !in_call)        /* PUT came first: see pb_seg_pend_keep */
-                pb_seg_pend_keep(va, count - i, i, method, subch, noninc);
+            pb_segment_params((const uint32_t *)(mem + va), n, subch, method, noninc);
+            va += n * 4;
+            words += n;
+            if (n < count && !in_call)
+                pb_seg_pend_keep(va, count - n, n, method, subch, noninc);
             continue;
         }
         (*unknown)++;

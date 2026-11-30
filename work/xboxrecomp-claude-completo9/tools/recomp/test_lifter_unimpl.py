@@ -70,10 +70,22 @@ class UnimplementedMarkerTest(unittest.TestCase):
 
     def test_ignored_hint_has_no_marker(self):
         # Negative control: a cache hint is a decision, not an omission.
-        lifter, out = _lift("sfence")
+        lifter, out = _lift("prefetcht0")
         self.assertNotIn("RECOMP_UNIMPL", out)
         self.assertNotIn("TODO", out)
         self.assertEqual(lifter.unimplemented, {})
+
+    def test_guest_cache_and_memory_fences_emit_host_ordering(self):
+        for mnemonic, intrinsic in (
+            ("wbinvd", "_mm_mfence"),
+            ("mfence", "_mm_mfence"),
+            ("lfence", "_mm_lfence"),
+            ("sfence", "_mm_sfence"),
+        ):
+            with self.subTest(mnemonic=mnemonic):
+                lifter, out = _lift(mnemonic)
+                self.assertIn(f"{intrinsic}();", out)
+                self.assertEqual(lifter.unimplemented, {})
 
     def test_translated_instruction_has_no_marker(self):
         # Negative control: an ordinary translated instruction carries neither

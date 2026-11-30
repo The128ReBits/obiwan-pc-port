@@ -12,6 +12,7 @@
  * pad plugged into the PC drives this one.
  */
 #include "usb_gamepad.h"
+#include "../platform/host_time.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -519,7 +520,7 @@ static void pad_script_apply(int pad, uint8_t *out)
 
     if (s_script_len < 0)
         pad_script_load();
-    now = (unsigned long)GetTickCount();
+    now = (unsigned long)(xbox_HostNowNs() / 1000000u);
     if (!t0)
         t0 = now;
     t = now - t0;

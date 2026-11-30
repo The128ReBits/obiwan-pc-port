@@ -1518,6 +1518,63 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
     return (volatile uint32_t *)((char *)g_nv2a_memory + offset);
 }
 
+/* Only the executing, unpaced backend can acknowledge write ordering
+ * directly. The paced path holds PFB requests behind FLIP_STALL. */
+static int obiwan_native_flush_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *setting = getenv("RECOMP_DIRECT_KICKOFF");
+        const char *pacing = getenv("RECOMP_FLIP_PACING");
+        const char *execute = getenv("RECOMP_PB_EXEC");
+        enabled = (!setting || strcmp(setting, "0") != 0) &&
+                  (!pacing || !*pacing || strcmp(pacing, "0") == 0) &&
+                  execute && *execute && strcmp(execute, "0") != 0;
+    }
+    return enabled && g_nv2a_ack_thread;
+}
+
+int xbox_ObiWanFlushCpuWrites(uint32_t flush, uint32_t *requested)
+{
+    static int enabled = -1;
+    volatile uint32_t *reg;
+    uint32_t previous;
+    if (enabled < 0) {
+        const char *setting = getenv("RECOMP_FIX_NATIVE_PFB_FLUSH");
+        enabled = !setting || setting[0] != '0';
+    }
+    if (!enabled || !obiwan_native_flush_enabled()) return 0;
+    reg = xbox_Nv2aRegPtr(NV2A_ACK_PFB_FLUSH);
+    if (!reg || (uintptr_t)flush + g_memory_offset != (uintptr_t)reg) return 0;
+    MemoryBarrier();
+    previous = *reg;
+    /* Leave another request to the original acknowledgement path. */
+    if (previous & 0x00010000u) return 0;
+    *requested = previous | 0x00010000u;
+    return 1;
+}
+
+/* Publish CPU writes and PUT together. The worker moves GET when it has
+ * consumed the guest commands. */
+int xbox_ObiWanSubmitPushbuffer(uint32_t flush, uint32_t put_register, uint32_t put)
+{
+    static int announced;
+    volatile uint32_t *hw_put, *hw_flush;
+    if (!obiwan_native_flush_enabled()) return 0;
+    hw_put = xbox_Nv2aRegPtr(NV2A_USER_DMA_PUT);
+    hw_flush = xbox_Nv2aRegPtr(NV2A_ACK_PFB_FLUSH);
+    if (!hw_put || !hw_flush || (uintptr_t)flush + g_memory_offset != (uintptr_t)hw_flush ||
+        (uintptr_t)put_register + g_memory_offset != (uintptr_t)hw_put)
+        return 0;
+    if (!announced) {
+        announced = 1;
+        fprintf(stderr, "  [PB] native KickOff: host write barrier, unchanged GET and fences\n");
+    }
+    MemoryBarrier();
+    *hw_put = put;
+    return 1;
+}
+
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
     volatile uint32_t *regs = (volatile uint32_t *)param;

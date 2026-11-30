@@ -26,7 +26,69 @@ TX(T_NAV_AUDIO,         "Audio", "Audio")
 TX(T_NAV_CONTROLES,     "Controles", "Controls")
 TX(T_NAV_IDIOMA,        "Idioma", "Language")
 TX(T_NAV_HERRAMIENTAS,  "Herramientas", "Tools")
-TX(T_NAV_DEV,           "Desarrollador", "Developer")
+TX(T_NAV_DEV,           "Avanzado / arreglos", "Advanced / fixes")
+TX(T_NAV_RENDIMIENTO,  "Rendimiento", "Performance")
+TX(T_NAV_SOMBRAS,      "Sombras e iluminación", "Shadows & lighting")
+TX(T_NAV_DIAGNOSTICO,  "Diagnóstico", "Diagnostics")
+TX(T_DEFAULT_VALUE,    "Por defecto: %ls", "Default: %ls")
+TX(T_DEFAULT_ON,       "Por defecto: encendido", "Default: on")
+TX(T_DEFAULT_OFF,      "Por defecto: apagado", "Default: off")
+TX(T_RESET_PAGE,       "Restaurar esta página", "Restore this page")
+TX(T_RESET_ALL,        "Restaurar todo…", "Restore all…")
+TX(T_PAGE_RESET,       "Valores por defecto restaurados en «%ls».", "Defaults restored on “%ls”.")
+TX(T_RESET_SAVED, "Valores por defecto guardados.", "Defaults saved.")
+TX(T_DEFAULT_BUILD, "La del lanzador (completo-9)", "Launcher build (completo-9)")
+TX(T_PROFILE_LEVELS,   "4K panorámico 3840×2160 con FXAA  ·  Ultra 4K con MSAA 8× y FXAA  ·  5K y 8K con FXAA",
+                        "4K widescreen 3840×2160 with FXAA  ·  Ultra 4K with 8× MSAA and FXAA  ·  5K and 8K with FXAA")
+TX(T_FIX_TEST,         "Solo para pruebas. Cambia un arreglo cada vez para poder comparar el resultado.", "For testing only. Change one fix at a time so you can compare the results.")
+TX(T_FIX_EXTRA,        "El lanzador aplica las variables de [Developer] extra al final. Esta lista refleja el INI; Windows también puede aportar variables de entorno.", "The launcher applies [Developer] extra variables last. This list reflects the INI; Windows can also supply environment variables.")
+TX(T_FIX_SPACE,        "Variables extra ha alcanzado el límite de 254 bytes. Libera espacio para cambiar este interruptor.", "Extra variables has reached its 254-byte limit. Free some space to change this switch.")
+TX(T_LAUNCH_FAIL,      "No se pudo abrir «%ls» (error %Id).", "Could not open “%ls” (error %Id).")
+
+TX(T_FIX_APU_PANIC, "Evita el bloqueo de la APU al entregar notificaciones.", "Avoids an APU stall when notifications are delivered.")
+TX(T_FIX_CAPTURA_PAUSA, "Detiene el reloj del juego mientras se captura un fotograma.", "Holds the game clock during a frame capture.")
+TX(T_FIX_CRASH_DIAG, "Añade datos sobre módulos e hilos a los informes de fallos.", "Adds module and thread details to crash reports.")
+TX(T_FIX_CUBE_REFLECT, "Usa mapas cúbicos para reflejos compatibles.", "Uses cube maps for supported reflections.")
+TX(T_FIX_CUBE_REFLECT2, "Corrige combinaciones de etapas en materiales con reflejos cúbicos.", "Fixes texture-stage combinations in cube-reflection materials.")
+TX(T_FIX_FF_FOGGEN, "Calcula la niebla de función fija según el modo y las coordenadas del vértice.", "Computes fixed-function fog from the selected mode and vertex coordinates.")
+TX(T_FIX_FF_GPU, "Activa la ruta experimental de vértices de función fija en la GPU.", "Enables the experimental fixed-function vertex path on the GPU.")
+TX(T_FIX_FF_LIGHT2, "Activa el cálculo de iluminación de función fija por vértice.", "Enables per-vertex fixed-function lighting.")
+TX(T_FIX_FPSCLAMP, "Permite cambiar el límite interno de simulación si se define RECOMP_FPSCLAMP (60–1000).", "Allows the internal simulation clamp to change when RECOMP_FPSCLAMP is set (60–1000).")
+TX(T_FIX_GPU_CONTIG_FIRST, "Da prioridad a la ventana contigua para direcciones asignadas a esa memoria.", "Prioritizes the contiguous window for addresses mapped to that memory.")
+TX(T_FIX_GPU_DIAG_TIMERS, "Condiciona los temporizadores de diagnóstico de GPU al modo de medida.", "Gates GPU diagnostic timers on measurement mode.")
+TX(T_FIX_GPU_SURFACE_BOUNDS, "Comprueba los límites de memoria de las superficies de GPU.", "Checks GPU surface memory bounds.")
+TX(T_FIX_GPU_WAIT, "Espera a la GPU en puntos de sincronización del juego.", "Waits for the GPU at game synchronization points.")
+TX(T_FIX_LAST_SAMPLE, "Conserva la última muestra de una voz al cerrar su bloque.", "Preserves a voice’s last sample at the end of its block.")
+TX(T_FIX_MAXSHADOWS, "Permite ampliar el número de personajes con sombra si se define RECOMP_MAXSHADOWS (2–16).", "Allows more characters to cast shadows when RECOMP_MAXSHADOWS is set (2–16).")
+TX(T_FIX_MKB_LR, "Distingue los modificadores izquierdo y derecho del teclado.", "Distinguishes left and right keyboard modifiers.")
+TX(T_FIX_PANORAMICA, "Permite ampliar la vista de la cámara 3D al usar un formato panorámico.", "Allows the 3D camera view to widen in a widescreen aspect ratio.")
+TX(T_FIX_PB_BOUNDS, "Limita las lecturas de la cola de comandos NV2A a RAM válida.", "Keeps NV2A command-buffer reads within valid RAM.")
+TX(T_FIX_PB_HOTSPIN, "Activa la espera breve de la cola de comandos cuando se configura su duración.", "Enables the command-buffer spin wait when a duration is configured.")
+TX(T_FIX_PB_INVENTORY_GATE, "Limita el inventario diagnóstico de comandos a sesiones de medida o traza.", "Gates the diagnostic command inventory on measurement or tracing.")
+TX(T_FIX_PB_WRAP, "Detecta el salto que vuelve al inicio de la cola circular de comandos.", "Detects the jump back to the start of the circular command buffer.")
+TX(T_FIX_QUIET_REPORT, "Suprime el informe NV2A periódico en sesiones normales.", "Suppresses periodic NV2A reporting in normal sessions.")
+TX(T_FIX_READ_BOUNCE, "Reintenta determinadas lecturas fallidas usando un búfer temporal.", "Retries certain failed reads with a temporary buffer.")
+TX(T_FIX_RELAUNCH_HANDOFF, "Mantiene la ventana anterior hasta que dibuja el proceso relanzado.", "Keeps the previous window until the relaunched process draws.")
+TX(T_FIX_SHADOW_PCF, "Filtra los resultados de la comparación de profundidad para las sombras.", "Filters depth-comparison results for the shadow map.")
+TX(T_FIX_SHADOW_SOFT, "Suaviza el borde de las sombras con un filtro 3×3 cuando se usa PCF.", "Softens shadow edges with a 3×3 filter when PCF is in use.")
+TX(T_FIX_STREAM_STALE, "Evita reutilizar datos antiguos en voces en streaming.", "Avoids reusing stale data in streamed voices.")
+TX(T_FIX_SW_METHODS, "Actualiza los registros de la NV2A para métodos de software que usa el juego.", "Updates NV2A registers for software methods used by the game.")
+TX(T_FIX_T16_PRESENT_DIAG, "Detalla el estado de presentación al inspeccionar una captura.", "Details presentation state when inspecting a capture.")
+TX(T_FIX_T16_SWAMP_DIAG, "Registra niebla, recortes y geometría al inspeccionar el pantano.", "Logs fog, cutouts and geometry during swamp inspection.")
+TX(T_FIX_T16_WATER_DIAG, "Registra los shaders de los dibujos candidatos a agua al inspeccionar.", "Logs shaders from candidate water draws during inspection.")
+TX(T_FIX_TEX_LOD, "Aplica el nivel y sesgo de mipmap indicado por la NV2A.", "Applies the NV2A mip level and bias.")
+TX(T_FIX_TEXGEN, "Genera coordenadas de textura a partir de posición o normales.", "Generates texture coordinates from position or normals.")
+TX(T_FIX_TEXSUM_FULL, "Comprueba por completo las texturas lineales pequeñas para detectar cambios como los del texto inicial.", "Checks small linear textures in full to detect changes such as those in the opening crawl.")
+TX(T_FIX_UNHANDLED_GATE, "Limita el registro de métodos pendientes a sesiones de diagnóstico.", "Gates logging of unhandled methods on diagnostic sessions.")
+TX(T_FIX_VERTEX_FETCH_PLAN, "Agrupa las lecturas de memoria de los atributos de vértice.", "Groups memory reads for vertex attributes.")
+TX(T_FIX_VOLUME_TEX, "Muestrea texturas volumétricas como texturas 3D en modos compatibles.", "Samples volume textures as 3D textures in supported modes.")
+TX(T_FIX_WALK_CLASSIFY, "Clasifica los comandos NV2A con una tabla precalculada.", "Classifies NV2A commands with a precomputed table.")
+TX(T_FIX_WALK_FF_DIRTY, "Marca los cambios de estado de función fija mediante una tabla.", "Tracks fixed-function state changes with a lookup table.")
+TX(T_FIX_WALK_INDEX, "Procesa índices de vértice con una ruta directa al recorrer comandos.", "Uses a direct path for vertex indices when walking commands.")
+TX(T_FIX_ZBIAS_FLOAT, "Decodifica el sesgo de profundidad como número de coma flotante.", "Decodes depth bias as a floating-point value.")
+TX(T_FIX_ZBIAS_SLOPE, "Aplica el sesgo de profundidad que depende de la pendiente.", "Applies slope-dependent depth bias.")
+TX(T_FIX_ZBIAS_UNITS, "Convierte el sesgo de profundidad a las unidades del formato de profundidad.", "Converts depth bias to the units of the depth format.")
+TX(T_FIX_ZONLY_CLEAR, "Conserva el color al limpiar solo la profundidad.", "Preserves color during a depth-only clear.")
 TX(T_NAV_CREDITOS,      "Créditos y licencias", "Credits and licences")
 TX(T_GUARDAR,           "Guardar", "Save")
 TX(T_DESCARTAR,         "Descartar cambios", "Discard changes")
@@ -61,8 +123,11 @@ TX(T_JUEGO_ABIERTO_AVISO,"El juego está abierto: los cambios se notarán la pr�
 /* ---- Jugar ---- */
 TX(T_JUGAR,             "Jugar", "Play")
 TX(T_JUGAR_MEDIR,       "Jugar y medir", "Play and measure")
-TX(T_JUGAR_AYUDA,       "Jugar guarda los ajustes y abre «Jugar Obi-Wan 6.exe». Jugar y medir hace lo mismo que «MEDIR TODO - Obi-Wan 6.bat»: juega con las medidas encendidas y, al cerrar el juego, abre la carpeta con lo medido.",
-                        "Play saves the settings and opens “Jugar Obi-Wan 6.exe”. Play and measure does the same as “MEDIR TODO - Obi-Wan 6.bat”: it plays with the measurements on and, when the game closes, opens the folder with the results.")
+#ifdef OBIWAN_FUSION
+TX(T_JUGAR_AYUDA, "Jugar guarda tus ajustes e inicia el juego en esta ventana. Jugar y medir guarda un registro de rendimiento.", "Play saves your settings and starts the game in this window. Play and measure saves a performance log.")
+#else
+TX(T_JUGAR_AYUDA, "El botón Jugar guarda los ajustes y abre «Jugar Obi-Wan.exe». Jugar y medir usa el script del lanzador y abre la carpeta con los resultados al terminar.", "The Play button saves your settings and opens “Jugar Obi-Wan.exe”. Play and measure uses the launcher script and opens the results folder when it finishes.")
+#endif
 TX(T_LISTO,             "Listo para jugar", "Ready to play")
 TX(T_NO_LISTO,          "Falta algo para jugar: mira lo que sale en rojo", "Something is missing: look at the red lines")
 TX(T_ESTADO_JUEGO,      "Estado del juego", "Game status")
@@ -83,18 +148,18 @@ TX(T_FIRMA_DESCONOCIDA, "desconocida: no es de ninguna edición conocida", "unkn
 TX(T_FIRMA_PAL,         "%ls: falta compilar la edición PAL", "%ls: the PAL edition is not built yet")
 TX(T_FIRMA_NO_XBE,      "no hay default.xbe", "there is no default.xbe")
 TX(T_SIN_CARPETA,       "no hay carpeta del juego (usa Idioma > Importar ISO)", "no game folder (use Language > Import ISO)")
-TX(T_ARCH_OK,           "%d archivos con el tamaño correcto (comprobación rápida; la completa está en Herramientas)", "%d files with the right size (quick check; the full one is in Tools)")
-TX(T_ARCH_MAL,          "%d de %d archivos cambiados o que faltan: usa Herramientas > Verificar", "%d of %d files changed or missing: use Tools > Verify")
+TX(T_ARCH_OK, "%d archivos con el tamaño correcto (comprobación completa en Diagnóstico)", "%d files with the right size (full check in Diagnostics)")
+TX(T_ARCH_MAL, "%d de %d archivos cambiados o que faltan. Usa Diagnóstico > Verificar.", "%d of %d files changed or missing. Use Diagnostics > Verify.")
 TX(T_ARCH_SIN,          "sin EXTRACCION.json: no puedo comprobar los archivos", "no EXTRACCION.json: the files cannot be checked")
 TX(T_PART_N,            "%d archivos en %ls", "%d files in %ls")
 TX(T_PART_VACIA,        "todavía no hay partidas (%ls)", "no saves yet (%ls)")
-TX(T_INI_NO,            "sin obiwan.ini: todo por defecto, igual que el lanzador 5", "no obiwan.ini: all defaults, same as launcher 5")
+TX(T_INI_NO, "Sin obiwan.ini. Se aplican los valores por defecto.", "No obiwan.ini. Defaults apply.")
 TX(T_INI_N,             "%d ajustes distintos del de por defecto (%ls)", "%d settings differ from the default (%ls)")
 TX(T_INI_DEFECTO,       "todo por defecto (%ls)", "all defaults (%ls)")
 TX(T_INI_AVISOS,        "obiwan.ini tiene %d avisos (valores que no valen): se usan los de por defecto", "obiwan.ini has %d warnings (invalid values): the defaults are used")
 TX(T_ABIERTO_SI,        "sí: ciérralo antes de medir o importar", "yes: close it before measuring or importing")
 TX(T_ULTIMA,            "Última partida", "Last game")
-TX(T_ULT_NINGUNA,       "Todavía no hay ninguna partida con el lanzador 6.", "No game with launcher 6 yet.")
+TX(T_ULT_NINGUNA, "Todavía no hay registros de partidas.", "No game logs yet.")
 TX(T_ULT_FECHA,         "Fecha", "Date")
 TX(T_ULT_RESULTADO,     "Resultado", "Result")
 TX(T_ULT_BIEN,          "cerró bien (código 0)", "closed fine (code 0)")
@@ -111,6 +176,9 @@ TX(T_ABRIR_LOG,         "Abrir log", "Open log")
 TX(T_ABRIR_LOGS,        "Abrir carpeta de logs", "Open logs folder")
 TX(T_COMPROBAR,         "Comprobar de nuevo", "Check again")
 TX(T_JUEGO_YA_ABIERTO,  "El juego ya está abierto.", "The game is already running.")
+TX(T_GAME_EXIT_OK, "Has vuelto al configurador.", "Back to settings.")
+TX(T_GAME_EXIT_ERROR, "El juego se cerró con un error. Puedes consultar el registro en Diagnóstico.",
+                      "The game stopped with an error. See the log under Diagnostics.")
 TX(T_NO_ENCUENTRO,      "No encuentro «%ls».", "Cannot find “%ls”.")
 TX(T_ABIERTO_OK,        "Abierto «%ls».", "Opened “%ls”.")
 
@@ -126,6 +194,7 @@ TX(T_NOTA_ULTRA,        "Texturas Ultra: no salen porque no existe un pack de te
 TX(T_NOTA_ARREGLOS,     "Los arreglos gráficos (TEX_LOD, SHADOW_PCF…) van encendidos y solo se pueden apagar en Desarrollador, para comparar.",
                         "The graphics fixes (TEX_LOD, SHADOW_PCF…) are on and can only be turned off in Developer, to compare.")
 TX(T_SEC_CALIDAD,       "Calidad de imagen", "Image quality")
+TX(T_SEC_IMAGEN, "Ajustes de imagen y HDR", "Picture and HDR settings")
 TX(T_SEC_AVANZADO,      "Avanzado", "Advanced")
 
 /* ---- Audio ---- */
@@ -159,8 +228,7 @@ TX(T_NOTA_TECLAS,       "F9, F11 y F12 están reservadas. Los botones del ratón
 
 /* ---- Idioma ---- */
 TX(T_SEC_EDICIONES,     "Ediciones del juego", "Game editions")
-TX(T_NOTA_EDICIONES,    "Cada idioma del juego es una edición distinta, con su propio default.xbe (se reconoce por su firma). Hoy solo la de EE. UU. está compilada; las PAL se ven pero no se pueden elegir hasta compilarlas.",
-                        "Each game language is a different edition, with its own default.xbe (recognised by its signature). Today only the USA one is built; the PAL ones are listed but cannot be chosen until they are built.")
+TX(T_NOTA_EDICIONES, "El lanzador reconoce la edición por la firma de default.xbe. Las ediciones PAL se pueden guardar como preferencia, pero solo está compilada la de EE. UU.", "The launcher identifies the edition from the default.xbe signature. You can save a PAL edition as your preference. The USA edition is the one with a build.")
 TX(T_COL_IDIOMA,        "Idioma", "Language")
 TX(T_COL_FIRMA,         "Firma", "Signature")
 TX(T_COL_ESTADO,        "Estado", "Status")
@@ -210,8 +278,7 @@ TX(T_PREG_RESTAURAR,    "¿Restaurar la copia «%ls»? Antes se copian las parti
 TX(T_RESTAURADO,        "Restaurada «%ls». Las partidas que había están en «%ls».", "Restored “%ls”. The previous saves are in “%ls”.")
 TX(T_SEC_MEDIR,         "Medir", "Measure")
 TX(T_MEDIR_TODO,        "Medir todo", "Measure everything")
-TX(T_MEDIR_AYUDA,       "Igual que «MEDIR TODO - Obi-Wan 6.bat»: juega con todas las medidas encendidas y, al cerrar, copia el log, los tiempos de cada imagen, las capturas y las voces a logs\\medida-<fecha> junto al lanzador.",
-                        "Same as “MEDIR TODO - Obi-Wan 6.bat”: plays with every measurement on and, when closed, copies the log, frame times, captures and voices to logs\\medida-<date> next to the launcher.")
+TX(T_MEDIR_AYUDA, "El script «MEDIR TODO - Obi-Wan 11.bat» arranca el juego con medidas y reúne los registros, las capturas y el audio guardado al terminar.", "The “MEDIR TODO - Obi-Wan 11.bat” script starts the game with measurements and collects logs, captures and saved audio when it finishes.")
 TX(T_SEC_DIAG,          "Diagnóstico", "Diagnostics")
 TX(T_EXPORTAR_DIAG,     "Exportar diagnóstico (.zip)…", "Export diagnostics (.zip)…")
 TX(T_DIAG_AYUDA,        "Junta el estado del juego, obiwan.ini y los 3 últimos logs en un zip para pedir ayuda. Quita tu nombre de usuario y el nombre del equipo.",
@@ -236,8 +303,11 @@ TX(T_SEC_PERFILES,      "Perfiles", "Profiles")
 TX(T_PERFIL_NOMBRE,     "Nombre del perfil", "Profile name")
 TX(T_GUARDAR_PERFIL,    "Guardar como perfil", "Save as profile")
 TX(T_CARGAR_PERFIL,     "Cargar perfil", "Load profile")
-TX(T_PERFIL_AYUDA,      "Un perfil es una copia de estos ajustes en perfiles\\<nombre>.ini. «Jugar Obi-Wan 6.exe --perfil <nombre>» juega con él.",
-                        "A profile is a copy of these settings in perfiles\\<name>.ini. “Jugar Obi-Wan 6.exe --perfil <name>” plays with it.")
+#ifdef OBIWAN_FUSION
+TX(T_PERFIL_AYUDA, "Guarda un perfil para conservar estos ajustes. Carga el perfil que quieras usar antes de jugar.", "Save a profile to keep these settings. Load the profile you want before playing.")
+#else
+TX(T_PERFIL_AYUDA, "Un perfil es una copia de estos ajustes en perfiles\\<nombre>.ini. «Jugar Obi-Wan.exe --perfil <nombre>» juega con él.", "A profile is a copy of these settings in perfiles\\<name>.ini. “Jugar Obi-Wan.exe --perfil <name>” plays with it.")
+#endif
 TX(T_PERFIL_OK,         "Perfil guardado en %ls.", "Profile saved to %ls.")
 TX(T_PERFIL_CARGADO,    "Perfil «%ls» cargado: pulsa Guardar para usarlo al jugar.", "Profile “%ls” loaded: press Save to use it when playing.")
 TX(T_PERFIL_MAL,        "Nombre no válido: solo letras, números, punto, guion y guion bajo.", "Invalid name: only letters, digits, dot, dash and underscore.")
@@ -251,14 +321,12 @@ TX(T_CIERRA_JUEGO,      "Cierra el juego antes de hacer esto.", "Close the game 
 /* ---- Desarrollador ---- */
 TX(T_DEV_AVISO,         "Estos interruptores son para medir y comparar. Pueden hacer que el juego vaya peor o no arranque. ¿Activar el modo desarrollador?",
                         "These switches are for measuring and comparing. They can make the game run worse or not start. Turn developer mode on?")
-TX(T_DEV_INACTIVO,      "Con el modo apagado, el lanzador ignora toda la sección [Developer]: los arreglos siguen encendidos y las medidas apagadas.",
-                        "With the mode off, the launcher ignores the whole [Developer] section: fixes stay on and measurements off.")
-TX(T_SEC_ARREGLOS,      "Arreglos (encendidos por defecto)", "Fixes (on by default)")
+TX(T_DEV_INACTIVO, "Activa el modo desarrollador en Avanzado / arreglos para aplicar los ajustes de prueba.", "Turn on Developer mode in Advanced / fixes to apply test settings.")
+TX(T_SEC_ARREGLOS, "Interruptores de prueba", "Test switches")
 TX(T_SEC_MEDIDAS,       "Medidas (apagadas por defecto)", "Measurements (off by default)")
 TX(T_SEC_OTROS,         "Otros", "Other")
 TX(T_VER_ENTORNO,       "Ver qué pondría el lanzador", "Show what the launcher would set")
-TX(T_VER_ENTORNO_AYUDA, "Ejecuta «Jugar Obi-Wan 6.exe --en-seco» con estos ajustes (aunque no estén guardados): enseña las variables y la orden sin arrancar el juego.",
-                        "Runs “Jugar Obi-Wan 6.exe --en-seco” with these settings (even if not saved): shows the variables and the command without starting the game.")
+TX(T_VER_ENTORNO_AYUDA, "El modo en seco muestra las variables y la orden que usaría con los ajustes actuales.", "Dry run shows the variables and command it would use with the current settings.")
 
 /* ---- Créditos ---- */
 TX(T_CREDITOS_TEXTO,    "Port de PC de Star Wars: Obi-Wan (Xbox, 2001) por recompilación estática del ejecutable original. Necesitas tu propia copia del juego: aquí no hay datos del juego.\r\n\r\n"
@@ -268,7 +336,7 @@ TX(T_CREDITOS_TEXTO,    "Port de PC de Star Wars: Obi-Wan (Xbox, 2001) por recom
                         "· Partes del render tomadas de Two Towers Recompiled (gpu_tt): MIT, con sus créditos en cada archivo.\r\n"
                         "· Partes de xemu (sonido MCPX APU y registros NV2A): LGPL-2.1 o posterior. Autores en NOTICE: espes, Jannik Vogel y Matt Borgerson.\r\n"
                         "· SDL2 (mandos): licencia zlib.\r\n"
-                        "· obiwan.ini, el lanzador 6 y este configurador: parte de este port (Claude, 2026).",
+                        "· obiwan.ini, el lanzador y este configurador: parte de este port (Claude, 2026).",
                         "PC port of Star Wars: Obi-Wan (Xbox, 2001) by static recompilation of the original executable. You need your own copy of the game: no game data is included.\r\n\r\n"
                         "Parts and licences (each full text is below):\r\n"
                         "· obiwan-recomp, the port project: GPL-3.0.\r\n"
@@ -276,7 +344,7 @@ TX(T_CREDITOS_TEXTO,    "Port de PC de Star Wars: Obi-Wan (Xbox, 2001) por recom
                         "· Render parts taken from Two Towers Recompiled (gpu_tt): MIT, credited in each file.\r\n"
                         "· Parts of xemu (MCPX APU sound and NV2A registers): LGPL-2.1 or later. Authors in NOTICE: espes, Jannik Vogel and Matt Borgerson.\r\n"
                         "· SDL2 (controllers): zlib licence.\r\n"
-                        "· obiwan.ini, launcher 6 and this configurator: part of this port (Claude, 2026).")
+                        "· obiwan.ini, the launcher and this configurator: part of this port (Claude, 2026).")
 TX(T_MARCAS,            "Star Wars, Obi-Wan y los nombres relacionados son marcas de sus dueños (Lucasfilm Ltd.). Este port no está hecho, afiliado ni respaldado por ellos.",
                         "Star Wars, Obi-Wan and related names are trademarks of their owners (Lucasfilm Ltd.). This port is not made, affiliated with or endorsed by them.")
 TX(T_LICENCIA,          "Licencia", "Licence")

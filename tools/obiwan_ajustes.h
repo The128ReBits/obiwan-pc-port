@@ -1,14 +1,14 @@
 /* obiwan_ajustes.h -- tabla UNICA de ajustes de obiwan.ini (Claude completo-4, 2026-11-06).
  *
- * La usan el lanzador ("Jugar Obi-Wan 6.exe", tools/lanzador_obiwan_completo4.c)
+ * La usan el lanzador ("Obi-Wan.exe" con tools/lanzador_obiwan_completo9.c dentro)
  * y el configurador ("Configurar Obi-Wan.exe", tools/configurador_obiwan.c).
  * Cada ajuste dice: seccion y clave del ini, variable de entorno que lee el
  * juego, valores permitidos, valor por defecto y la linea del runtime que la
- * lee (work/xboxrecomp-claude-completo4/src salvo que diga otra cosa).
+ * lee (work/xboxrecomp-claude-completo9/src salvo que diga otra cosa).
  *
  * Reglas:
  *  - Un valor igual al de por defecto NO pone ninguna variable: sin tocar nada,
- *    el juego arranca igual que "Jugar Obi-Wan 6.exe" sin obiwan.ini.
+ *    el juego arranca igual que sin obiwan.ini.
  *  - Ninguna clave toca las variables fijas del lanzador (k_set) salvo
  *    [Developer] extra, que solo se aplica con [Developer] activo = si.
  *  - Valor raro: se usa el de por defecto y se apunta un aviso.
@@ -32,8 +32,9 @@
 
 typedef enum { AJ_ELEGIR, AJ_NUM, AJ_TEXTO, AJ_TECLA, AJ_LISTA } AjTipo;
 
-enum { AJP_JUGAR, AJP_PANTALLA, AJP_GRAFICOS, AJP_AUDIO, AJP_CONTROLES,
-       AJP_IDIOMA, AJP_HERRAMIENTAS, AJP_DEV, AJP_CREDITOS, AJP_N };
+enum { AJP_JUGAR, AJP_GRAFICOS, AJP_PANTALLA, AJP_RENDIMIENTO, AJP_SOMBRAS,
+       AJP_CONTROLES, AJP_AUDIO, AJP_DEV, AJP_DIAGNOSTICO, AJP_IDIOMA,
+       AJP_HERRAMIENTAS, AJP_CREDITOS, AJP_N };
 
 typedef struct {
     const char *seccion, *clave;
@@ -123,6 +124,18 @@ static const AjDef aj_defs[] = {
   "Solo importa con forma panorámica. Sí: la cámara 3D ve más a los lados, sin deformar. No: la imagen 4:3 de siempre estirada a lo ancho.",
   "Only matters in widescreen. Yes: the 3D camera sees more at the sides, undistorted. No: the usual 4:3 picture stretched wide.",
   "Sí;No", "Yes;No", "si", "Con 4:3 no cambia nada." },
+{ "Display", "campo_vision", AJ_NUM, "60..150", "100", "RECOMP_FOV_PERCENT",
+  "src/panoramica.c", AJP_PANTALLA, 0,
+  "Campo de visión (FOV) %", "Field of view (FOV) %",
+  "100 conserva la cámara original para el formato elegido. Sube el valor para abarcar más imagen en las escenas 3D.",
+  "100 keeps the original camera for the chosen aspect ratio. Raise it to see more of each 3D scene.",
+  NULL, NULL, "100", "Encuadre original." },
+{ "Display", "distancia_dibujado", AJ_NUM, "50..200", "100", "RECOMP_DRAW_DISTANCE_PERCENT",
+  "src/panoramica.c", AJP_PANTALLA, 0,
+  "Distancia de dibujado %", "Draw distance %",
+  "100 mantiene el límite de cada escena. Un valor mayor puede mostrar más objetos lejanos y bajar los FPS.",
+  "100 keeps each scene's original limit. Higher values can reveal more distant objects and lower frame rates.",
+  NULL, NULL, "100", "Distancia original." },
 { "Display", "estirar", AJ_ELEGIR, "no;si>RECOMP_PRESENT_STRETCH=1", "no", NULL,
   D3D ":3935", AJP_PANTALLA, 0,
   "Estirar la imagen", "Stretch the picture",
@@ -137,54 +150,60 @@ static const AjDef aj_defs[] = {
   "4:3;Estirado", "4:3;Stretched", "4:3", "Comportamiento actual del runtime." },
 { "Display", "videos", AJ_ELEGIR, "original;ampliar>RECOMP_MOVIE_FILL=1;estirar>RECOMP_MOVIE_FILL=2", "original", NULL,
   D3D ":160 (movie_fill) y src/kernel/nv2a_gpu_tt_shims.c (GFX_MOVIEFILL)", AJP_PANTALLA, 0,
-  "Vídeos en pantalla ancha", "Movies on a wide screen",
-  "Original: los vídeos en 4:3 con bandas negras. Ampliar: llenan el ancho y se corta arriba y abajo (solo con forma panorámica). Estirar: llenan la pantalla aunque se deformen.",
-  "Original: movies in 4:3 with black bars. Fill: they fill the width, top and bottom cut (widescreen shape only). Stretch: they fill the screen even if distorted.",
-  "Original (4:3);Ampliar;Estirar", "Original (4:3);Fill;Stretch", "original",
+  "Cinemáticas en pantalla ancha", "Widescreen cutscenes",
+  "En cinemáticas del juego con cámara panorámica, Ampliar y Estirar quitan las bandas negras de arriba y abajo.",
+  "In cutscenes with the widescreen camera, Fill and Stretch remove the top and bottom black bars.",
+  "Original;Ampliar;Estirar", "Original;Fill;Stretch", "original",
   "Original es lo que hacía siempre el juego." },
-{ "Display", "menus", AJ_ELEGIR, "4:3;estirar>RECOMP_MENU_STRETCH=1", "4:3", NULL,
-  D3D ":4017 (menus_wide)", AJP_PANTALLA, 0,
-  "Menús en pantalla ancha", "Menus on a wide screen",
-  "Solo importa con forma panorámica. 4:3: menús, pantallas de carga y el texto de la introducción con su forma, con bandas a los lados. Estirar: llenan el ancho aunque se deformen.",
-  "Only matters in widescreen. 4:3: menus, loading screens and the opening text keep their shape, with side bars. Stretch: they fill the width even if distorted.",
-  "4:3 (original);Estirar", "4:3 (original);Stretch", "4:3",
-  "4:3 es lo que hacía siempre el juego." },
+{ "Display", "menus", AJ_ELEGIR, "4:3;adaptado>RECOMP_MENU_ADAPT=1;estirar>RECOMP_MENU_STRETCH=1", "4:3", NULL,
+  D3D " (menu presentation)", AJP_PANTALLA, 0,
+  "Menús e introducción", "Menus and introduction",
+  "Adaptado conserva el tamaño relativo del contenido original y amplía el fondo hacia los lados. 4:3 conserva las bandas. Estirar ajusta todo el dibujo al ancho.",
+  "Adapted keeps the proportions of the original content and extends the background outwards. 4:3 keeps the bars. Stretch fits all artwork to the width.",
+  "4:3 (original);Adaptado;Estirar", "4:3 (original);Adapted;Stretch", "adaptado",
+  "Los archivos antiguos en 4:3 conservan su aspecto." },
 { "Display", "ritmo", AJ_ELEGIR,
   "libre;xbox>RECOMP_FLIP_PACING=1;xbox_borde>RECOMP_FLIP_PACING=edge;vsync>RECOMP_VSYNC=1", "libre", NULL,
-  "src/kernel/nv2a_pb_exec.c:3825 (FLIP_PACING), " D3D ":4042 (VSYNC)", AJP_PANTALLA, 0,
+  "src/kernel/nv2a_pb_exec.c:3825 (FLIP_PACING), " D3D ":4042 (VSYNC)", AJP_RENDIMIENTO, 0,
   "Ritmo de imágenes", "Frame pacing",
   "Libre: como hasta ahora (el juego marca su propio ritmo). Xbox: espera al vblank emulado como la consola. Vsync: espera al monitor.",
   "Free: as until now (the game sets its own pace). Xbox: waits for the emulated vblank like the console. Vsync: waits for the monitor.",
   "Libre (como hasta ahora);Ritmo Xbox;Ritmo Xbox (borde);Sincronía vertical",
   "Free (as until now);Xbox pacing;Xbox pacing (edge);Vertical sync", "libre",
   "Ritmo original del juego mientras no se demuestre otra cosa: FLIP_PACING no se ha probado en partida [P]." },
-{ "Display", "limite_fps", AJ_NUM, "0..240", "0", "RECOMP_FRAME_CAP",
-  "src/kernel/gpu_tt/kernel/nv2a_pb_exec.c:2190", AJP_PANTALLA, 0,
-  "Límite de imágenes por segundo", "Frame rate limit",
-  "0 = sin límite propio (el del juego). 30, 60, 144 o 180 ponen ese máximo. El juego puede tener su propio tope en partida.",
-  "0 = no extra limit (the game's own). 30, 60, 144 or 180 set that maximum. The game may keep its own cap in play.",
-  NULL, NULL, "0", "El título no pone límite (xbox_frame_cap_hz = 0)." },
+{ "Display", "limite_fps", AJ_NUM, "0..1000", "0", "RECOMP_FRAME_CAP",
+  "src/kernel/gpu_tt/kernel/nv2a_pb_exec.c (frame_limit)", AJP_RENDIMIENTO, 0,
+  "Límite de FPS de pantalla", "Presentation FPS cap",
+  "0 desactiva este límite adicional. Puedes fijar un tope, por ejemplo 144 o 480 FPS.",
+  "0 disables this additional cap. You can set a ceiling, for example 144 or 480 FPS.",
+  NULL, NULL, "0", "Presentación libre." },
+{ "Display", "fps_motor", AJ_NUM, "60..1000", "120", "RECOMP_FPSCLAMP",
+  "src/kernel/kernel_bridge.c (xbox_FpsClampOnFlip)", AJP_RENDIMIENTO, 0,
+  "Límite de FPS del motor", "Engine FPS cap",
+  "120 es el valor original del motor. Sube a 480 o 1000 para que el motor pueda rendir más.",
+  "120 is the original engine ceiling. Raise it to 480 or 1000 to let the engine run faster.",
+  NULL, NULL, "120", "Límite interno original." },
 { "Display", "tearing", AJ_ELEGIR, "si;no>RECOMP_NO_TEARING=1", "si", NULL,
-  D3D ":3831", AJP_PANTALLA, 0,
+  D3D ":3831", AJP_RENDIMIENTO, 0,
   "Permitir cortes (tearing) sin vsync", "Allow tearing without vsync",
   "Sí: menos retraso, puede verse una línea de corte. No: sin cortes, algo más de retraso.",
   "Yes: less lag, a tear line may show. No: no tearing, a bit more lag.",
   "Sí;No", "Yes;No", "si", "Es lo que hace hoy." },
 /* ---------------- [Graphics] ---------------- */
-{ "Graphics", "preset", AJ_ELEGIR, "original;rendimiento;calidad;maximo;personalizado", "original", NULL,
+{ "Graphics", "preset", AJ_ELEGIR, "original;rendimiento;calidad;4k;maximo;5k;8k;personalizado", "original", NULL,
   "solo el configurador (rellena las claves de abajo)", AJP_GRAFICOS, 0,
-  "Preajuste", "Preset",
-  "Original: como la consola. Rendimiento: igual que Original (no hay nada más barato). Calidad: el doble de resolución, MSAA 4x y anisotrópico 16x. Máximo: 4K (4,5x), MSAA 8x + FXAA y anisotrópico 16x.",
-  "Original: like the console. Performance: same as Original (nothing cheaper exists). Quality: double resolution, MSAA 4x and 16x anisotropic. Maximum: 4K (4.5x), MSAA 8x + FXAA and 16x anisotropic.",
-  "Original;Rendimiento;Calidad;Máximo (4K);Personalizado", "Original;Performance;Quality;Maximum (4K);Custom", "original",
+  "Perfil rápido", "Quick preset",
+  "Ajusta la resolución interna, el suavizado y el filtrado. Los perfiles 4K, 5K y 8K activan también 16:9.",
+  "Sets internal resolution, anti-aliasing and texture filtering. The 4K, 5K and 8K presets also select 16:9.",
+  "Bajo;Medio;Alto;4K panorámico;Ultra 4K;5K;8K;Personalizado", "Low;Medium;High;4K widescreen;Ultra 4K;5K;8K;Custom", "original",
   "Original no pone ninguna variable." },
 { "Graphics", "escala_interna", AJ_ELEGIR,
-  "1;1.5>RECOMP_RENDER_SCALE=1.5;2>RECOMP_RENDER_SCALE=2;3>RECOMP_RENDER_SCALE=3;4>RECOMP_RENDER_SCALE=4;4.5>RECOMP_RENDER_SCALE=4.5", "1", NULL,
+  "1;1.5>RECOMP_RENDER_SCALE=1.5;2>RECOMP_RENDER_SCALE=2;3>RECOMP_RENDER_SCALE=3;4>RECOMP_RENDER_SCALE=4;4.5>RECOMP_RENDER_SCALE=4.5;6>RECOMP_RENDER_SCALE=6;9>RECOMP_RENDER_SCALE=9", "1", NULL,
   D3D ":1390", AJP_GRAFICOS, 0,
   "Resolución interna", "Internal resolution",
-  "Veces la resolución de la consola (640x480). Más es más nítido y pide más a la tarjeta.",
-  "Times the console's resolution (640x480). Higher is sharper and harder on the GPU.",
-  "1x (original);1,5x;2x;3x;4x;4,5x (4K: 2160 líneas)", "1x (original);1.5x;2x;3x;4x;4.5x (4K: 2160 lines)", "1", "Original." },
+  "Escala sobre 480 líneas. En 16:9, 4,5× es 3840×2160 y 9× es 7680×4320. Las escalas altas requieren más VRAM.",
+  "Scale relative to 480 lines. At 16:9, 4.5× is 3840×2160 and 9× is 7680×4320. Higher scales need more VRAM.",
+  "1x (original);1,5x;2x;3x (1440p);4x;4,5x (2160p);6x (2880p);9x (4320p)", "1x (original);1.5x;2x;3x (1440p);4x;4.5x (2160p);6x (2880p);9x (4320p)", "1", "Original." },
 { "Graphics", "antialias", AJ_ELEGIR,
   "no;fxaa>RECOMP_AA=1;msaa2>RECOMP_AA=2;msaa4>RECOMP_AA=3;msaa8>RECOMP_AA=4;msaa4_fxaa>RECOMP_AA=5;msaa8_fxaa>RECOMP_AA=6",
   "no", NULL, "src/kernel/nv2a_gpu_tt_shims.c:33 (usado en " D3D ":1391)", AJP_GRAFICOS, 0,
@@ -206,16 +225,67 @@ static const AjDef aj_defs[] = {
   "Sí: las texturas lejanas no parpadean. No: solo para pruebas.",
   "Yes: far textures do not shimmer. No: only for tests.",
   "Sí;No", "Yes;No", "si", "Es lo que hace hoy." },
+{ "Graphics", "brillo", AJ_NUM, "50..150", "100", "RECOMP_GFX_BRIGHTNESS",
+  D3D, AJP_GRAFICOS, 0, "Brillo (gamma) %", "Brightness (gamma) %",
+  "100 conserva el brillo original.", "100 keeps the original brightness.",
+  NULL, NULL, "100", "Gamma original." },
+{ "Graphics", "nitidez", AJ_NUM, "0..100", "0", "RECOMP_GFX_SHARPNESS",
+  D3D, AJP_GRAFICOS, 0, "Nitidez %", "Sharpening %",
+  "Realza los detalles después de dibujar la imagen. Los valores altos pueden acentuar bordes y ruido.",
+  "Sharpens detail after rendering. High values can emphasize edges and noise.",
+  NULL, NULL, "0", "Sin filtro." },
+{ "Graphics", "saturacion", AJ_NUM, "0..200", "100", "RECOMP_GFX_SATURATION",
+  D3D, AJP_GRAFICOS, 0, "Saturación %", "Saturation %",
+  "0 da una imagen en escala de grises con el estilo de color original. 100 conserva la saturación original.",
+  "0 gives grayscale with the original color style. 100 keeps the original saturation.",
+  NULL, NULL, "100", "Color original." },
+{ "Graphics", "estilo_color", AJ_ELEGIR,
+  "original;cinematografico>RECOMP_GFX_LOOK=1;vivo>RECOMP_GFX_LOOK=2;suave>RECOMP_GFX_LOOK=3", "original", NULL,
+  D3D, AJP_GRAFICOS, 0, "Estilo de color", "Color style",
+  "Cambia el contraste y la gama de colores de la imagen final.",
+  "Changes the contrast and color palette of the final image.",
+  "Original;Cinematográfico;Vivo;Suave", "Original;Cinematic;Vivid;Muted", "original", "Color original." },
+{ "Graphics", "intensidad_color", AJ_NUM, "0..100", "100", "RECOMP_GFX_LOOK_STRENGTH",
+  D3D, AJP_GRAFICOS, 0, "Intensidad del estilo %", "Color style strength %",
+  "Controla cuánto se aplica el estilo de color elegido.",
+  "Controls how strongly the chosen color style is applied.",
+  NULL, NULL, "100", "Intensidad completa." },
+{ "Graphics", "detalle_texturas", AJ_NUM, "-1.0..1.0", "0", "RECOMP_GFX_LOD_BIAS",
+  D3D, AJP_GRAFICOS, 0, "Detalle de texturas lejanas", "Distant texture detail",
+  "0 usa los niveles de textura originales. Los valores negativos dan más detalle y los positivos reducen el parpadeo.",
+  "0 uses the original texture levels. Negative values sharpen detail and positive values reduce shimmering.",
+  NULL, NULL, "0", "Sesgo original." },
+{ "Graphics", "hdr", AJ_ELEGIR, "no;si>RECOMP_GFX_HDR=1", "no", NULL,
+  D3D, AJP_GRAFICOS, 0, "Salida HDR", "HDR output",
+  "Usa HDR si el monitor y Windows lo tienen habilitado. La iluminación del juego sigue siendo la original.",
+  "Uses HDR when the monitor and Windows have it enabled. The game's lighting stays original.",
+  "No;Sí", "No;Yes", "no", "Salida SDR original." },
+{ "Graphics", "hdr_blanco", AJ_NUM, "80..400", "200", "RECOMP_GFX_HDR_WHITE",
+  D3D, AJP_GRAFICOS, 0, "Blanco de referencia HDR (nits)", "HDR paper white (nits)",
+  "Ajusta el brillo del blanco cuando la salida HDR está activa.",
+  "Controls white brightness while HDR output is active.",
+  NULL, NULL, "200", "Blanco de referencia predeterminado." },
+{ "Graphics", "sombras_personajes", AJ_NUM, "1..16", "1", "RECOMP_MAXSHADOWS",
+  "src/kernel/kernel_bridge.c (xbox_MaxShadowsOnFlip)", AJP_SOMBRAS, 0,
+  "Personajes con sombra", "Characters casting shadows",
+  "1 conserva el límite original. Al subirlo, más personajes cercanos pueden proyectar sombras.",
+  "1 keeps the original limit. Higher values let more nearby characters cast shadows.",
+  NULL, NULL, "1", "Límite original." },
+{ "Graphics", "filtro_sombras", AJ_ELEGIR, "rapido;fino>RECOMP_FIX_SHADOW_PCF4=0", "rapido", NULL,
+  D3D, AJP_SOMBRAS, 0, "Filtro de sombras", "Shadow filtering",
+  "Ambas opciones aplican el mismo suavizado. Rápido combina cuatro lecturas agrupadas y Referencia usa nueve.",
+  "Both options apply the same soft filter. Fast combines four grouped reads and Reference uses nine.",
+  "Rápido;Referencia", "Fast;Reference", "rapido", "Rápido es el filtro predeterminado." },
 /* ---------------- [Compat] ---------------- */
 { "Compat", "motor", AJ_ELEGIR, "d3d11;software>RECOMP_RENDERER=software;vulkan>RECOMP_RENDERER=vulkan", "d3d11", NULL,
-  "src/kernel/nv2a_gpu_tt.c:72; src/kernel/gpu_tt/platform/d3d11_dyn.h:34", AJP_GRAFICOS, 0,
+  "src/kernel/nv2a_gpu_tt.c:72; src/kernel/gpu_tt/platform/d3d11_dyn.h:34", AJP_DEV, 0,
   "Motor de dibujo", "Renderer",
   "Direct3D 11 es el normal. Software (v0.16) es lento y solo para comparar. Vulkan solo si hay una carpeta dxvk junto al juego.",
   "Direct3D 11 is the normal one. Software (v0.16) is slow and only for comparing. Vulkan only if there is a dxvk folder next to the game.",
   "Direct3D 11;Software (v0.16);Vulkan (DXVK)", "Direct3D 11;Software (v0.16);Vulkan (DXVK)", "d3d11",
   "El motor de todas las pruebas." },
 { "Compat", "cache_shaders", AJ_ELEGIR, "si;no>RECOMP_SHADER_CACHE=0", "si", NULL,
-  "src/kernel/gpu_tt/platform/d3dcompile_dyn.h:61", AJP_GRAFICOS, 0,
+  "src/kernel/gpu_tt/platform/d3dcompile_dyn.h:61", AJP_RENDIMIENTO, 0,
   "Guardar shaders compilados", "Shader cache",
   "Sí: el segundo arranque va más fluido (carpeta shadercache junto al juego).",
   "Yes: the second start is smoother (shadercache folder next to the game).",
@@ -350,7 +420,7 @@ AJ_FIX("fix_sw_methods",   "SW_METHODS",   "src/kernel/kernel_bridge.c:2227", "S
 AJ_FIX("fix_mkb_lr",       "MKB_LR",       "src/input/mkb_input.c:347 (usado en :264)", "MKB_LR (Mayús/Ctrl izquierdos)", "MKB_LR (left Shift/Ctrl)"),
 #undef AJ_FIX
 #define AJ_MED(n, spec, rt, es, en) \
-  { "Developer", n, AJ_ELEGIR, "no;si>" spec, "no", NULL, rt, AJP_DEV, 1, \
+  { "Developer", n, AJ_ELEGIR, "no;si>" spec, "no", NULL, rt, AJP_DIAGNOSTICO, 1, \
     "Medida: " es, "Measure: " en, "Apagada por defecto. Escribe más en el log; no cambia el juego.", \
     "Off by default. Writes more to the log; does not change the game.", "No;Sí", "No;Yes", "no", "Las medidas van apagadas." }
 AJ_MED("medir",          "RECOMP_MEDIR=1",          "obiwan-claude-completo/src/main.c:186", "todas las de Medir (FPS, GPU, audio)", "all Measure ones (FPS, GPU, audio)"),
@@ -800,7 +870,7 @@ static DWORD aj_guardar(const wchar_t *ruta, const AjConf *c)
     size_t l = 0; int i; const char *sec = ""; HANDLE f; DWORD wr, err;
 #define AJ_W(...) do { int _r = _snprintf_s(out + l, sizeof out - l, _TRUNCATE, __VA_ARGS__); if (_r > 0) l += (size_t)_r; } while (0)
     AJ_W("; obiwan.ini - ajustes de Star Wars: Obi-Wan (port de PC)\r\n");
-    AJ_W("; Lo escribe \"Configurar Obi-Wan.exe\" y lo lee \"Jugar Obi-Wan 6.exe\".\r\n");
+    AJ_W("; Lo escribe \"Configurar Obi-Wan.exe\" y lo lee el lanzador Obi-Wan.\r\n");
     AJ_W("; Se puede editar a mano. Un valor que no vale se cambia por el de por defecto (con aviso).\r\n");
     AJ_W("; Si borras este archivo, el juego arranca con los valores por defecto.\r\n");
     AJ_W("; Un valor igual al de por defecto no cambia nada del juego.\r\n");

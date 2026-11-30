@@ -72,16 +72,17 @@ static UINT g_sc_w, g_sc_h;
 static ID3D11VertexShader *g_vs, *g_vs_quad, *g_vs_present, *g_vs_blit;
 static ID3D11PixelShader *g_ps_sh_one, *g_ps_sh_dil, *g_ps_sh_ero, *g_ps_sh_fill, *g_ps_sh_down;   /* (1.9.3) shadow repair */
 static ID3D11PixelShader *g_ps, *g_ps_clear, *g_ps_present, *g_ps_copy, *g_ps_fxaa, *g_ps_zres, *g_ps_zprobe, *g_ps_menu;
+static ID3D11PixelShader *g_ps_menu_left, *g_ps_menu_right;
+static int g_menu_adapt;
 
 /* Internal resolution: every render target and depth buffer is allocated at
- * g_rs times the size the title asked for ([Display] render_scale, env
- * RECOMP_RENDER_SCALE, 1-8). The title still sees its own sizes; viewports,
+ * the scale requested in RECOMP_RENDER_SCALE (1 to 12). The title still
+ * sees its own sizes; viewports,
  * scissors and copies are scaled, CPU-written pixels are scaled up on upload
  * and read-backs scaled down. */
-static int g_rs = 1;
-static float g_rsf = 1.0f;   /* the scale itself (4.5: 2160 lines) */
-extern float xbox_GfxScaleF(void);
-/* Horizontal / vertical scale actually applied: g_rs, and wider still for a
+static float g_rsf = 1.0f;   /* 4.5 gives 2160 lines */
+extern int xbox_MoviePlaying(void);
+/* Horizontal / vertical scale actually applied, with extra width for a
  * widescreen picture (RECOMP_ASPECT > 4:3) so the stretched frame keeps full
  * horizontal detail. */
 static float g_rsx = 1.0f, g_rsy = 1.0f;
@@ -106,6 +107,7 @@ static void rs_fit(void)
  * (pass-through programs: HUD, text) is drawn at 4:3 proportions in the
  * middle instead of stretched; full-width overlays (fades) still cover all. */
 volatile uint64_t g_ws_cam_tick;
+volatile int xbox_opening_crawl;
 static int g_frame_3d, g_wide_prev;
 static unsigned g_present_n;
 static unsigned g_inspect_frame = UINT32_MAX;
@@ -140,6 +142,15 @@ static long g_gfx_seen = 1;
 static volatile long long g_perf_present_ticks;   /* (1.9.3) time in Present, for [PERF] */
 static int g_tear;   /* (1.9.3) the swap chain may tear: with vsync off, frames go out at once */
 static int g_aa_on = -1, g_vsync_on = -1, g_stretch_on = -1, g_hwvp_user = 1;
+
+static void gpu_set_resolution(float scale, float aspect)
+{
+    g_rsf = scale;
+    g_aspect = aspect;
+    g_rsy = scale;
+    g_rsx = scale * (aspect / (4.0f / 3.0f));
+    rs_fit();
+}
 /* Menus fill the screen: a frame that drew no 3D (menus, the upgrade and
  * results screens, loading screens) is drawn inside the TV safe area, the
  * full picture scaled by 593/640 about its middle with black round it; it
@@ -201,12 +212,11 @@ static void post_fill(void)
         { 1.12f, 0.30f, 1.06f, 0.15f, 0.97f, -0.012f, 0.006f,  0.028f,  0.045f, 0.018f, -0.030f },
         { 1.08f, 0.30f, 1.30f, 0.35f, 0.93f,  0.000f, 0.000f,  0.000f,  0.010f, 0.005f,  0.000f },
         { 1.15f, 0.30f, 0.72f, 0.00f, 1.05f, -0.020f, 0.000f,  0.025f,  0.012f, 0.006f, -0.006f } };
-    extern int xbox_MoviePlaying(void);
     int lk = xbox_GfxGet(GFX_LOOK); float st = xbox_GfxGetF(GFX_LOOKSTR), ms = xbox_GfxGetF(GFX_MOVIESHARP);
     if (lk < 0 || lk > 3) lk = 0;
     g_post[0] = xbox_GfxGetF(GFX_BRIGHT); g_post[1] = xbox_GfxGetF(GFX_SHARP); g_post[2] = xbox_GfxGetF(GFX_COLOR); g_post[3] = 0;
     if (g_post[0] < 0.5f) g_post[0] = 1.0f;
-    if (g_post[2] <= 0.0f) g_post[2] = 1.0f;
+    if (g_post[2] < 0.0f) g_post[2] = 1.0f;
     if (ms > 0 && xbox_MoviePlaying()) g_post[1] = ms;
     g_post[4] = looks[lk][0]; g_post[5] = looks[lk][1]; g_post[6] = looks[lk][2]; g_post[7] = looks[lk][3];
     g_post[8] = looks[lk][4]; g_post[9] = lk ? st : 0.0f; g_post[10] = g_post[11] = 0;
@@ -223,7 +233,7 @@ static ID3D11SamplerState *g_present_smp;
 typedef struct {
     uint32_t base, w, h, is_depth, format;
     float depth_scale; /* window depth units represented by normalized SRV value 1 */
-    uint32_t pw, ph;                    /* allocated size: w, h times g_rs */
+    uint32_t pw, ph;                    /* dimensions after internal scaling */
     ID3D11Texture2D *tex;
     ID3D11RenderTargetView *rtv;
     ID3D11DepthStencilView *dsv;
@@ -431,7 +441,11 @@ static float gpu_clear_zeta(ID3D11DepthStencilView *view, UINT flags)
 static void gsurf_ms_make(GSurf *s, const D3D11_TEXTURE2D_DESC *plain)
 {
     D3D11_TEXTURE2D_DESC td = *plain;
-    int n = msaa_samples(td.Width, td.Height);
+    int n;
+    /* Small shadow maps and effects are sampled at their original texel
+     * centers. Keep them single-sampled and avoid resolving their depth. */
+    if (!GS_SCALED(s->w, s->h)) return;
+    n = msaa_samples(td.Width, td.Height);
     if (n <= 1) return;
     td.SampleDesc.Count = (UINT)n; td.SampleDesc.Quality = 0;
     td.BindFlags = s->is_depth ? (D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE) : D3D11_BIND_RENDER_TARGET;
@@ -446,7 +460,15 @@ static void gsurf_ms_make(GSurf *s, const D3D11_TEXTURE2D_DESC *plain)
         sd.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS; sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
         if (FAILED(ID3D11Device_CreateDepthStencilView(g_dev, (ID3D11Resource *)s->mtex, &dd, &v))) v = NULL;
         ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)s->mtex, &sd, &s->msrv);
-        if (!v) { if (s->msrv) ID3D11ShaderResourceView_Release(s->msrv); s->msrv = NULL; ID3D11Texture2D_Release(s->mtex); s->mtex = NULL; g_msaa_bad = 1; return; }
+        if (!v || !s->msrv) {
+            if (v) ID3D11DepthStencilView_Release(v);
+            if (s->msrv) ID3D11ShaderResourceView_Release(s->msrv);
+            s->msrv = NULL;
+            ID3D11Texture2D_Release(s->mtex);
+            s->mtex = NULL;
+            g_msaa_bad = 1;
+            return;
+        }
         s->dsv1 = s->dsv; s->dsv = v;
         {
             gpu_clear_zeta(s->dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL);
@@ -541,23 +563,59 @@ static int gsurf_near(uint32_t off)
     return 0;
 }
 
+#define GSURF_TARGET_CACHE_SIZE 64u
+static GSurf *g_surf_target_cache[GSURF_TARGET_CACHE_SIZE];
+
+static int gsurf_matches_target(const GSurf *s, uint32_t base, uint32_t w,
+                                uint32_t h, uint32_t format, int depth)
+{
+    /* A zeta view has to match both dimensions. A color view can grow. */
+    return s->tex && s->base == base && s->is_depth == (uint32_t)depth &&
+        s->format == format && (!depth || (s->w == w && s->h == h));
+}
+
+static GSurf **gsurf_target_cache_entry(uint32_t base, uint32_t w, uint32_t h,
+                                        uint32_t format, int depth)
+{
+    static int enabled = -1;
+    uint32_t key = (base >> 7) ^ (base >> 13) ^ format;
+    if (enabled < 0) enabled = xbox_RecompFix("GPU_SURFACE_TARGET_CACHE");
+    if (!enabled) return NULL;
+    if (depth) key ^= w ^ (h << 3) ^ 31u;
+    return &g_surf_target_cache[key & (GSURF_TARGET_CACHE_SIZE - 1u)];
+}
+
+static GSurf *gsurf_find_target(uint32_t base, uint32_t w, uint32_t h, uint32_t format,
+                                int depth, GSurf *cached, GSurf **victim)
+{
+    *victim = NULL;
+    /* A slot can have been cleared, resized or recycled since last use. */
+    if (cached && gsurf_matches_target(cached, base, w, h, format, depth)) return cached;
+    for (int i = 0; i < GSURF_MAX; i++) {
+        GSurf *candidate = &g_surf[i];
+        if (gsurf_matches_target(candidate, base, w, h, format, depth)) return candidate;
+        if (!*victim || (!candidate->tex && (*victim)->tex) ||
+            (candidate->tex && (*victim)->tex && candidate->used < (*victim)->used))
+            *victim = candidate;
+    }
+    return NULL;
+}
+
 static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth)
 {
-    GSurf *s = NULL, *victim = NULL;
-    int i;
+    GSurf *s, *victim, **cache_entry;
     D3D11_TEXTURE2D_DESC td;
+    HRESULT hr;
     uint32_t format = depth ? (s_gpu.format & 0xF0u) : (s_gpu.format & 0xFu);
-    for (i = 0; i < GSURF_MAX; i++) {
-        GSurf *c = &g_surf[i];
-        /* zeta surfaces are also keyed by size: D3D needs the depth view the
-         * size of the colour target, and the title pairs one zeta offset with
-         * targets of different sizes (the 128x128 lava passes). */
-        if (c->tex && c->base == base && (int)c->is_depth == depth && c->format == format && (!depth || (c->w == w && c->h == h))) { s = c; break; }
-        if (!victim || (!c->tex && victim->tex) || (c->tex && victim->tex && c->used < victim->used)) victim = c;
-    }
+    cache_entry = gsurf_target_cache_entry(base, w, h, format, depth);
+    s = gsurf_find_target(base, w, h, format, depth, cache_entry ? *cache_entry : NULL, &victim);
     ID3D11Texture2D *keep = NULL;     /* a colour surface that grows keeps what it holds */
     uint32_t keep_pw = 0, keep_ph = 0, keep_w = 0, keep_h = 0;
-    if (s && s->w >= w && s->h >= h) { s->used = ++g_clock; return s; }
+    if (s && s->w >= w && s->h >= h) {
+        s->used = ++g_clock;
+        if (cache_entry) *cache_entry = s;
+        return s;
+    }
     if (s) {
         if (w < s->w) w = s->w;
         if (h < s->h) h = s->h;
@@ -579,20 +637,20 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth)
         td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     }
-    if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &s->tex))) { memset(s, 0, sizeof *s); return NULL; }
+    hr = ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &s->tex);
+    if (FAILED(hr)) goto create_failed;
     if (depth) {
         D3D11_DEPTH_STENCIL_VIEW_DESC dd;
         D3D11_SHADER_RESOURCE_VIEW_DESC sd;
         memset(&dd, 0, sizeof dd);
         dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT; dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
-        if (FAILED(ID3D11Device_CreateDepthStencilView(g_dev, (ID3D11Resource *)s->tex, &dd, &s->dsv))) {
-            gsurf_free(s);
-            return NULL;
-        }
+        hr = ID3D11Device_CreateDepthStencilView(g_dev, (ID3D11Resource *)s->tex, &dd, &s->dsv);
+        if (FAILED(hr)) goto create_failed;
         memset(&sd, 0, sizeof sd);
         sd.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS; sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
         sd.Texture2D.MipLevels = 1;
-        ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)s->tex, &sd, &s->srv);
+        hr = ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)s->tex, &sd, &s->srv);
+        if (FAILED(hr)) goto create_failed;
         {
             /* A zeta surface starts at the title's clear value, as the
              * software z-buffer does: titles with an inverted depth range
@@ -601,8 +659,10 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth)
             s->depth_scale = gpu_depth_scale();
         }
     } else {
-        ID3D11Device_CreateRenderTargetView(g_dev, (ID3D11Resource *)s->tex, NULL, &s->rtv);
-        ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)s->tex, NULL, &s->srv);
+        hr = ID3D11Device_CreateRenderTargetView(g_dev, (ID3D11Resource *)s->tex, NULL, &s->rtv);
+        if (FAILED(hr)) goto create_failed;
+        hr = ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)s->tex, NULL, &s->srv);
+        if (FAILED(hr)) goto create_failed;
         {
             float z[4] = {0, 0, 0, 0};
             ID3D11DeviceContext_ClearRenderTargetView(g_ctx, s->rtv, z);
@@ -644,7 +704,19 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth)
             s->rw = ++g_wr_clock;
         }
     }
+    if (cache_entry) *cache_entry = s;
     return s;
+
+create_failed:
+    gsurf_free(s);
+    if (keep) ID3D11Texture2D_Release(keep);
+    {
+        static unsigned failures;
+        if (failures++ < 5)
+            fprintf(stderr, "  [SURF] could not create %s %08X %ux%u (0x%08lX)\n",
+                    depth ? "zeta" : "colour", base, w, h, (unsigned long)hr);
+    }
+    return NULL;
 }
 
 /* The GPU copy of a surface lives on the card; the guest's copy in memory
@@ -695,13 +767,30 @@ typedef struct {
 /* Content hashes of the textures drawn this frame and last frame (for the
  * title's overlays: "is the game's HUD on screen"). */
 #define FHASH_MAX 512
+#define FHASH_INDEX_SIZE (2u * FHASH_MAX)
 static uint32_t g_fhash[2][FHASH_MAX];
+static uint16_t g_fhash_index[FHASH_INDEX_SIZE];
 static int g_fhash_n[2], g_fhash_cur;
 static void fhash_note(uint32_t h)
 {
+    static int indexed = -1;
     int c = g_fhash_cur, i, n = g_fhash_n[c];
-    for (i = 0; i < n; i++) if (g_fhash[c][i] == h) return;
-    if (n < FHASH_MAX) { g_fhash[c][n] = h; g_fhash_n[c] = n + 1; }
+    if (n == FHASH_MAX) return;
+    if (indexed < 0) indexed = xbox_RecompFix("FRAME_TEX_INDEX");
+    if (indexed) {
+        /* The ordered array still serves HUD and overlay queries. Only the
+         * current frame's duplicate detection needs the index. */
+        uint32_t slot = ((h ^ (h >> 16)) * 0x9E3779B1u) >> 22;
+        while (g_fhash_index[slot]) {
+            if (g_fhash[c][g_fhash_index[slot] - 1] == h) return;
+            slot = (slot + 1u) & (FHASH_INDEX_SIZE - 1u);
+        }
+        g_fhash_index[slot] = (uint16_t)(n + 1);
+    } else {
+        for (i = 0; i < n; i++) if (g_fhash[c][i] == h) return;
+    }
+    g_fhash[c][n] = h;
+    g_fhash_n[c] = n + 1;
 }
 /* All of last frame's texture hashes (for finding what a screen is made of). */
 int xbox_FrameTextureList(uint32_t *out, int max)
@@ -1462,6 +1551,23 @@ static int gpu_init(void)
     }
     if (!(b = gpu_compile("ps_copy", "ps_5_0"))) return 0;
     ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &g_ps_copy);
+    {
+        const char *adapt = getenv("RECOMP_MENU_ADAPT");
+        g_menu_adapt = adapt && adapt[0] == '1';
+        if (g_menu_adapt) {
+            const char *entries[] = {"ps_menu_left", "ps_menu_right"};
+            ID3D11PixelShader **shaders[] = {&g_ps_menu_left, &g_ps_menu_right};
+            for (unsigned side = 0; side < 2; ++side) {
+                ID3DBlob *edge = gpu_compile(entries[side], "ps_5_0");
+                if (edge) {
+                    ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(edge),
+                                                  ID3D10Blob_GetBufferSize(edge), NULL, shaders[side]);
+                    ID3D10Blob_Release(edge);
+                }
+            }
+            if (!g_ps_menu_left || !g_ps_menu_right) g_menu_adapt = 0;
+        }
+    }
     {   ID3D10Blob *bm = gpu_compile("ps_menu", "ps_5_0");   /* (1.9.7) the overlays on an HDR screen */
         if (bm) { ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(bm), ID3D10Blob_GetBufferSize(bm), NULL, &g_ps_menu); ID3D10Blob_Release(bm); } }
     ID3D10Blob_Release(b);
@@ -1484,24 +1590,11 @@ static int gpu_init(void)
         ID3D10Blob_Release(b);
     }
     {
-        const char *rs = getenv("RECOMP_RENDER_SCALE");
         g_msaa = xbox_GfxMsaa();
-        if (g_msaa > 1) fprintf(stderr, "  [D3D11] MSAA %dx\n", g_msaa);
-        g_rsf = rs ? (float)atof(rs) : 1.0f;
-        if (!(g_rsf >= 1.0f)) g_rsf = 1.0f;
-        if (g_rsf > 12.0f) g_rsf = 12.0f;
-        g_rs = (int)g_rsf;
-        {
-            const char *as = getenv("RECOMP_ASPECT");
-            float a = as ? (float)atof(as) : 0.0f;
-            if (a > 1.34f && a < 6.0f) g_aspect = a;
-        }
-        g_rsx = g_rsf * (g_aspect / (4.0f / 3.0f));
-        g_rsy = g_rsf;
-        rs_fit();
-        if (g_rsf > 1.0f || g_aspect > 1.34f)
-            fprintf(stderr, "  [D3D11] rendering at %.2f x %.2f the original resolution, picture %.3f:1\n",
-                    g_rsx, g_rsy, g_aspect);
+        if (g_msaa > 1) fprintf(stderr, "  [D3D11] MSAA requested: %dx\n", g_msaa);
+        gpu_set_resolution(xbox_GfxScaleF(), xbox_GfxAspect());
+        fprintf(stderr, "  [D3D11] internal frame: %ux%u (picture %.3f:1)\n",
+                RSX_(640, 640, 480), RSY_(480, 640, 480), g_aspect);
     }
     {
         const char *e = getenv("RECOMP_HW_VP");
@@ -1542,15 +1635,18 @@ static uint32_t g_gen = 1;
  * the buffer every time. Returns the byte offset the data landed at, or
  * 0xFFFFFFFF on failure. */
 static UINT g_vb_pos, g_ib_pos;
-static UINT gpu_upload(ID3D11Buffer **buf, UINT *cap, UINT *pos, UINT bind, const void *data, UINT bytes, UINT align)
+static ID3D11Buffer *g_cpu_mesh;
+static UINT g_cpu_mesh_cap, g_cpu_mesh_pos;
+static UINT gpu_upload_ranges(ID3D11Buffer **buf, UINT *cap, UINT *pos, UINT bind,
+                              const void *data, UINT bytes, const void *tail, UINT tail_bytes, UINT align)
 {
     D3D11_MAPPED_SUBRESOURCE ms;
     D3D11_MAP mode = D3D11_MAP_WRITE_NO_OVERWRITE;
-    UINT at;
-    if (!*buf || *cap < bytes) {
+    UINT at, total = bytes + tail_bytes;
+    if (!*buf || *cap < total) {
         D3D11_BUFFER_DESC d;
         if (*buf) ID3D11Buffer_Release(*buf);
-        *cap = bytes < (8u << 20) ? (8u << 20) : bytes * 2;
+        *cap = total < (8u << 20) ? (8u << 20) : total * 2;
         memset(&d, 0, sizeof d);
         d.ByteWidth = *cap; d.Usage = D3D11_USAGE_DYNAMIC; d.BindFlags = bind;
         d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -1562,13 +1658,19 @@ static UINT gpu_upload(ID3D11Buffer **buf, UINT *cap, UINT *pos, UINT bind, cons
     static int per_draw = -1;
     if (per_draw < 0) per_draw = getenv("RECOMP_GPU_DISCARD") != NULL;   /* wined3d maps NO_OVERWRITE slowly */
     at = (*pos + align - 1) / align * align;
-    if (at + bytes > *cap || per_draw) { at = 0; mode = D3D11_MAP_WRITE_DISCARD; }
+    if (at > *cap - total || per_draw) { at = 0; mode = D3D11_MAP_WRITE_DISCARD; }
     if (FAILED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)*buf, 0, mode, 0, &ms)))
         return 0xFFFFFFFFu;
     memcpy((char *)ms.pData + at, data, bytes);
+    if (tail_bytes) memcpy((char *)ms.pData + at + bytes, tail, tail_bytes);
     ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)*buf, 0);
-    *pos = at + bytes;
+    *pos = at + total;
     return at;
+}
+
+static UINT gpu_upload(ID3D11Buffer **buf, UINT *cap, UINT *pos, UINT bind, const void *data, UINT bytes, UINT align)
+{
+    return gpu_upload_ranges(buf, cap, pos, bind, data, bytes, NULL, 0, align);
 }
 
 /* The colour and zeta targets the title has bound, made current. */
@@ -2680,15 +2782,21 @@ static void gpu_vx_init(void)
     for (i = 0; i < g_vx_n; i++) {
         HANDLE h;
         g_vx_wake[i] = CreateEventA(NULL, FALSE, FALSE, NULL);
+        if (!g_vx_wake[i]) { g_vx_n = i; break; }
         h = CreateThread(NULL, 0, gpu_vx_thread, (LPVOID)(intptr_t)i, 0, NULL);
-        if (!h) { g_vx_n = i; break; }
+        if (!h) {
+            CloseHandle(g_vx_wake[i]);
+            g_vx_wake[i] = NULL;
+            g_vx_n = i;
+            break;
+        }
         SetThreadPriority(h, THREAD_PRIORITY_ABOVE_NORMAL);
         CloseHandle(h);
     }
     fprintf(stderr, "  [GPU3D] %d vertex transform thread(s) besides the caller\n", g_vx_n);
 }
 
-static void gpu_transform_all(uint32_t nverts)
+static int gpu_transform_all(uint32_t nverts)
 {
     int i;
     if (nverts > g_verts_cap) {
@@ -2696,7 +2804,9 @@ static void gpu_transform_all(uint32_t nverts)
         GVert *nv;
         while (nc < nverts) nc *= 2;
         nv = (GVert *)realloc(g_verts, nc * sizeof(GVert));
-        if (!nv) { nverts = g_verts_cap; } else { g_verts = nv; g_verts_cap = nc; }
+        if (!nv) return 0;
+        g_verts = nv;
+        g_verts_cap = nc;
     }
     s_3d.verts += nverts;
     if (s_fix_texgen < 0) sw3d_texgen_init();   /* (Claude completo-5) here, before the workers */
@@ -2705,7 +2815,7 @@ static void gpu_transform_all(uint32_t nverts)
      * vertices would then depend on each other's order). */
     if (g_vx_n <= 0 || nverts < 2 * VX_CHUNK || (s_3d.mode == 2 && (s_vp_slow || s_vpd_cwrite))) {
         gpu_xform_range(0, nverts);
-        return;
+        return 1;
     }
     g_vx_total = nverts;
     g_vx_next = 0;
@@ -2716,6 +2826,7 @@ static void gpu_transform_all(uint32_t nverts)
         if (g_vx_sleeping[i]) SetEvent(g_vx_wake[i]);
     gpu_vx_work();
     while (g_vx_busy > 0) YieldProcessor();
+    return 1;
 }
 
 static uint32_t g_nidx;
@@ -3206,6 +3317,14 @@ static void gpu_mb_flush(void)
     g_mb_sent++;
     PT_ADD(PT_FLUSH, pt_f0);
 }
+/* Offsets can change between draws because each vertex span has already
+ * been copied into the host ring. Pooled shaders also own their constants. */
+static int gpu_mb_state_compatible(uint32_t changes, int pooled)
+{
+    const uint32_t allowed = CHG_VERTEX_OFFSETS | (pooled ? CHG_CONST : 0u);
+    return (changes & ~allowed) == 0;
+}
+
 static int gpu_batch_raw(HwVp *hv)
 {
     static const uint8_t *mem;
@@ -3269,25 +3388,20 @@ static int gpu_batch_raw(HwVp *hv)
     default: nidx = (n - 2) * 3; break;   /* fan, polygon */
     }
     if (!nidx) return 1;
-    /* (1.9.5) Draws are gathered and sent as one: a draw with nothing
-     * changed since the one before it (no register written with a new value,
-     * no constant, no clear, flip, fence or blit -- s_last_chg) and the same
-     * program, layout and vertex size is added to the batch instead of
-     * becoming a Direct3D draw of its own. Every draw is sent as a triangle
-     * list (strips and fans as their triangles, in the same order and
-     * winding), so any two can be joined. The batch goes out before anything
-     * else touches Direct3D: the next draw that cannot join it, or any
-     * changed register or action (pb_note_change). */
+    /* Combine compatible draws as a triangle list. Strips and fans are
+     * expanded with their original order and winding. The batch goes out
+     * before a draw that needs another pipeline or an ordering operation. */
     {
         static int merge = -1;
         int join;
         if (merge < 0) merge = !getenv("RECOMP_NO_MERGE");
         join = merge && g_mb.on && !g_stg_feedback && g_mb.hv == hv && g_mb.il == il && g_mb.stride == stride
-            && g_mb.absent == absent && g_mb.nidx + nidx <= g_mb.icap;
+            && g_mb.absent == absent && g_mb.pooled == pooled && g_mb.nidx + nidx <= g_mb.icap
+            && gpu_mb_state_compatible(s_last_chg, pooled);
         if (join && !pooled)
-            join = s_last_chg == 0 && g_mb.vbytes + nvert * stride <= g_mb.vcap;
-        else if (join) {   /* (1.9.5) a change of constants alone joins too: they go with the draw */
-            join = !(s_last_chg & ~CHG_CONST) && g_cp_nsets < CPOOL_SETS && g_cp_nrng < CPOOL_RANGES
+            join = g_mb.vbytes + nvert * stride <= g_mb.vcap;
+        else if (join) {
+            join = g_cp_nsets < CPOOL_SETS && g_cp_nrng < CPOOL_RANGES
                 && g_mb.vbytes + nvert * stride + cpool_extra(g_mb.ncon, g_cp_nsets + 1, g_cp_verts + nvert) <= g_mb.vcap;
             if (join && (s_last_chg & CHG_CONST) && !g_cp_joined++) {
                 static int once;
@@ -3296,17 +3410,16 @@ static int gpu_batch_raw(HwVp *hv)
         }
         static int dbg = -1;   /* testing: RECOMP_MB_DBG=1 -- why unchanged draws did not join */
         if (dbg < 0) dbg = getenv("RECOMP_MB_DBG") != NULL;
-        if (!join && dbg && s_last_chg == 0) {
+        if (!join && dbg && gpu_mb_state_compatible(s_last_chg, pooled)) {
             static unsigned r[8], c;
             r[!g_mb.on ? 0 : g_mb.hv != hv ? 1 : g_mb.il != il ? 2 : g_mb.stride != stride ? 3 : g_mb.absent != absent ? 4 : s_3d.stencil_test ? 5 : 6]++;
             if (++c % 200 == 0) fprintf(stderr, "  [MBDBG] joined %u off %u hv %u il %u stride %u absent %u stencil %u size %u\n", g_mb_joined, r[0], r[1], r[2], r[3], r[4], r[5], r[6]);
         }
         if (!join) {
-            int kept;
+            int kept, deferred_targets = g_mb_skip_targets;
             gpu_mb_flush();
-            if (g_mb_skip_targets) {   /* (gpu_batch left them for a draw it expected to join) */
+            if (deferred_targets) {
                 int need_depth = s_3d.depth_test || s_3d.stencil_test;
-                g_mb_skip_targets = 0;
                 if (!gpu_bind_targets(need_depth) || !gpu_set_raster()) return 1;
             }
             if (!pooled) {   PT_T0(pt_c0); gpu_vp_constants(); PT_ADD(PT_VPC, pt_c0); }
@@ -3445,7 +3558,9 @@ static void gpu_batch(void)
                             s_3d.cull_face, s_3d.front_face, s_clip_min, s_clip_max, s_ffr[0x02B4 / 4]);
                 }
             }
-            fprintf(stderr, "  [FDRAW]   target %08X zeta %08X fmt %X clip %ux%u zmax %.9g\n", s_gpu.color_offset, s_zeta_offset, s_gpu.format, s_gpu.clip_w, s_gpu.clip_h, s_clip_max);
+            fprintf(stderr, "  [FDRAW]   target %08X zeta %08X fmt %X clip %ux%u zmax %.9g inline %u dwords\n",
+                    s_gpu.color_offset, s_zeta_offset, s_gpu.format, s_gpu.clip_w, s_gpu.clip_h,
+                    s_clip_max, s_gpu.inline_active ? s_gpu.inline_count : 0);
             if (!s_3d.mode)
                 fprintf(stderr, "  [FDRAW]   light %u mask %X colmat %X alpha %.3f attr2 %u attr3 %u texmat %u %u\n",
                         s_ffr[0x0314 / 4], s_ffr[0x03BC / 4], s_ffr[0x0298 / 4], ffr_f(0x03B4), s_gpu.attr[2].size,
@@ -3474,11 +3589,19 @@ static void gpu_batch(void)
         if (lo >= 0 && (int)fb >= lo && (int)fb <= hi) return;
     }
     if (!g_slot) {
-        g_slot = (uint32_t *)calloc(SW3D_CACHE * 2, 4);
-        g_slot_gen = (uint32_t *)calloc(SW3D_CACHE, 4);
-        if (!g_slot || !g_slot_gen) return;
+        uint32_t *slots = (uint32_t *)calloc(SW3D_CACHE * 2, sizeof *slots);
+        uint32_t *generations = (uint32_t *)calloc(SW3D_CACHE, sizeof *generations);
+        if (!slots || !generations) {
+            free(slots);
+            free(generations);
+            return;
+        }
+        g_slot = slots;
+        g_slot_gen = generations;
     }
-    if (g_mb.on && (s_last_chg == 0 || (g_mb.pooled && !(s_last_chg & ~CHG_CONST))) && s_3d.mode == 2) g_mb_skip_targets = 1;   /* (this draw may join the gathered ones: nothing to bind) */
+    if (g_mb.on && gpu_mb_state_compatible(s_last_chg, g_mb.pooled) && s_3d.mode == 2) {
+        g_mb_skip_targets = 1;   /* this draw may join without rebinding targets */
+    }
     else {
         PT_T0(pt_tg0);
         gpu_mb_flush();
@@ -3541,12 +3664,21 @@ static void gpu_batch(void)
     g_pt_old_n++;
     if (!g_nidx) return;
     if (s_3d.mode == 2 && s_vpd_len > 3) g_frame_3d = 1;
-    if (g_wide_prev && s_3d.mode == 2 && s_vpd_len <= 3 && g_aspect > 1.34f) {
+    /* Obi-Wan's HUD also uses the fixed-function screen-space matrix.
+     * Check its basis and the depth state before touching any 2D vertices. */
+    if (g_wide_prev && g_aspect > 1.34f &&
+        ((s_3d.mode == 2 && s_vpd_len <= 3) ||
+         (s_3d.mode == 0 && !need_depth && !s_ffr[0x0314 / 4] &&
+          s_3d.composite[0] == 1.0f && s_3d.composite[5] == 1.0f &&
+          s_3d.composite[1] == 0.0f && s_3d.composite[2] == 0.0f &&
+          s_3d.composite[4] == 0.0f && s_3d.composite[6] == 0.0f &&
+          s_3d.composite[12] == 0.0f && s_3d.composite[13] == 0.0f &&
+          s_3d.composite[14] == 0.0f && s_3d.composite[15] == 1.0f))) {
         static int hud = -1;
         if (hud < 0) hud = getenv("RECOMP_HUD_STRETCH") == NULL;
         if (hud) {
             uint32_t k; float mnx = 1e9f, mxx = -1e9f, mny = 1e9f, mxy = -1e9f, kk = g_aspect / (4.0f / 3.0f);
-            gpu_transform_all(nverts);
+            if (!gpu_transform_all(nverts)) return;
             gpu_drop_bad_tris(nverts);
             if (!g_nidx) return;
             for (k = 0; k < nverts; k++) if (g_vok[k]) {
@@ -3583,7 +3715,7 @@ static void gpu_batch(void)
         /* testing: program length and window-space bounds of each batch */
         static int shown;
         uint32_t k; float mnx = 1e9f, mxx = -1e9f, mny = 1e9f, mxy = -1e9f;
-        gpu_transform_all(nverts);
+        if (!gpu_transform_all(nverts)) return;
         for (k = 0; k < nverts; k++) if (g_vok[k]) {
             float x = g_verts[k].p[0] / g_verts[k].p[3], y = g_verts[k].p[1] / g_verts[k].p[3];
             if (x < mnx) mnx = x; if (x > mxx) mxx = x; if (y < mny) mny = y; if (y > mxy) mxy = y;
@@ -3614,7 +3746,7 @@ static void gpu_batch(void)
         if (s_3d.mode == 2) g_hwvp_stat_cpu++;
     }
     if (gpu_batch_ff(nverts)) return;
-    gpu_transform_all(nverts);
+    if (!gpu_transform_all(nverts)) return;
     gpu_drop_bad_tris(nverts);
     if (!g_nidx) return;
     {   /* testing: RECOMP_BIGTRI=1 logs batches with screen-spanning triangles, 2 also skips them */
@@ -3662,16 +3794,38 @@ cpu_verts_ready:
         if (nul < 0) nul = getenv("RECOMP_GPU_NULL") != NULL;
         if (nul) { return; }
     }
-    vb_at = gpu_upload(&g_vb, &g_vb_cap, &g_vb_pos, D3D11_BIND_VERTEX_BUFFER, g_verts, nverts * sizeof(GVert), sizeof(GVert));
-    ib_at = gpu_upload(&g_ib, &g_ib_cap, &g_ib_pos, D3D11_BIND_INDEX_BUFFER, g_idx, g_nidx * 4, 4);
-    if (!g_vb || !g_ib || vb_at == 0xFFFFFFFFu || ib_at == 0xFFFFFFFFu) return;
+    /* CPU-transformed draws already have both arrays. Share one dynamic
+     * allocation and one Map while retaining the original base-vertex offset. */
+    static int packed_mesh = -1;
+    ID3D11Buffer *vertex_buffer = NULL, *index_buffer = NULL;
+    UINT vbytes = nverts * sizeof(GVert);
+    if (packed_mesh < 0) {
+        const char *split = getenv("RECOMP_GPU_SPLIT_CPU_MESH");
+        packed_mesh = !split || split[0] != '1';
+    }
+    if (packed_mesh) {
+        vb_at = gpu_upload_ranges(&g_cpu_mesh, &g_cpu_mesh_cap, &g_cpu_mesh_pos,
+                                  D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER,
+                                  g_verts, vbytes, g_idx, g_nidx * 4, sizeof(GVert));
+        if (vb_at != 0xFFFFFFFFu) {
+            ib_at = vb_at + vbytes;
+            vertex_buffer = index_buffer = g_cpu_mesh;
+        }
+    }
+    if (!vertex_buffer) {
+        vb_at = gpu_upload(&g_vb, &g_vb_cap, &g_vb_pos, D3D11_BIND_VERTEX_BUFFER, g_verts, vbytes, sizeof(GVert));
+        ib_at = gpu_upload(&g_ib, &g_ib_cap, &g_ib_pos, D3D11_BIND_INDEX_BUFFER, g_idx, g_nidx * 4, 4);
+        if (!g_vb || !g_ib || vb_at == 0xFFFFFFFFu || ib_at == 0xFFFFFFFFu) return;
+        vertex_buffer = g_vb;
+        index_buffer = g_ib;
+    }
     (void)off;
     if (shadow_hook()) return;
     gpu_bind_stages();
     gpu_set_blend(0);
     gpu_set_depth(g_cur_ds != NULL);
     g_ps_cur = hwps_lookup(&g_pskey);
-    gpu_bind_pipe(g_il, g_vb, stride, g_vs, g_ps_cur);
+    gpu_bind_pipe2(g_il, vertex_buffer, stride, g_vs, g_ps_cur, index_buffer);
     gpu_ps_log();
     {
         static int lo = -2, hi, mode;
@@ -3853,6 +4007,9 @@ static int gpu_blit(uint32_t sb, uint32_t db, uint32_t ix, uint32_t iy, uint32_t
     D3D11_BOX box;
     uint32_t dw;
     if (!src || bpp != 4) return 0;
+    /* The target lookup can evict a colour surface when the cache is full.
+     * Keep this source live until the copy has been queued. */
+    src->used = ++g_clock;
     dw = dp / bpp;
     if (dw < ox + w) dw = ox + w;
     {
@@ -4019,7 +4176,7 @@ static void gpu_draw_menu_at(int slot, const uint32_t *px, int w, int h, unsigne
  * resolution) loses nothing the next frame does not redraw. */
 static void gpu_apply_settings(void)
 {
-    int i, rs, aniso, mips;
+    int i, aniso, mips;
     float asp, rsf;
     g_gfx_seen = xbox_gfx_rev;
     g_aa_on = xbox_GfxFxaa();
@@ -4047,7 +4204,6 @@ static void gpu_apply_settings(void)
         g_aniso = aniso; g_mips = mips;
         gpu_update_present_sampler();
     }
-    rs = xbox_GfxGet(GFX_SCALE);
     rsf = xbox_GfxScaleF();
     asp = xbox_GfxAspect();
     if (asp < 1.34f) asp = 4.0f / 3.0f;
@@ -4062,10 +4218,7 @@ static void gpu_apply_settings(void)
         for (i = 0; i < GSURF_MAX; i++)
             if (g_surf[i].tex) gsurf_free(&g_surf[i]);
         g_cur_rt = g_cur_ds = NULL;
-        g_rs = rs; g_rsf = rsf; g_aspect = asp;
-        g_rsx = g_rsf * (g_aspect / (4.0f / 3.0f));
-        g_rsy = g_rsf;
-        rs_fit();
+        gpu_set_resolution(rsf, asp);
     }
     gpu_sh_reset();
     fprintf(stderr, "  [D3D11] settings: scale %g (%.2f x %.2f), picture %.3f:1, aniso x%d, mipmaps %s, %s, vsync %s, %s, vertex programs on the %s\n",
@@ -4257,10 +4410,40 @@ static void gpu_zprobe(GSurf *c)
 }
 
 /* The flip: put the finished surface on the window. */
+#include "nv2a_d3d11_pass_timing.inc"
+
+/* HDR swap chains store linear FP16 RGBA. Export a conventional SDR
+ * screenshot at the configured paper white, with clipped HDR highlights. */
+static const uint8_t *capture_hdr_srgb(float paper)
+{
+    static uint8_t table[0x10000];
+    static float last_paper;
+    unsigned i;
+    if (last_paper == paper) return table;
+    last_paper = paper;
+    for (i = 0; i < 0x8000; ++i) {
+        unsigned exponent = i >> 10, mantissa = i & 1023;
+        float value, srgb;
+        if (exponent == 31) {
+            table[i] = mantissa ? 0 : 255;
+            continue;
+        }
+        value = exponent ? ldexpf(1.0f + mantissa / 1024.0f, (int)exponent - 15)
+                         : ldexpf((float)mantissa, -24);
+        value = fminf(1.0f, value / paper);
+        srgb = value <= 0.0031308f ? value * 12.92f : 1.055f * powf(value, 1.0f / 2.4f) - 0.055f;
+        table[i] = (uint8_t)(srgb * 255.0f + 0.5f);
+    }
+    return table;
+}
+
 static void gpu_present(uint32_t base, uint32_t pitch)
 {
     unsigned frame = g_present_n;
     int inspect = frame == g_inspect_frame;
+    int movie = xbox_MoviePlaying();
+    int crawl = xbox_opening_crawl != 0;
+    int wide = g_aspect > 1.34f && g_frame_3d && !movie && !crawl && g_ws_cam_tick != 0;
     gpu_mb_flush();
     hud_frame_end();   /* this frame's HUD pieces, grouped (hud_wide_x) */
     HWND hwnd = xbox_FramebufferHwnd();
@@ -4283,13 +4466,11 @@ static void gpu_present(uint32_t base, uint32_t pitch)
     gsurf_sync_from_mem(s);
     gsurf_resolve(s);   /* (MSAA: the picture from its samples) */
     gpu_zprobe(s);
-    {
-        extern int xbox_MoviePlaying(void);
-        int wide = g_aspect > 1.34f && g_frame_3d && !xbox_MoviePlaying() && g_ws_cam_tick != 0;
-        gpu_draw_overlays(s, wide);
-    }
+    gpu_draw_overlays(s, wide);
     /* this frame's texture set becomes "last frame" */
-    g_fhash_cur ^= 1; g_fhash_n[g_fhash_cur] = 0;
+    g_fhash_cur ^= 1;
+    g_fhash_n[g_fhash_cur] = 0;
+    memset(g_fhash_index, 0, sizeof g_fhash_index);
     if (!GetClientRect(hwnd, &rc)) return; /* La ventana puede cerrarse entre frames. */
     if (rc.right - rc.left < 8 || rc.bottom - rc.top < 8) return;   /* minimised */
     if (g_sc_recreate) { g_sc_recreate = 0; g_sc_hwnd = NULL; }   /* (1.9.7: HDR switched) */
@@ -4401,16 +4582,15 @@ static void gpu_present(uint32_t base, uint32_t pitch)
         if (bb) { ID3D11Device_CreateRenderTargetView(g_dev, (ID3D11Resource *)bb, NULL, &g_sc_rtv); ID3D11Texture2D_Release(bb); }
     }
     if (!g_sc_rtv) return;
+    GpuPassSample *sample = gpu_pass_begin(frame);
     gpu_sh_reset();
     ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &g_sc_rtv, NULL);
+    float menu_full_width = 0, uvs[4];
     {
         /* Fit the picture: its shape is g_aspect (4:3 unless widescreen),
          * movies stay 4:3; black bars fill the rest. RECOMP_PRESENT_STRETCH
          * fills the window instead. */
-        extern int xbox_MoviePlaying(void);
-        float black[4] = { 0, 0, 0, 1 };
-        int wide = g_aspect > 1.34f && g_frame_3d && !xbox_MoviePlaying()
-                   && g_ws_cam_tick != 0;
+        const float black[4] = { 0, 0, 0, 1 };
         /* (Obi-Wan port 2026-11-29) RECOMP_MENU_STRETCH=1: with a wide picture,
          * the 2D frames (menus, loading screens, the opening crawl) are
          * stretched to its width too instead of kept at 4:3 in the middle.
@@ -4419,8 +4599,17 @@ static void gpu_present(uint32_t base, uint32_t pitch)
         float a, ww = (float)g_sc_w, wh = (float)g_sc_h, pw, ph;
         extern volatile int xbox_frontend_hint;
         if (menus_wide < 0) { const char *e = getenv("RECOMP_MENU_STRETCH"); menus_wide = e && e[0] == '1'; }
-        a = (wide || (menus_wide && g_aspect > 1.34f && !xbox_MoviePlaying())) ? g_aspect : 4.0f / 3.0f;
-        float mz = menu_fill_zoom((!g_frame_3d || xbox_frontend_hint == 1) && !xbox_MoviePlaying());
+        int legacy_wide = 0;
+        if (!movie && !wide && !crawl && g_frame_3d && g_aspect > 1.34f) {
+            static int camera_off = -1;
+            if (camera_off < 0) {
+                const char *camera = getenv("RECOMP_FIX_PANORAMICA");
+                camera_off = camera && camera[0] == '0';
+            }
+            legacy_wide = camera_off;
+        }
+        a = (wide || legacy_wide || (!movie && menus_wide)) ? g_aspect : 4.0f / 3.0f;
+        float mz = menu_fill_zoom((!g_frame_3d || xbox_frontend_hint == 1) && !movie && !crawl);
         /* 2026-11-29 (Codex completo-9): record how the presenter classified the intro and HUD. */
         int present_diag = 0;
         if (inspect) {
@@ -4429,7 +4618,7 @@ static void gpu_present(uint32_t base, uint32_t pitch)
             present_diag = s_fix_present_diag;
             if (present_diag)
                 fprintf(stderr, "  [FPRES] frame %u mode movie %d movie_fill %d 3d %d camera %d wide %d wide_prev %d menus_wide %d frontend %d aspect %g zoom %g\n",
-                        frame, xbox_MoviePlaying(), xbox_GfxGet(GFX_MOVIEFILL), g_frame_3d, g_ws_cam_tick != 0,
+                        frame, movie, xbox_GfxGet(GFX_MOVIEFILL), g_frame_3d, g_ws_cam_tick != 0,
                         wide, g_wide_prev, menus_wide, xbox_frontend_hint, a, mz);
         }
         g_wide_prev = wide; g_frame_3d = 0; g_present_n++; g_frame_b0 = s_3d.batches;
@@ -4465,15 +4654,19 @@ static void gpu_present(uint32_t base, uint32_t pitch)
             QueryPerformanceCounter(&tn);
             if (tn.QuadPart - tq.QuadPart >= tf.QuadPart / 60) { s_texc_frame++; tq = tn; }   /* (1.9.5: 16 ms, was 8) */
         }
-        if (g_stretch_on < 0) g_stretch_on = getenv("RECOMP_PRESENT_STRETCH") != NULL;
-        ID3D11DeviceContext_ClearRenderTargetView(g_ctx, g_sc_rtv, black);
+        if (g_stretch_on < 0) g_stretch_on = xbox_GfxGet(GFX_STRETCH);
         if (g_stretch_on) { pw = ww; ph = wh; }
         else if (ww / wh > a) { ph = wh; pw = wh * a; }
         else { pw = ww; ph = ww / a; }
         pw *= mz; ph *= mz;
-        movie_fill(xbox_MoviePlaying(), ww, wh, &pw, &ph);
+        movie_fill(movie, ww, wh, &pw, &ph);
         vp.TopLeftX = (float)(int)((ww - pw) * 0.5f); vp.TopLeftY = (float)(int)((wh - ph) * 0.5f);
+        if (vp.TopLeftX > 0 || vp.TopLeftY > 0 ||
+            vp.TopLeftX + pw < ww || vp.TopLeftY + ph < wh)
+            ID3D11DeviceContext_ClearRenderTargetView(g_ctx, g_sc_rtv, black);
         vp.Width = pw; vp.Height = ph; vp.MinDepth = 0; vp.MaxDepth = 1;
+        if (g_menu_adapt && !wide && !legacy_wide && !movie && !menus_wide && !g_stretch_on)
+            menu_full_width = fminf(ww, ph * g_aspect);
         if (present_diag)
             fprintf(stderr, "  [FPRES] frame %u viewport %g,%g %gx%g client %gx%g stretch %d\n",
                     frame, vp.TopLeftX, vp.TopLeftY, pw, ph, ww, wh, g_stretch_on);
@@ -4484,7 +4677,6 @@ static void gpu_present(uint32_t base, uint32_t pitch)
         D3D11_RECT sc = { 0, 0, (LONG)g_sc_w, (LONG)g_sc_h };
         uint64_t k[3] = { 0xFFFFFFFFFFFFFFFFull, 1, 0 };
         ID3D11RasterizerState *rs = (ID3D11RasterizerState *)gstate_find(g_rs_c, k);
-        float uvs[4];
         ID3D11DeviceContext_RSSetScissorRects(g_ctx, 1, &sc);
         if (rs) ID3D11DeviceContext_RSSetState(g_ctx, rs);
         else ID3D11DeviceContext_RSSetState(g_ctx, NULL);
@@ -4512,6 +4704,28 @@ static void gpu_present(uint32_t base, uint32_t pitch)
     }
     ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &s->srv);
     ID3D11DeviceContext_PSSetSamplers(g_ctx, 0, 1, &g_present_smp);
+    if (menu_full_width > vp.Width + 2.0f) {
+        D3D11_VIEWPORT edge = vp;
+        if (crawl) {
+            /* A negative texel height marks a crawl extension in the edge shader. */
+            float side_uv[] = { uvs[0], uvs[1], uvs[2], -uvs[3] };
+            ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)g_cb_cl, 0, NULL, side_uv, 0, 0);
+        }
+        float left = fmaxf(0, floorf((g_sc_w - menu_full_width) * 0.5f));
+        edge.TopLeftX = left;
+        edge.Width = vp.TopLeftX - left;
+        ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &edge);
+        ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_menu_left, NULL, 0);
+        ID3D11DeviceContext_Draw(g_ctx, 3, 0);
+        edge.TopLeftX = vp.TopLeftX + vp.Width;
+        edge.Width = (float)g_sc_w - left - edge.TopLeftX;
+        ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &edge);
+        ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_menu_right, NULL, 0);
+        ID3D11DeviceContext_Draw(g_ctx, 3, 0);
+        if (crawl) ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)g_cb_cl, 0, NULL, uvs, 0, 0);
+        ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &vp);
+        ID3D11DeviceContext_PSSetShader(g_ctx, (g_aa_on && g_ps_fxaa) ? g_ps_fxaa : g_ps_present, NULL, 0);
+    }
     ID3D11DeviceContext_Draw(g_ctx, 3, 0);
     {
         ID3D11ShaderResourceView *none = NULL;
@@ -4524,6 +4738,7 @@ static void gpu_present(uint32_t base, uint32_t pitch)
         { int tx, ty; if (xbox_ToastRender((int)g_sc_w, (int)g_sc_h, &mpx, &mw, &mh, &mver, &tx, &ty)) gpu_draw_menu_at(1, mpx, mw, mh, mver, tx, ty); }
         { int tx, ty; if (xbox_BannerRender((int)g_sc_w, (int)g_sc_h, &mpx, &mw, &mh, &mver, &tx, &ty)) gpu_draw_menu_at(2, mpx, mw, mh, mver, tx, ty); }
     }
+    gpu_pass_end(sample);
     {
         HRESULT hr;
         {
@@ -4574,9 +4789,25 @@ static void gpu_present(uint32_t base, uint32_t pitch)
                                 int32_t hh = -(int32_t)td.Height;
                                 memcpy(h + 2, &tot, 4); h[10] = 54; h[14] = 40; memcpy(h + 18, &td.Width, 4); memcpy(h + 22, &hh, 4);
                                 h[26] = 1; h[28] = 32; memcpy(h + 34, &img, 4);
-                                int complete = fwrite(h, 1, 54, o) == 54;
-                                for (y = 0; y < td.Height && complete; y++)
-                                    complete = fwrite((uint8_t *)ms.pData + (size_t)y * ms.RowPitch, 1, row, o) == row;
+                                int hdr_capture = td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+                                uint8_t *converted = hdr_capture ? (uint8_t *)malloc(row) : NULL;
+                                int complete = (!hdr_capture || converted) && fwrite(h, 1, 54, o) == 54;
+                                const uint8_t *srgb = converted ? capture_hdr_srgb(g_post[21]) : NULL;
+                                for (y = 0; y < td.Height && complete; y++) {
+                                    const uint8_t *line = (const uint8_t *)ms.pData + (size_t)y * ms.RowPitch;
+                                    if (srgb) {
+                                        const uint16_t *rgba = (const uint16_t *)line;
+                                        for (uint32_t x = 0; x < td.Width; ++x) {
+                                            converted[4 * x] = srgb[rgba[4 * x + 2]];
+                                            converted[4 * x + 1] = srgb[rgba[4 * x + 1]];
+                                            converted[4 * x + 2] = srgb[rgba[4 * x]];
+                                            converted[4 * x + 3] = 255;
+                                        }
+                                        line = converted;
+                                    }
+                                    complete = fwrite(line, 1, row, o) == row;
+                                }
+                                free(converted);
                                 if (fclose(o) != 0) complete = 0;
                                 if (inspect && complete) fprintf(stderr, "  [INSPECT] image frame %u %s\n", frame, nm);
                             }

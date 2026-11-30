@@ -32,6 +32,7 @@
 #include "mkb_input.h"
 
 #include <windows.h>
+#include "../video/fb_host_window.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -361,12 +362,20 @@ int mkb_enabled(void)
  * mouse must go on behaving normally there. */
 static int game_is_foreground(void)
 {
+    static HWND host;
+    static int host_checked;
     DWORD pid = 0;
     HWND fg = GetForegroundWindow();
+    if (!host_checked) {
+        host = obiwan_host_from_env();
+        host_checked = 1;
+    }
     if (!fg)
         return 0;
     GetWindowThreadProcessId(fg, &pid);
-    return pid == GetCurrentProcessId();
+    if (pid == GetCurrentProcessId()) return 1;
+    return fg == host &&
+           (DWORD)(UINT_PTR)GetPropW(host, OBIWAN_HOST_PID_PROP) == GetCurrentProcessId();
 }
 
 /* Hide and confine the pointer while captured. Aiming with raw deltas

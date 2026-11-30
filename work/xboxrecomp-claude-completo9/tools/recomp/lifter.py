@@ -1755,18 +1755,16 @@ class Lifter:
         if m.startswith("f"):
             return self._lift_fpu(insn, m, ops)
 
-        # ── Explicit carry-flag manipulation ──
-        # MSVC emits these around the multi-word arithmetic helpers, and around
-        # the "return a bool in CF" idiom. They were unhandled, so the flag the
-        # following adc/sbb reads kept whatever the last arithmetic left in it.
-        # Only worth emitting when something downstream consumes CF -- that is
-        # also the only time the enclosing function declares _cf.
-        # Cache hints and store fences: nothing to model on a single-threaded
-        # interpreter over coherent host memory. Named so they stop showing up
-        # in the unimplemented report as if they were missing work.
-        if m.startswith("prefetch") or m in ("sfence", "lfence", "mfence"):
-            return [f"(void)0; /* {m}: cache/ordering hint, nothing to model */"]
+        # The host CPU and render worker share coherent guest RAM. The
+        # ordering is still required around a GPU command publication, even
+        # though the process cannot invalidate the host's physical caches.
+        if m in ("wbinvd", "sfence", "lfence", "mfence"):
+            fence = "mfence" if m == "wbinvd" else m
+            return [f"_mm_{fence}(); /* {m}: host memory ordering */"]
+        if m.startswith("prefetch"):
+            return [f"(void)0; /* {m}: cache hint */"]
 
+        # Explicit carry-flag manipulation used by multi-word arithmetic.
         if m in ("stc", "clc", "cmc"):
             if not self.needs_cf:
                 return [f"/* {m}: no adc/sbb in this function consumes CF */"]

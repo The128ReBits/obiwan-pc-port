@@ -1,12 +1,42 @@
 #!/usr/bin/env python3
 """Hash-pinned, isolated Obi-Wan analysis and C generation. Run inside nix develop."""
-import argparse,hashlib,json,os,shutil,subprocess,sys,time
+import argparse,hashlib,json,os,re,shutil,subprocess,sys,time
 from pathlib import Path
 from ghidra_names import confirmed_function_names
 ROOT=Path(__file__).resolve().parents[1]
 SDK=Path(os.environ.get('XBOXRECOMP_DIR', ROOT.parent/'xbox-linux/third_party/xboxrecomp'))
 WORK=ROOT/'build/obiwan-analysis'
 GEN=ROOT/'src/recomp/gen'
+
+def fix_legacy_fences(gen_dir):
+    """Keep CPU fence semantics when regenerating with the pinned SDK lifter."""
+    intrinsic = {
+        b'wbinvd': b'_mm_mfence',
+        b'mfence': b'_mm_mfence',
+        b'lfence': b'_mm_lfence',
+        b'sfence': b'_mm_sfence',
+    }
+    pattern = re.compile(
+        rb'^([ \t]*)(?:RECOMP_UNIMPL\("(wbinvd|mfence|lfence|sfence)", '
+        rb'0x[0-9a-fA-F]+u\);(?: /\*[^\r\n]*\*/)?'
+        rb'|\(void\)0; /\* (mfence|lfence|sfence): cache/ordering hint, nothing to model \*/)'
+        rb'[ \t]*(?=\r?$)', re.MULTILINE
+    )
+
+    def replace(match):
+        indent, unimplemented, ignored_fence = match.groups()
+        mnemonic = unimplemented or ignored_fence
+        return indent + intrinsic[mnemonic] + b'(); /* ' + mnemonic + b': host memory ordering */'
+
+    total = 0
+    for source in gen_dir.glob('*.c'):
+        original = source.read_bytes()
+        updated, count = pattern.subn(replace, original)
+        if count:
+            source.write_bytes(updated)
+            total += count
+    return total
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--game-dir',type=Path,help='path to the legally obtained extracted game directory')
@@ -88,5 +118,7 @@ def main():
     subprocess.run([sys.executable, str(ROOT/'tools/make_obiwan_entry_stub.py')], check=True)
     subprocess.run([sys.executable, str(ROOT/'tools/generate_observed_entries.py'),
                     '--game-dir', str(source.parent), '--analysis-dir', str(WORK)], check=True)
+    report['legacy_fence_translations'] = fix_legacy_fences(GEN)
+    (WORK/'pipeline.json').write_text(json.dumps(report,indent=2)+'\n')
     return 0
 if __name__=='__main__':sys.exit(main())

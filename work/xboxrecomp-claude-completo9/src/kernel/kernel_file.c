@@ -235,6 +235,25 @@ static BOOL translate_obj_path(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes,
     return xbox_translate_path(xbox_path, win_path, buf_size);
 }
 
+/* The guest WAV streamer uses unaligned PCM packet addresses that the
+ * Windows unbuffered API rejects. Buffer read-only WAV handles in Windows
+ * so each packet can be read once, straight into its guest destination. */
+extern int xbox_RecompFix(const char *name);
+static int use_buffered_wave_read(const WCHAR *path, DWORD access, ULONG disposition)
+{
+    const WCHAR *suffix = wcsrchr(path, L'.');
+    if (disposition != XBOX_FILE_OPEN ||
+        !(access & (GENERIC_READ | FILE_READ_DATA)) ||
+        (access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE)) ||
+        !suffix || _wcsicmp(suffix, L".wav"))
+        return 0;
+
+    static volatile LONG enabled = -1;
+    if (enabled < 0)
+        InterlockedExchange(&enabled, xbox_RecompFix("WAVE_BUFFERED_READ"));
+    return enabled != 0;
+}
+
 NTSTATUS __stdcall xbox_NtCreateFile(
     PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
     PXBOX_OBJECT_ATTRIBUTES ObjectAttributes, PXBOX_IO_STATUS_BLOCK IoStatusBlock,
@@ -285,11 +304,12 @@ NTSTATUS __stdcall xbox_NtCreateFile(
             xbox_share_to_win32(ShareAccess), NULL, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS, NULL);
     } else {
-        if (CreateOptions & XBOX_FILE_NO_INTERMEDIATE_BUFFERING)
+        DWORD access = xbox_access_to_win32(DesiredAccess);
+        if ((CreateOptions & XBOX_FILE_NO_INTERMEDIATE_BUFFERING) &&
+            !use_buffered_wave_read(win_path, access, CreateDisposition))
             flags_and_attrs |= FILE_FLAG_NO_BUFFERING;
         if (FileAttributes & XBOX_FILE_ATTRIBUTE_READONLY)
             flags_and_attrs |= FILE_ATTRIBUTE_READONLY;
-        DWORD access = xbox_access_to_win32(DesiredAccess);
         WIN32_FILE_ATTRIBUTE_DATA fad;
         /* An overwrite of an existing non-empty file is deferred (see
          * s_overwrite_pending). It needs write access to settle later. */
@@ -373,8 +393,6 @@ NTSTATUS __stdcall xbox_NtCreateFile(
  * the title's, when the title's range is committed writable memory: what the
  * kernel refused to write there, the CPU can. A read that fails again keeps
  * its failure. RECOMP_FIX_READ_BOUNCE=0 leaves the old answer. */
-extern int xbox_RecompFix(const char *name);   /* kernel_bridge.c */
-
 static BOOL read_fail_bounce(HANDLE FileHandle, PVOID Buffer, ULONG Length,
                              PLARGE_INTEGER ByteOffset, DWORD *bytes_read)
 {

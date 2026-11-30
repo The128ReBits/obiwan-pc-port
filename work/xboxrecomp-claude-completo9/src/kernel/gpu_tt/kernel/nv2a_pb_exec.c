@@ -257,7 +257,8 @@ typedef struct {
 
 #define NV_VERTEX_ATTRS 16
 #define NV_MAX_INDICES  262144
-#define NV_MAX_INLINE   4096            /* dwords of INLINE_ARRAY per batch */
+#define NV_INLINE_INITIAL  4096u
+#define NV_MAX_INLINE      (NV_MAX_INDICES * NV_VERTEX_ATTRS * 4u)
 
 /* Texture stage 0, decoded from what the title programmed.
  *
@@ -282,8 +283,9 @@ static struct {
     /* INLINE_ARRAY payload: vertices written straight into the pushbuffer
      * instead of into a buffer the title points at. Same vertex format, a
      * different place to read them from. */
-    uint32_t   inline_buf[NV_MAX_INLINE];
-    uint32_t   inline_count;
+    uint32_t  *inline_buf;
+    uint32_t   inline_count, inline_capacity;
+    int        inline_failed;
     /* Current values of the immediate-mode attributes, and how many complete
      * vertices they have produced in this batch. */
     float      imm_pos[4];
@@ -1643,15 +1645,16 @@ static int sw3d_program_mode(void);
 
 static void raster_batch_impl(void)
 {
+    static int no_3d = -1;
     uint32_t i;
     uint32_t before = s_gpu.tris_drawn;
-
+    if (no_3d < 0) no_3d = getenv("RECOMP_NO_3D") != NULL;
     if (s_gpu.idx_count < 3)
         return;
     /* A batch the title runs through a vertex program, or object-space
      * geometry under the fixed-function transform: the 3D path. Screen-space
      * batches under fixed function keep the original 2D path. */
-    if (!getenv("RECOMP_NO_3D") && (gpu_on() || sw3d_program_mode() || !batch_is_screen_space())) {
+    if (!no_3d && (gpu_on() || sw3d_program_mode() || !batch_is_screen_space())) {
         sw3d_dump_program();
         sw3d_batch();
         if (s_gpu.tris_drawn != before && s_drawn_dumps < FB_DUMP_AFTER_DRAW) {
@@ -1871,6 +1874,30 @@ static void draw_primitive(void)
     }
 }
 
+/* One BEGIN/END may contain several INLINE_ARRAY packets. Keep the
+ * complete primitive stream, including triangles that cross packet boundaries. */
+static int reserve_inline(uint32_t used, uint32_t additional)
+{
+    uint32_t capacity = s_gpu.inline_capacity;
+    uint32_t *buffer;
+    if (s_gpu.inline_failed) return 0;
+    if (additional <= capacity - used) return 1;
+    if (additional > NV_MAX_INLINE - used) {
+        s_gpu.inline_failed = 1;
+        return 0;
+    }
+    if (!capacity) capacity = NV_INLINE_INITIAL;
+    while (capacity < used + additional) capacity *= 2;
+    buffer = (uint32_t *)realloc(s_gpu.inline_buf, (size_t)capacity * sizeof *buffer);
+    if (!buffer) {
+        s_gpu.inline_failed = 1;
+        return 0;
+    }
+    s_gpu.inline_buf = buffer;
+    s_gpu.inline_capacity = capacity;
+    return 1;
+}
+
 /* Draw the vertices the title wrote straight into the pushbuffer.
  *
  * INLINE_ARRAY carries no offsets and no indices: the dwords between BEGIN and
@@ -1919,7 +1946,7 @@ static void draw_inline_array(void)
             s_gpu.attr[a].stride = vsize;
 
     for (i = 0; i < count; i++)
-        s_gpu.idx[i] = (uint16_t)i;
+        s_gpu.idx[i] = i;
     s_gpu.idx_count = count;
 
     s_gpu.inline_active = 1;
@@ -1968,7 +1995,7 @@ static void draw_immediate(void)
         IMM_VERTEX_DWORDS * 4;
 
     for (i = 0; i < s_gpu.imm_count && i < NV_MAX_INDICES; i++)
-        s_gpu.idx[i] = (uint16_t)i;
+        s_gpu.idx[i] = i;
     s_gpu.idx_count = i;
 
     /* fetch_attr bounds-checks against inline_count dwords. */
@@ -1987,7 +2014,7 @@ static void imm_emit_vertex(void)
 {
     uint32_t at = s_gpu.imm_count * IMM_VERTEX_DWORDS;
 
-    if (!s_gpu.prim || at + IMM_VERTEX_DWORDS > NV_MAX_INLINE)
+    if (!s_gpu.prim || !reserve_inline(at, IMM_VERTEX_DWORDS))
         return;
     memcpy(&s_gpu.inline_buf[at],     s_gpu.imm_pos, 4 * sizeof(float));
     memcpy(&s_gpu.inline_buf[at + 4], &s_gpu.imm_diffuse, sizeof(uint32_t));
@@ -2366,11 +2393,22 @@ static int blit_method(uint32_t subch, uint32_t method, uint32_t param)
         if (!w || !h || !sp || !dp || !s_blit.fmt) return 1;
         if (gpu_on() && gpu_blit(sb, db, ix, iy, ox, oy, w, h, dp, bpp)) return 1;
         sw3d_zeta_sync_base(sb);
-        if (surface_write_refused(db + oy * dp, h * dp, "blit")) return 1;
+        /* Validate both complete guest rectangles before copying any rows.
+         * Calculate the final row and byte range without 32-bit wraparound. */
+        uint32_t row_bytes = w * bpp;
+        uint64_t from = (uint64_t)sb + (uint64_t)iy * sp + (uint64_t)ix * bpp;
+        uint64_t to = (uint64_t)db + (uint64_t)oy * dp + (uint64_t)ox * bpp;
+        uint64_t read_bytes = (uint64_t)(h - 1u) * sp + row_bytes;
+        uint64_t write_bytes = (uint64_t)(h - 1u) * dp + row_bytes;
+        if ((ix + w) * bpp > sp || (ox + w) * bpp > dp ||
+            read_bytes > SIZE_MAX || write_bytes > UINT32_MAX ||
+            !tt_guest_span_valid(from, (size_t)read_bytes) ||
+            !tt_guest_span_valid(to, (size_t)write_bytes)) return 1;
+        if (surface_write_refused((uint32_t)to, (uint32_t)write_bytes, "blit")) return 1;
         for (r = 0; r < h; r++)
-            memmove(mem + db + (size_t)(oy + r) * dp + ox * bpp,
-                    mem + sb + (size_t)(iy + r) * sp + ix * bpp, (size_t)w * bpp);
-        gpu_note_write(db + oy * dp, h * dp);
+            memmove(mem + (size_t)to + (size_t)r * dp,
+                    mem + (size_t)from + (size_t)r * sp, row_bytes);
+        gpu_note_write((uint32_t)to, (uint32_t)write_bytes);
         return 1;
     }
     default: return 0;
@@ -2385,20 +2423,28 @@ volatile int xbox_frame_cap_hz;
 static void frame_limit(void)
 {
     extern void xbox_precise_wait_until(LONGLONG deadline);
-    static LARGE_INTEGER f; static LONGLONG next;
-    LARGE_INTEGER n;
+    static LARGE_INTEGER clock;
+    static LONGLONG next;
+    static int last_hz, force = -1;
+    LARGE_INTEGER now;
     LONGLONG period;
     int hz = xbox_frame_cap_hz;
-    static int force = -1;   /* testing: RECOMP_FRAME_CAP=<n> */
-    if (force < 0) { const char *e = getenv("RECOMP_FRAME_CAP"); force = e ? atoi(e) : 0; }
+    if (force < 0) {
+        const char *e = getenv("RECOMP_FRAME_CAP");
+        force = e ? atoi(e) : 0;
+    }
     if (force > 0) hz = force;
     if (hz <= 0) { next = 0; return; }
-    if (!f.QuadPart) QueryPerformanceFrequency(&f);
-    period = f.QuadPart / hz;
-    QueryPerformanceCounter(&n);
-    if (!next || n.QuadPart - next > period * 4 || next - n.QuadPart > period * 4) next = n.QuadPart;   /* (a pause, or the rate changed) */
-    if (n.QuadPart < next) xbox_precise_wait_until(next);
+    if (!clock.QuadPart) QueryPerformanceFrequency(&clock);
+    period = clock.QuadPart / (hz > 1000 ? 1000 : hz);
+    QueryPerformanceCounter(&now);
+    /* Keep phase through small jitter, but never emit a burst of catch-up
+     * frames after missing a large part of the current slot. */
+    if (!next || hz != last_hz || now.QuadPart - next > period / 4)
+        next = now.QuadPart;
+    if (now.QuadPart < next) xbox_precise_wait_until(next);
     next += period;
+    last_hz = hz;
 }
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 /* (1.9.5) What changed since the last draw (sw3d_batch reads and clears it):
@@ -2414,11 +2460,12 @@ static int pb_note_change1(uint32_t subch, uint32_t method, uint32_t param)
     int chg = 0;
     /* (Claude completo-9) Classify immutable method semantics once. Keep
      * unaligned/out-of-range methods on the original decoder. */
-    static int walk = -1;
+    static int walk = -1, merge_offsets;
     static uint8_t kind[0x800], group[0x800];
     if (walk < 0) {
         uint32_t m;
         walk = xbox_RecompFix("WALK_CLASSIFY");
+        merge_offsets = xbox_RecompFix("MERGE_VERTEX_OFFSETS");
         for (m = 0; m < 0x2000; m += 4) {
             unsigned k = 0;
             if (m >= 0x0B80 && m < 0x0C00) k = 3;
@@ -2472,8 +2519,20 @@ walk_register:
     if ((method >= 0x1500 && method < 0x1540) || (method >= 0x1880 && method < 0x1B00)) { s_chg |= CHG_STATE; GRP_SET(GRP_OTHER); return 1; }   /* immediate vertices */
     mi = (method >> 2) & 0x7FF;
     if (s_mlast[mi] != param || !(s_mseen[mi >> 5] & (1u << (mi & 31)))) {
-        s_mlast[mi] = param; s_mseen[mi >> 5] |= 1u << (mi & 31); s_chg |= CHG_STATE; GRP_SET(walk && method < 0x2000 && !(method & 3) ? group[mi] : grp_of(method));
-        chg = 1;
+        s_mlast[mi] = param;
+        s_mseen[mi >> 5] |= 1u << (mi & 31);
+        /* The raw path copies vertices and rebases its indices per draw.
+         * This write changes the next copy's source only. Keep all other
+         * state changes and ordering methods on the existing flush path. */
+        if (merge_offsets && !(method & 3)
+            && method >= NV097_SET_VERTEX_DATA_ARRAY_OFFSET
+            && method < NV097_SET_VERTEX_DATA_ARRAY_OFFSET + NV_VERTEX_ATTRS * 4) {
+            s_chg |= CHG_VERTEX_OFFSETS;
+        } else {
+            s_chg |= CHG_STATE;
+            GRP_SET(walk && method < 0x2000 && !(method & 3) ? group[mi] : grp_of(method));
+            chg = 1;
+        }
         {   /* testing: RECOMP_CHG_HIST=1 -- which registers change between draws, every 5 s */
             static int on = -1; static unsigned cnt[0x800]; static DWORD t;
             if (on < 0) on = getenv("RECOMP_CHG_HIST") != NULL;
@@ -2501,7 +2560,6 @@ walk_register:
  * every other method's checks first. Capturing, or verbose: one at a time. */
 static void nv2a_pb_exec_inline_(const uint32_t *w, uint32_t n)
 {
-    uint32_t room;
     static int hist = -1;
     if (hist < 0) hist = getenv("RECOMP_METHOD_HIST") != NULL;
     if (s_cap_fp || hist) {
@@ -2512,9 +2570,7 @@ static void nv2a_pb_exec_inline_(const uint32_t *w, uint32_t n)
 #if defined(_WIN32)
     g_cnt_rt += n;
 #endif
-    if (!s_gpu.prim) return;
-    room = NV_MAX_INLINE - s_gpu.inline_count;
-    if (n > room) n = room;
+    if (!s_gpu.prim || !n || !reserve_inline(s_gpu.inline_count, n)) return;
     rt_copy(&s_gpu.inline_buf[s_gpu.inline_count], w, (size_t)n * 4);
     s_gpu.inline_count += n;
 }
@@ -2535,6 +2591,7 @@ void nv2a_pb_exec_block(uint32_t hdr, const uint32_t *w, uint32_t n, uint32_t at
 #if defined(_WIN32)
         g_cnt_rt += n;
 #endif
+        if (n) s_ffr[method / 4] = w[n - 1];
         if (s_gpu.prim) {
             uint32_t k = s_gpu.idx_count, room = k <= NV_MAX_INDICES ? (NV_MAX_INDICES - k) / 2 : 0, m = n < room ? n : room;
             uint32_t *d = &s_gpu.idx[k];
@@ -2560,13 +2617,22 @@ static void nv2a_pb_exec_consts_(const uint32_t *w, uint32_t n)
 #if defined(_WIN32)
     g_cnt_rt += n;
 #endif
-    if (s_3d.c_load < VP_CONSTS) {   /* (the words fill the constants in order: compared and stored as one) */
-        uint32_t at = (uint32_t)s_3d.c_load * 4 + (uint32_t)s_3d.c_comp, m = VP_CONSTS * 4 - at;
+    if (s_3d.c_load < VP_CONSTS) {
+        uint32_t at = s_3d.c_load * 4 + s_3d.c_comp;
+        uint32_t room = VP_CONSTS * 4 - at;
+        uint32_t m = n < room ? n : room;
         float *c = &s_3d.c[0][0] + at;
-        if (m > n) m = n;
-        if (memcmp(c, w, (size_t)m * 4)) { rt_copy(c, w, (size_t)m * 4); s_chg |= CHG_CONST; s_vpc_dirty = 1; }
+        if (memcmp(c, w, (size_t)m * 4)) {
+            rt_copy(c, w, (size_t)m * 4);
+            s_chg |= CHG_CONST;
+            s_vpc_dirty = 1;
+        }
         at += m;
-        s_3d.c_load = at / 4; s_3d.c_comp = at % 4;
+        s_3d.c_load = at / 4;
+        s_3d.c_comp = at % 4;
+        if (m < n) s_chg |= CHG_CONST;
+    } else if (n) {
+        s_chg |= CHG_CONST;
     }
     (void)i;
 }
@@ -2597,6 +2663,42 @@ void nv2a_pb_exec_raw(const uint32_t *w, uint32_t n)
 /* (1.9.5) timed for the log's [PERFRT] line */
 void nv2a_pb_exec_inline(const uint32_t *w, uint32_t n) { PT_T0(t0); nv2a_pb_exec_inline_(w, n); PT_ADD(PT_INLINE, t0); }
 void nv2a_pb_exec_consts(const uint32_t *w, uint32_t n) { PT_T0(t0); nv2a_pb_exec_consts_(w, n); PT_ADD(PT_CONSTS, t0); }
+/* Only these methods are streams of data with no intermediate host side
+ * effects. All other live methods, including BEGIN/END and fences, stay in
+ * the scalar decoder. Capture and register history retain the old path. */
+int tt_pb_exec_stream(uint32_t method, const uint32_t *words, uint32_t count, int noninc)
+{
+    if (!count || s_cap_fp || s_mhist_on != 0) return 0;
+    if (method >= 0x0B80u && method < 0x0C00u &&
+        (noninc || count <= (0x0C00u - method) / 4)) {
+        nv2a_pb_exec_consts(words, count);
+        return 1;
+    }
+    if (noninc && method == NV097_INLINE_ARRAY) {
+        s_ffr[method / 4] = words[count - 1];
+        nv2a_pb_exec_inline(words, count);
+        return 1;
+    }
+    if (noninc && method == NV097_ARRAY_ELEMENT16) {
+        nv2a_pb_exec_block(PB_METH_HDR_ | (1u << 19) | method, words, count, 0);
+        return 1;
+    }
+    if (noninc && method == NV097_ARRAY_ELEMENT32) {
+        s_ffr[method / 4] = words[count - 1];
+#if defined(_WIN32)
+        g_cnt_rt += count;
+#endif
+        if (s_gpu.prim) {
+            uint32_t room = NV_MAX_INDICES - s_gpu.idx_count;
+            uint32_t n = count < room ? count : room;
+            rt_copy(s_gpu.idx + s_gpu.idx_count, words, (size_t)n * sizeof(*words));
+            s_gpu.idx_count += n;
+        }
+        return 1;
+    }
+    return 0;
+}
+
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
 #if defined(_WIN32)
@@ -2688,7 +2790,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             return;
         }
     }
-    if (pb_note_change1(subch, method, param)) gpu_mb_flush();   /* (the gathered draws go out before anything else changes) */
+    if (pb_note_change1(subch, method, param)) gpu_mb_flush();   /* submit before a state change or ordering method */
     if (subch == 2 || subch == 3) {        /* D3D's CopyRects: image blit + 2D surfaces */
         if (blit_method(subch, method, param))
             return;
@@ -2751,16 +2853,24 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             s_gpu.idx_count = 0;
             s_gpu.inline_count = 0;
             s_gpu.imm_count = 0;
+            s_gpu.inline_failed = 0;
         } else {
             /* Three ways a batch can have arrived, and only one is in use at
              * a time: vertices completed by SET_VERTEX4F, a payload written
              * with INLINE_ARRAY, or indices into the title's own arrays. */
-            if (s_gpu.imm_count)
+            if (s_gpu.inline_failed) {
+                static int warned;
+                if (!warned) {
+                    warned = 1;
+                    fprintf(stderr, "  [NV2A] skipped a vertex batch that could not be buffered\n");
+                }
+            } else if (s_gpu.imm_count) {
                 draw_immediate();
-            else if (s_gpu.inline_count)
+            } else if (s_gpu.inline_count) {
                 draw_inline_array();
-            else
+            } else {
                 draw_primitive();
+            }
             s_gpu.prim = 0;
             s_gpu.inline_count = 0;
             s_gpu.imm_count = 0;
@@ -2770,7 +2880,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     case NV097_INLINE_ARRAY:
         /* Vertex data, not a pointer to it. Buffered rather than decoded here
          * because the format is only fully known at END. */
-        if (s_gpu.prim && s_gpu.inline_count < NV_MAX_INLINE)
+        if (s_gpu.prim && reserve_inline(s_gpu.inline_count, 1))
             s_gpu.inline_buf[s_gpu.inline_count++] = param;
         break;
 

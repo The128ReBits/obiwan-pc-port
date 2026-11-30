@@ -12,6 +12,7 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <stdint.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "gpu_tt/video/gfx_menu.h"
@@ -30,15 +31,27 @@ static int env_int(const char *name, int def, int lo, int hi)
     return v < lo ? lo : v > hi ? hi : v;
 }
 
+static float env_float(const char *name, float def, float lo, float hi)
+{
+    const char *value = getenv(name);
+    char *end;
+    float result;
+    if (!value || !*value) return def;
+    result = strtof(value, &end);
+    return !*end && isfinite(result) && result >= lo && result <= hi ? result : def;
+}
+
 static int aa_index(void) { return env_int("RECOMP_AA", 0, 0, 6); }
 
 float xbox_GfxScaleF(void)
 {
-    /* (2026-11-29) read as a number: the configurator offers 1.5, which
-     * atoi made 1. The renderer sizes its surfaces from this value. */
-    const char *e = getenv("RECOMP_RENDER_SCALE");
-    float v = e && *e ? (float)atof(e) : 1.0f;
-    return v < 1.0f ? 1.0f : v > 12.0f ? 12.0f : v;
+    const char *value = getenv("RECOMP_RENDER_SCALE");
+    char *end;
+    float scale;
+    if (!value) return 1.0f;
+    scale = strtof(value, &end);
+    if (end == value || *end || !isfinite(scale) || scale < 1.0f) return 1.0f;
+    return scale > 12.0f ? 12.0f : scale;
 }
 
 int xbox_GfxMsaa(void)
@@ -56,14 +69,18 @@ int xbox_GfxFxaa(void)
 int xbox_GfxGet(int id)
 {
     switch (id) {
-    case GFX_SCALE: return env_int("RECOMP_RENDER_SCALE", 1, 1, 12);
+    case GFX_SCALE: return (int)xbox_GfxScaleF();
     case GFX_ANISO: return env_int("RECOMP_ANISO", 1, 1, 16);
     case GFX_MIPS:  return env_int("RECOMP_MIPMAPS", 1, 0, 1);
     case GFX_AA:    return aa_index();
     case GFX_VSYNC: return env_int("RECOMP_VSYNC", 0, 0, 1);
+    case GFX_STRETCH: return env_int("RECOMP_PRESENT_STRETCH", 0, 0, 1);
     case GFX_VP:    return env_int("RECOMP_HW_VP", 1, 0, 1);
+    /* Obi-Wan's menus already fill the 640x480 source frame. */
+    case GFX_MENUFILL: return 1;
     case GFX_LOOKSTR: return 3;
-    case GFX_HDRPAPER: return 1;
+    case GFX_LOOK: return env_int("RECOMP_GFX_LOOK", 0, 0, 3);
+    case GFX_HDR: return env_int("RECOMP_GFX_HDR", 0, 0, 1);
     case GFX_MOVIEFILL: return env_int("RECOMP_MOVIE_FILL", 0, 0, 2);   /* (2026-11-29) movies: 0 original, 1 fill width, 2 stretched */
     default:       return 0;   /* fps 0, stretch off, HUD at edges, Ultra/E3/HDR off */
     }
@@ -71,29 +88,35 @@ int xbox_GfxGet(int id)
 
 float xbox_GfxGetF(int id)
 {
-    switch (id) {
-    case GFX_BRIGHT:   return 1.0f;    /* "Original" */
-    case GFX_COLOR:    return 1.0f;    /* "Original" */
-    case GFX_LOOKSTR:  return 1.0f;    /* "Full" (no grading is chosen anyway) */
-    case GFX_HDRPAPER: return 200.0f;
-    default:           return 0.0f;    /* sharpening, LOD bias, movie sharpening */
+    static float options[GFX_N];
+    static int ready;
+    if (!ready) {
+        options[GFX_BRIGHT]   = env_float("RECOMP_GFX_BRIGHTNESS", 100, 50, 150) / 100.0f;
+        options[GFX_SHARP]    = env_float("RECOMP_GFX_SHARPNESS", 0, 0, 100) / 100.0f;
+        options[GFX_COLOR]    = env_float("RECOMP_GFX_SATURATION", 100, 0, 200) / 100.0f;
+        options[GFX_LOOKSTR]  = env_float("RECOMP_GFX_LOOK_STRENGTH", 100, 0, 100) / 100.0f;
+        options[GFX_LOD]      = env_float("RECOMP_GFX_LOD_BIAS", 0, -1, 1);
+        options[GFX_HDRPAPER] = env_float("RECOMP_GFX_HDR_WHITE", 200, 80, 400);
+        ready = 1;
     }
+    return (unsigned)id < GFX_N ? options[id] : 0.0f;
 }
 
 float xbox_GfxAspect(void)
 {
     const char *e = getenv("RECOMP_ASPECT");
-    if (e) {
-        if (!strcmp(e, "16:9")) return 16.0f / 9.0f;
-        if (!strcmp(e, "16:10")) return 16.0f / 10.0f;
-        if (!strcmp(e, "21:9")) return 21.0f / 9.0f;
-        /* (2026-11-29) the launcher writes a number (1.7778); the renderer
-         * reads it once at start-up, but its settings pass asked here and
-         * put 4:3 back on the first frame. */
-        {
-            float a = (float)atof(e);
-            if (a > 1.34f && a < 6.0f) return a;
-        }
+    char *end;
+    float aspect;
+    if (!e || !strcmp(e, "4:3")) return 4.0f / 3.0f;
+    if (!strcmp(e, "16:9")) return 16.0f / 9.0f;
+    if (!strcmp(e, "16:10")) return 16.0f / 10.0f;
+    if (!strcmp(e, "21:9")) return 21.0f / 9.0f;
+    aspect = strtof(e, &end);
+    if (end != e && !*end && aspect > 1.34f && aspect < 6.0f) {
+        /* Older launchers passed rounded decimals. */
+        if (fabsf(aspect - 16.0f / 9.0f) < 0.0001f) return 16.0f / 9.0f;
+        if (fabsf(aspect - 21.0f / 9.0f) < 0.0001f) return 21.0f / 9.0f;
+        return aspect;
     }
     return 4.0f / 3.0f;
 }
@@ -169,20 +192,47 @@ found:
     fast[slot].key = name;
     return v;
 }
-/* Wait until the performance counter reaches deadline: sleep while it is
- * far, spin for the last stretch. */
+/* The presentation thread keeps a high-resolution timer for the coarse
+ * part of the wait and polls QPC only for the last 120 microseconds. */
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
 void xbox_precise_wait_until(LONGLONG deadline)
 {
-    static LARGE_INTEGER f;
-    LARGE_INTEGER n;
-    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    static _Thread_local LARGE_INTEGER frequency;
+    static _Thread_local HANDLE timer;
+    static _Thread_local int checked;
+    LARGE_INTEGER now;
+
+    if (!frequency.QuadPart) QueryPerformanceFrequency(&frequency);
+    if (!checked) {
+        const char *setting = getenv("RECOMP_FIX_PRESENT_TIMER");
+        checked = 1;
+        if (!setting || setting[0] != '0')
+            timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                           TIMER_MODIFY_STATE | SYNCHRONIZE);
+    }
     for (;;) {
-        LONGLONG left;
-        QueryPerformanceCounter(&n);
-        left = deadline - n.QuadPart;
+        QueryPerformanceCounter(&now);
+        LONGLONG left = deadline - now.QuadPart;
         if (left <= 0) return;
-        if (left * 1000 / f.QuadPart > 2) Sleep(1);
-        else YieldProcessor();
+        if (timer) {
+            LONGLONG margin = frequency.QuadPart * 120 / 1000000;
+            if (left > margin) {
+                LARGE_INTEGER relative;
+                relative.QuadPart = -(left - margin) * 10000000 / frequency.QuadPart;
+                if (relative.QuadPart < 0) {
+                    if (SetWaitableTimer(timer, &relative, 0, NULL, NULL, FALSE) &&
+                        WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0) continue;
+                    CloseHandle(timer);
+                    timer = NULL;
+                }
+            }
+        } else if (left * 1000 / frequency.QuadPart > 2) {
+            Sleep(1);
+            continue;
+        }
+        YieldProcessor();
     }
 }
 #endif /* _WIN32 */

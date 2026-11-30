@@ -3886,6 +3886,7 @@ void nv2a_gpu_tt_note(uint32_t subch, uint32_t method, uint32_t param);
 void nv2a_gpu_tt_present(void);
 void tt_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 void tt_pb_exec_report(void);
+int tt_pb_exec_stream(uint32_t method, const uint32_t *words, uint32_t count, int noninc);
 #else
 #define nv2a_gpu_tt_active() 0
 #define nv2a_gpu_tt_note(s, m, p) ((void)0)
@@ -3894,9 +3895,30 @@ void tt_pb_exec_report(void);
 #define tt_pb_exec_report() ((void)0)
 #endif
 
+static int s_method_inited;
+
+int nv2a_pb_exec_stream(uint32_t method, const uint32_t *words, uint32_t count, int noninc)
+{
+#if defined(_WIN32)
+    if (!s_method_inited || s_ftrace == 2 || !nv2a_gpu_tt_active() ||
+        !tt_pb_exec_stream(method, words, count, noninc)) return 0;
+    if (noninc) {
+        s_reg[method / 4] = words[count - 1];
+    } else {
+        memcpy(&s_reg[method / 4], words, (size_t)count * sizeof(*words));
+    }
+    return 1;
+#else
+    (void)method;
+    (void)words;
+    (void)count;
+    (void)noninc;
+    return 0;
+#endif
+}
+
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
-    static int inited;
 
     /* BACK_END_WRITE_SEMAPHORE_RELEASE. The title's pointer already names the
      * semaphore word; SET_SEMAPHORE_OFFSET is not added (in X-Men Legends it
@@ -3913,8 +3935,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             *(volatile uint32_t *)(mem + va) = param;
         return;
     }
-    if (!inited) {
-        inited = 1;
+    if (!s_method_inited) {
+        s_method_inited = 1;
         s_gpu.aa_sx = s_gpu.aa_sy = 1.0f;
         /* Stencil state as the hardware resets it: GL_ALWAYS, masks 0xFF,
          * GL_KEEP, until the title says otherwise. */

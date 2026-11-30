@@ -38,29 +38,62 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "recomp_types.h"
 
 extern volatile uint64_t g_ws_cam_tick;
+extern volatile int xbox_opening_crawl;
 extern float xbox_GfxAspect(void);
 void obiwan_fov_orig(void);
 void obiwan_proj_orig(void);
+void obiwan_frustum_orig(void);
+void sub_00036750(void);
+void obiwan_letterbox_orig(void);
+void sub_0007F550(void);
 void sub_0002F7A0(void);
 void sub_00118540(void);
 
-#define MAIN_VIEW_RET 0x0020BA48u   /* 0x20B940's call to the projection builder */
+#define MAIN_VIEW_RET 0x0020BA48u /* Projection built from the active camera. */
+#define MAIN_FRUSTUM_RET 0x0020BA83u /* The same camera builds its culling planes. */
 
-static int pan_on = -1, pan_log;
-static float pan_r;
+static RECOMP_TLS int pan_on = -1, pan_log, pan_cutscene_fill;
+static RECOMP_TLS float pan_r, fov_scale, distance_scale;
+
+static float camera_scale(const char *name, unsigned min, unsigned max)
+{
+    const char *value = getenv(name);
+    char *end;
+    unsigned long percent;
+    if (!value || !*value) return 1.0f;
+    percent = strtoul(value, &end, 10);
+    if (*end || percent < min || percent > max) return 1.0f;
+    return (float)percent / 100.0f;
+}
 
 static void pan_init(void)
 {
-    const char *f, *l;
+    const char *f, *film, *l;
     if (pan_on >= 0) return;
     f = getenv("RECOMP_FIX_PANORAMICA");
     l = getenv("RECOMP_PANORAMICA_LOG");
     pan_log = l && l[0] == '1';
+    film = getenv("RECOMP_MOVIE_FILL");
+    pan_cutscene_fill = film && (!strcmp(film, "1") || !strcmp(film, "2"));
     pan_r = xbox_GfxAspect() / (4.0f / 3.0f);
     pan_on = !(f && f[0] == '0') && pan_r > 1.005f && pan_r < 4.5f;
+    fov_scale = camera_scale("RECOMP_FOV_PERCENT", 60, 150);
+    distance_scale = camera_scale("RECOMP_DRAW_DISTANCE_PERCENT", 50, 200);
+}
+
+/* The USA XBE keeps its COpeningCrawl instance at 0x49B864. The
+ * OpeningCrawlOn/Off script handlers set/clear its active byte at +0x10.
+ * Use the authored camera and clip distance for this staged scene. */
+static int opening_crawl_active(void)
+{
+    uint32_t overlay = MEM32(0x49B864u);
+    return overlay >= 0x10000u && overlay <= 0x04000000u - 0x74u &&
+           MEM32(overlay) == 0x003C1214u &&
+           MEM8(overlay + 0x10u) != 0;
 }
 
 /* Half angle h*k (radians) is widened only well inside a quarter turn. */
@@ -68,38 +101,101 @@ static int pan_ok(float h, float k) { return k > 0.0f && h > 0.0f && h * k < 1.5
 
 void sub_0002F7A0(void)
 {
-    static unsigned long calls;
-    uint32_t cam = g_ecx;
+    static RECOMP_TLS unsigned long calls;
+    uint32_t cam;
     float k, h;
     pan_init();
-    calls++;
+    if ((!pan_on && !pan_log && fov_scale == 1.0f) || opening_crawl_active()) {
+        obiwan_fov_orig();
+        return;
+    }
+    cam = g_ecx;
     k = MEMF(0x3BBD90) * MEMF(0x48BE90);   /* units -> half angle in radians */
     h = MEMF(g_esp + 4);
-    if (pan_log && (calls < 40 || (calls & (calls - 1)) == 0))
+    if (pan_log && (++calls < 40 || (calls & (calls - 1)) == 0))
         fprintf(stderr, "  [PANORAMICA] fov %lu cam %08X ret %08X h %g v %g k %g r %g\n", calls,
                 (unsigned)cam, (unsigned)MEM32(g_esp), (double)h, (double)MEMF(g_esp + 8), (double)k, (double)pan_r);
     obiwan_fov_orig();
-    if (pan_on && pan_ok(h, k)) {
-        MEMF(cam + 0x3C) /= pan_r;   /* 1/tan(h') = 1/(tan(h) * r) */
-        MEMF(cam + 0x44) /= pan_r;
-        g_ws_cam_tick++;
+    if ((pan_on || fov_scale != 1.0f) && pan_ok(h, k)) {
+        float horizontal_scale = fov_scale * (pan_on ? pan_r : 1.0f);
+        MEMF(cam + 0x3C) /= horizontal_scale;
+        MEMF(cam + 0x44) /= horizontal_scale;
     }
+    if (fov_scale != 1.0f && pan_ok(MEMF(cam + 0x48), k)) {
+        MEMF(cam + 0x4C) /= fov_scale;
+        MEMF(cam + 0x54) /= fov_scale;
+    }
+}
+
+/* Distance is relative to each scene's far plane. Preserve the original
+ * near plane and special values used by nonstandard projections. */
+static float camera_far(float near_plane, float far_plane)
+{
+    if (distance_scale == 1.0f || !isfinite(near_plane) || !isfinite(far_plane) ||
+        near_plane < 0.0f || far_plane <= near_plane)
+        return far_plane;
+    return near_plane + (far_plane - near_plane) * distance_scale;
 }
 
 void sub_00118540(void)
 {
-    static unsigned long calls;
+    static RECOMP_TLS unsigned long calls;
+    static RECOMP_TLS float last_h, last_v, last_k, adjusted_h, adjusted_v;
     pan_init();
-    calls++;
-    if (pan_on && MEM32(g_esp) == MAIN_VIEW_RET) {
-        float k = MEMF(0x4C4794) * MEMF(0x3BBD90);   /* the builder's own units -> half angle */
-        float h = MEMF(g_esp + 4);
-        if (pan_log && (calls < 40 || (calls & (calls - 1)) == 0))
-            fprintf(stderr, "  [PANORAMICA] proj %lu h %g v %g k %g\n", calls, (double)h, (double)MEMF(g_esp + 8), (double)k);
-        if (pan_ok(h, k)) {
-            MEMF(g_esp + 4) = atanf(tanf(h * k) * pan_r) / k;   /* the caller's copy, popped by the callee */
-            g_ws_cam_tick++;
+    if (MEM32(g_esp) == MAIN_VIEW_RET) {
+        xbox_opening_crawl = opening_crawl_active();
+        if (xbox_opening_crawl) {
+            obiwan_proj_orig();
+            return;
         }
+        float h = MEMF(g_esp + 4);
+        float v = MEMF(g_esp + 8);
+        float k = MEMF(0x4C4794) * MEMF(0x3BBD90);
+        float near_plane = MEMF(g_esp + 12);
+        float far_plane = MEMF(g_esp + 16);
+        if (pan_on || fov_scale != 1.0f) {
+            if (h != last_h || v != last_v || k != last_k) {
+                last_h = h;
+                last_v = v;
+                last_k = k;
+                adjusted_h = pan_ok(h, k) ?
+                    atanf(tanf(h * k) * fov_scale * (pan_on ? pan_r : 1.0f)) / k : h;
+                adjusted_v = fov_scale != 1.0f && pan_ok(v, k) ?
+                    atanf(tanf(v * k) * fov_scale) / k : v;
+            }
+            MEMF(g_esp + 4) = adjusted_h;
+            MEMF(g_esp + 8) = adjusted_v;
+            if (pan_on && pan_ok(h, k)) g_ws_cam_tick++;
+        }
+        MEMF(g_esp + 16) = camera_far(near_plane, far_plane);
+        if (pan_log && (++calls < 40 || (calls & (calls - 1)) == 0))
+            fprintf(stderr, "  [PANORAMICA] proj %lu h %g v %g -> %g %g near %g far %g -> %g\n",
+                    calls, (double)h, (double)v, (double)MEMF(g_esp + 4), (double)MEMF(g_esp + 8),
+                    (double)near_plane, (double)far_plane, (double)MEMF(g_esp + 16));
     }
     obiwan_proj_orig();
+}
+
+void sub_00036750(void)
+{
+    /* The guest callee pops this copy of the arguments (ret 16). */
+    if (MEM32(g_esp) == MAIN_FRUSTUM_RET) {
+        pan_init();
+        if (distance_scale != 1.0f && !xbox_opening_crawl)
+            MEMF(g_esp + 8) = camera_far(MEMF(g_esp + 4), MEMF(g_esp + 8));
+    }
+    obiwan_frustum_orig();
+}
+
+/* CLetterboxOverlay::Render, vtable 0x3C1188 slot 4. This method only
+ * paints the two opaque rectangles over the already rendered cutscene.
+ * Keep the original projection and the rest of the cinematic overlays. */
+void sub_0007F550(void)
+{
+    pan_init();
+    if (pan_on && pan_cutscene_fill && g_ws_cam_tick != 0) {
+        g_esp += 4;   /* thiscall with no stack arguments */
+        return;
+    }
+    obiwan_letterbox_orig();
 }

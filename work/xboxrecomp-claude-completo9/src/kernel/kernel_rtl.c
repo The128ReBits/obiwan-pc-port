@@ -217,6 +217,15 @@ static XBOX_CS_SLOT* xbox_cs_slot_of(CRITICAL_SECTION* cs)
         return NULL;
     return (XBOX_CS_SLOT*)(p - offsetof(XBOX_CS_SLOT, cs));
 }
+/* Once published, a shadow is never removed or moved. A thread can reuse
+ * its own resolved pointer without touching the shared table lock. */
+#define CS_CACHE_SIZE 32u
+typedef struct {
+    uintptr_t key;
+    CRITICAL_SECTION *shadow;
+} XboxCsCacheEntry;
+static RECOMP_TLS XboxCsCacheEntry g_cs_cache[CS_CACHE_SIZE];
+static RECOMP_TLS int g_cs_cache_mode;
 static SRWLOCK      g_cs_table_lock = SRWLOCK_INIT;
 static int          g_cs_table_full;
 
@@ -267,6 +276,16 @@ static CRITICAL_SECTION* xbox_cs_shadow(PRTL_CRITICAL_SECTION guest)
 
     if (!key)
         return NULL;
+    if (!g_cs_cache_mode) {
+        const char *setting = getenv("RECOMP_FIX_CS_SHADOW_CACHE");
+        g_cs_cache_mode = setting && !strcmp(setting, "1") ? 1 : -1;
+    }
+    XboxCsCacheEntry *cached = NULL;
+    if (g_cs_cache_mode > 0) {
+        size_t index = ((key >> 4) ^ (key >> 9) ^ (key >> 15)) & (CS_CACHE_SIZE - 1u);
+        cached = &g_cs_cache[index];
+        if (cached->key == key) return cached->shadow;
+    }
     home = (size_t)((key >> 4) % XBOX_CS_TABLE_SIZE);
 
     /* Shared pass first: after start-up almost every call finds an existing
@@ -279,8 +298,10 @@ static CRITICAL_SECTION* xbox_cs_shadow(PRTL_CRITICAL_SECTION guest)
         if (slot->key == 0) break;
     }
     ReleaseSRWLockShared(&g_cs_table_lock);
-    if (found)
+    if (found) {
+        if (cached) *cached = (XboxCsCacheEntry){key, found};
         return found;
+    }
 
     AcquireSRWLockExclusive(&g_cs_table_lock);
     for (i = 0; i < XBOX_CS_TABLE_SIZE; i++) {
@@ -296,6 +317,7 @@ static CRITICAL_SECTION* xbox_cs_shadow(PRTL_CRITICAL_SECTION guest)
         }
     }
     ReleaseSRWLockExclusive(&g_cs_table_lock);
+    if (found && cached) *cached = (XboxCsCacheEntry){key, found};
 
     if (!found && !g_cs_table_full) {
         g_cs_table_full = 1;

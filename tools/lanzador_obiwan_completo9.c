@@ -28,10 +28,10 @@
 #include <wchar.h>
 #include <shellapi.h>
 #include "obiwan_ajustes.h"
+#include "obiwan_ventana_juego.h"
 
 #define LANZ_BUILD_W L"obiwan-claude-completo-9"
 #define LANZ_BUILD_A "obiwan-claude-completo-9"
-#define LANZ_LOG_W   L"claude-completo9-normal"
 
 /* Copiadas tal cual de tools/lanzador_obiwan.c (v1-v5). */
 static const wchar_t *const k_clear[] = {
@@ -64,6 +64,7 @@ static const wchar_t *const k_default[][2] = {
 };
 
 static int g_seco;
+static int g_integrado;
 static HANDLE g_out = INVALID_HANDLE_VALUE;   /* --en-seco */
 static HANDLE g_log = INVALID_HANDLE_VALUE;
 
@@ -90,7 +91,7 @@ static void a_wide(const char *s, wchar_t *o, int n)
 
 static void fail(const wchar_t *msg)
 {
-    if (g_seco) {
+    if (g_seco || g_integrado) {
         char m[1024]; a_utf8(msg, m, sizeof m);
         sal("ERROR: %s\r\n", m);
         return;
@@ -171,39 +172,70 @@ static void listar_entorno(void)
     FreeEnvironmentStringsW(env);
 }
 
-/* Espera a que acaben todos los procesos del Job; devuelve el codigo del
- * ultimo que termino. */
-typedef struct { DWORD pid; HANDLE h; } Proc;
-static DWORD esperar_job(HANDLE job, HANDLE port, HANDLE first, DWORD first_pid)
+/* Track only live processes. The newest title owns the session result even
+ * when a retiring title completes after it. */
+typedef struct { DWORD pid; HANDLE h; unsigned long long order; } Proc;
+static DWORD esperar_job(HANDLE job, HANDLE port, HANDLE first, DWORD first_pid, HWND host, HANDLE stop, const wchar_t *image)
 {
-    Proc ps[64]; int np = 0, i; DWORD last = 0, nb; ULONG_PTR key; LPOVERLAPPED ov;
-    ps[np].pid = first_pid; ps[np].h = first; np++;
-    (void)job;
+    Proc running[64] = {{ first_pid, first, 0 }};
+    size_t count = 1;
+    unsigned long long sequence = 0, last_order = 0;
+    DWORD last = 0, message;
+    ULONG_PTR key;
+    LPOVERLAPPED value;
+    int cancelled = 0;
+
     for (;;) {
-        if (!GetQueuedCompletionStatus(port, &nb, &key, &ov, INFINITE)) break;
-        if (nb == JOB_OBJECT_MSG_NEW_PROCESS) {
-            DWORD pid = (DWORD)(ULONG_PTR)ov;
-            HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-            if (pid != first_pid) {
-                sal("[LAUNCH] proceso nuevo del juego: pid %lu\r\n", pid);
-                if (h && np < 64) { ps[np].pid = pid; ps[np].h = h; np++; } else if (h) CloseHandle(h);
-            } else if (h) CloseHandle(h);
-        } else if (nb == JOB_OBJECT_MSG_EXIT_PROCESS || nb == JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS) {
-            DWORD pid = (DWORD)(ULONG_PTR)ov, code = 0;
-            for (i = 0; i < np; i++)
-                if (ps[i].pid == pid && ps[i].h) {
-                    WaitForSingleObject(ps[i].h, 5000);
-                    GetExitCodeProcess(ps[i].h, &code);
-                    last = code;
-                }
-            sal("[LAUNCH] proceso %lu terminado: %lu%s\r\n", pid, code,
-                nb == JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS ? " (anormal)" : "");
-        } else if (nb == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO) {
+        if (host && !cancelled && (!IsWindow(host) || WaitForSingleObject(stop, 0) == WAIT_OBJECT_0)) {
+            TerminateJobObject(job, 0);
+            cancelled = 1;
+        }
+        if (!GetQueuedCompletionStatus(port, &message, &key, &value, host ? 100 : INFINITE)) {
+            if (GetLastError() == WAIT_TIMEOUT) continue;
+            last = GetLastError();
             break;
         }
+        if (message == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO) break;
+        DWORD pid = (DWORD)(ULONG_PTR)value;
+        if (message == JOB_OBJECT_MSG_NEW_PROCESS && pid != first_pid) {
+            HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            wchar_t path[MAX_PATH];
+            DWORD path_len = ARRAYSIZE(path);
+            if (!process) continue;
+            /* A Job can also receive Windows support processes, such as conhost. */
+            if (count == ARRAYSIZE(running) ||
+                !QueryFullProcessImageNameW(process, 0, path, &path_len) ||
+                _wcsicmp(path, image)) {
+                CloseHandle(process);
+                continue;
+            }
+            running[count++] = (Proc){pid, process, ++sequence};
+            sal("[LAUNCH] proceso nuevo del juego: pid %lu\r\n", pid);
+        } else if (message == JOB_OBJECT_MSG_EXIT_PROCESS || message == JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS) {
+            DWORD code = message == JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS ? ERROR_PROCESS_ABORTED : 0;
+            for (size_t i = 0; i < count; ++i) {
+                if (running[i].pid != pid) continue;
+                HANDLE process = running[i].h;
+                if (process) {
+                    DWORD actual;
+                    if (WaitForSingleObject(process, 5000) == WAIT_OBJECT_0 &&
+                        GetExitCodeProcess(process, &actual)) code = actual;
+                    if (process != first) CloseHandle(process);
+                }
+                if (running[i].order >= last_order) {
+                    last_order = running[i].order;
+                    last = code;
+                }
+                running[i] = running[--count];
+                sal("[LAUNCH] proceso %lu terminado: %lu%s\r\n", pid, code,
+                    message == JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS ? " (anormal)" : "");
+                break;
+            }
+        }
     }
-    for (i = 0; i < np; i++) if (ps[i].h && ps[i].h != first) CloseHandle(ps[i].h);
-    return last;
+    for (size_t i = 0; i < count; ++i)
+        if (running[i].h && running[i].h != first) CloseHandle(running[i].h);
+    return cancelled ? 0 : last;
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
@@ -213,7 +245,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     wchar_t logdir[MAX_PATH], log[MAX_PATH], local[MAX_PATH], dev[MAX_PATH], ini[MAX_PATH];
     wchar_t cmdline[4 * MAX_PATH], msg[2 * MAX_PATH], wed[32], wvar[AJ_VMAX], *slash;
     wchar_t **argv; int argc, a;
-    const wchar_t *ini_arg = NULL, *perfil = NULL;
+    const wchar_t *ini_arg = NULL, *perfil = NULL, *host_arg = NULL, *stop_arg = NULL;
     SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -229,6 +261,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     for (a = 1; argv && a < argc; a++) {
         if (!_wcsicmp(argv[a], L"medir")) medir = 1;
         else if (!_wcsicmp(argv[a], L"--en-seco")) g_seco = 1;
+        else if (!_wcsicmp(argv[a], L"--host") && a + 1 < argc) host_arg = argv[++a];
+        else if (!_wcsicmp(argv[a], L"--stop-event") && a + 1 < argc) stop_arg = argv[++a];
         else if (!_wcsicmp(argv[a], L"--ini") && a + 1 < argc) ini_arg = argv[++a];
         else if (!_wcsicmp(argv[a], L"--perfil") && a + 1 < argc) perfil = argv[++a];
         else if (!_wcsicmp(argv[a], L"--plantilla") && a + 1 < argc) {
@@ -240,6 +274,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             return (int)e;
         }
     }
+    g_integrado = host_arg != NULL;
     if (g_seco) {
         g_out = GetStdHandle(STD_OUTPUT_HANDLE);
         if (!g_out || g_out == INVALID_HANDLE_VALUE || GetFileType(g_out) == FILE_TYPE_UNKNOWN) {
@@ -376,8 +411,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     /* 5. log (no en seco) */
     GetLocalTime(&st);
     if (!g_seco) {
-        _snwprintf_s(log, MAX_PATH, _TRUNCATE, L"%s\\" LANZ_LOG_W L"-%04u%02u%02u-%02u%02u%02u.log",
-                     logdir, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        const wchar_t *prefix = g_integrado ? L"obiwan-fusion" : L"claude-completo9-normal";
+        _snwprintf_s(log, MAX_PATH, _TRUNCATE, L"%s\\%s-%04u%02u%02u-%02u%02u%02u.log",
+                     logdir, prefix, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
         g_log = CreateFileW(log, GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         if (g_log == INVALID_HANDLE_VALUE) {
             _snwprintf_s(msg, 2 * MAX_PATH, _TRUNCATE, L"No puedo crear el log:\n%s", log);
@@ -428,8 +464,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 
     /* 7. arrancar dentro de un Job Object y esperar a todos */
     {
-        HANDLE job = CreateJobObjectW(NULL, NULL), port = NULL;
+        HANDLE job = CreateJobObjectW(NULL, NULL), port = NULL, stop = NULL;
         JOBOBJECT_ASSOCIATE_COMPLETION_PORT acp;
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = { 0 };
+        VentanaJuego ventana = { 0 };
+        HWND host = NULL;
         int en_job = 0;
         ZeroMemory(&si, sizeof si);
         si.cb = sizeof si;
@@ -440,31 +479,68 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         if (job) {
             port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
             acp.CompletionKey = job; acp.CompletionPort = port;
-            if (!port || !SetInformationJobObject(job, JobObjectAssociateCompletionPortInformation, &acp, sizeof acp)) {
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if (!port || !SetInformationJobObject(job, JobObjectAssociateCompletionPortInformation, &acp, sizeof acp) ||
+                !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits)) {
                 if (port) CloseHandle(port);
                 CloseHandle(job); job = NULL; port = NULL;
             }
         }
+        SetEnvironmentVariableW(OBIWAN_HOST_ENV, NULL);
+        if (g_integrado) {
+            if (job && stop_arg && SetEnvironmentVariableW(OBIWAN_HOST_ENV, host_arg)) {
+                host = obiwan_host_from_env();
+                stop = OpenEventW(SYNCHRONIZE, FALSE, stop_arg);
+            }
+            if (!host || !stop) {
+                fail(L"No se pudo preparar la ventana integrada.");
+                if (stop) CloseHandle(stop);
+                if (port) CloseHandle(port);
+                if (job) CloseHandle(job);
+                return 1;
+            }
+            sal("[WINDOW] host integrado %p\r\n", (void *)host);
+        } else if (ventana_arrancar(&ventana, job)) {
+            sal("[WINDOW] host %p\r\n", (void *)ventana.hwnd);
+        }
         if (!CreateProcessW(exe, cmdline, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
                             NULL, base, &si, &pi)) {
             _snwprintf_s(msg, 2 * MAX_PATH, _TRUNCATE, L"No se pudo arrancar el juego (error %lu).", GetLastError());
+            ventana_parar(&ventana);
+            if (stop) CloseHandle(stop);
+            if (port) CloseHandle(port);
+            if (job) CloseHandle(job);
             CloseHandle(g_log);
             fail(msg);
             return 1;
         }
         if (job && AssignProcessToJobObject(job, pi.hProcess)) en_job = 1;
-        else sal("[LAUNCH] sin Job Object (error %lu): solo espero al primer proceso, como v5\r\n", GetLastError());
+        else if (g_integrado) {
+            fail(L"No se pudo unir el juego a la sesión integrada.");
+            TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            CloseHandle(stop);
+            CloseHandle(port);
+            CloseHandle(job);
+            return 1;
+        } else {
+            sal("[LAUNCH] sin Job Object (error %lu): solo espero al primer proceso, como v5\r\n", GetLastError());
+            ventana_parar(&ventana);
+        }
         ResumeThread(pi.hThread);
         CloseHandle(pi.hThread);
         if (en_job) {
-            code = esperar_job(job, port, pi.hProcess, pi.dwProcessId);
-            sal("[LAUNCH] todos los procesos del juego han terminado; codigo del ultimo: %lu\r\n", code);
+            code = esperar_job(job, port, pi.hProcess, pi.dwProcessId, host, stop, exe);
+            sal("[LAUNCH] todos los procesos del juego han terminado; codigo de la sesion: %lu\r\n", code);
         } else {
             WaitForSingleObject(pi.hProcess, INFINITE);
             GetExitCodeProcess(pi.hProcess, &code);
             sal("[LAUNCH] primer proceso finalizado: %lu\r\n", code);
         }
         CloseHandle(pi.hProcess);
+        ventana_parar(&ventana);
+        if (stop) CloseHandle(stop);
         if (port) CloseHandle(port);
         if (job) CloseHandle(job);
     }

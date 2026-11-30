@@ -50,6 +50,7 @@ static int pt_on_init(void) { const char *e = getenv("RECOMP_PERFRT"); g_pt_on =
 #define CHG_CONST  1u
 #define CHG_STATE  2u
 #define CHG_ACTION 4u
+#define CHG_VERTEX_OFFSETS 8u  /* guest source addresses; raw batches own a copy */
 static uint32_t s_chg = CHG_STATE | CHG_ACTION;
 static uint32_t s_last_chg = CHG_STATE;   /* (s_chg as the current draw found it) */
 static uint32_t s_mlast[0x800], s_mseen[0x800 / 32];
@@ -327,10 +328,10 @@ static int sw3d_method(uint32_t method, uint32_t param)
      * Obi-Wan's D3D sends it by these methods rather than as constants, and
      * without them every skinned character landed at the origin, unseen.
      * The fixed-function unit also adds the offset after the divide by w. */
-    if (method >= 0x0A20 && method < 0x0A30) { s_3d.vp_off[(method - 0x0A20) / 4] = f; sw3d_ctx_const(59, (method - 0x0A20) / 4, f); return 0; }
-    if (method >= 0x0AF0 && method < 0x0B00) { sw3d_ctx_const(58, (method - 0x0AF0) / 4, f); return 0; }
-    if (method >= 0x09D0 && method < 0x09E0) { sw3d_ctx_const(57, (method - 0x09D0) / 4, f); return 0; }
-    if (method >= 0x0A50 && method < 0x0A60) { sw3d_ctx_const(56, (method - 0x0A50) / 4, f); return 0; }
+    if (method >= 0x0A20 && method < 0x0A30) { s_3d.vp_off[(method - 0x0A20) / 4] = f; sw3d_ctx_const(59, (method - 0x0A20) / 4, f); return 1; }
+    if (method >= 0x0AF0 && method < 0x0B00) { sw3d_ctx_const(58, (method - 0x0AF0) / 4, f); return 1; }
+    if (method >= 0x09D0 && method < 0x09E0) { sw3d_ctx_const(57, (method - 0x09D0) / 4, f); return 1; }
+    if (method >= 0x0A50 && method < 0x0A60) { sw3d_ctx_const(56, (method - 0x0A50) / 4, f); return 1; }
     if (method >= 0x0260 && method < 0x0280) { s_3d.a_icw[(method - 0x0260) / 4] = param; s_3d.comb_seen = 1; return 1; }
     if (method >= 0x0A60 && method < 0x0A80) { s_3d.factor0[(method - 0x0A60) / 4] = param; return 1; }
     if (method >= 0x0A80 && method < 0x0AA0) { s_3d.factor1[(method - 0x0A80) / 4] = param; return 1; }
@@ -338,6 +339,10 @@ static int sw3d_method(uint32_t method, uint32_t param)
     if (method >= 0x0AC0 && method < 0x0AE0) { s_3d.c_icw[(method - 0x0AC0) / 4] = param; s_3d.comb_seen = 1; return 1; }
     if (method >= 0x1E40 && method < 0x1E60) { s_3d.c_ocw[(method - 0x1E40) / 4] = param; return 1; }
     if (method >= 0x09C0 && method < 0x09CC) { memcpy(&s_3d.fog_params[(method - 0x09C0) / 4], &param, 4); return 1; }
+    /* Fixed-function draws consume these values directly from s_ffr. */
+    if (method == 0x0294 || method == 0x0314 || method == 0x03B8 ||
+        (method >= 0x0420 && method < 0x0430) ||
+        (method >= 0x06C0 && method < 0x07C0)) return 1;
     switch (method) {
     case 0x1D98: s_clear_axes |= 1; return 1;   /* CLEAR_RECT_HORIZONTAL */
     case 0x1D9C: s_clear_axes |= 2; return 1;   /* CLEAR_RECT_VERTICAL */
@@ -979,8 +984,7 @@ static float sw3d_ff_fog_dist(float in[16][4], const SwVert *v)
     }
 }
 
-/* (Claude completo-9) The A/B uses frozen decoded inputs for both processors.
- * The ordinary CPU path still fetches exactly the same sixteen attributes. */
+/* The A/B uses frozen decoded inputs for both processors. */
 static int sw3d_transform_loaded(float in[16][4], SwVert *v)
 {
     float out[VP_OUTS][4];
@@ -1055,8 +1059,20 @@ static int sw3d_transform_loaded(float in[16][4], SwVert *v)
 static int sw3d_transform(uint32_t index, SwVert *v)
 {
     float in[16][4];
+    static const uint8_t ff_inputs[] = { 0, 2, 3, 4, 5, 9, 10, 11, 12 };
+    static int full_fetch = -1;
     uint32_t a;
-    for (a = 0; a < 16; a++) fetch_attr_any(a, index, in[a]);
+    if (full_fetch < 0) full_fetch = getenv("RECOMP_FF_FULL_FETCH") != NULL;
+    if (s_3d.mode == 2 || full_fetch) {
+        for (a = 0; a < 16; a++) fetch_attr_any(a, index, in[a]);
+    } else {
+        /* Position, normal, two colours, fog and four texture coordinates.
+         * The fixed-function transform never reads the other guest inputs. */
+        for (a = 0; a < sizeof ff_inputs; a++) {
+            uint32_t attr = ff_inputs[a];
+            fetch_attr_any(attr, index, in[attr]);
+        }
+    }
     return sw3d_transform_loaded(in, v);
 }
 
@@ -2616,6 +2632,7 @@ static int s_su_always = -1;
 static void sw3d_batch(void)
 {
     uint32_t i, n = s_gpu.idx_count;
+    int use_gpu;
     PT_T0(pt_setup0);
     {
         extern volatile uint32_t g_pb_runs;
@@ -2637,14 +2654,24 @@ static void sw3d_batch(void)
     if (s_3d.mode == 2 && !s_vp_slow) vp_decode();
     /* (1.9.5) the stages and combiners as decoded for the last draw, when no
      * texture, combiner or other register has changed since (the GPU path) */
-    if (!gpu_on() || (s_grp_su & (GRP_TEX | GRP_COMB | GRP_OTHER)) || s_su_always) {
+    use_gpu = gpu_on();
+    if (!use_gpu || (s_grp_su & (GRP_TEX | GRP_COMB | GRP_OTHER)) || s_su_always) {
         s_grp_su = 0;
         sw3d_setup_stages();
         sw3d_tex_usage();
-        if (!gpu_on()) sw3d_bind_texels();
+        if (!use_gpu) sw3d_bind_texels();
         sw3d_comb_prepare();
         sw3d_comb_compile();
     }
+    if (s_stage[0].enabled) note_texture_use();
+    if (use_gpu) {
+        PT_ADD(PT_SETUP, pt_setup0);
+        PT_T0(pt_b0);
+        gpu_batch();
+        PT_ADD(PT_BATCH, pt_b0);
+        return;
+    }
+    /* Only the CPU rasterizer consumes this interpolation mask. */
     {
         int st, k;
         memset(s_attr_need, 0, sizeof s_attr_need);
@@ -2654,9 +2681,6 @@ static void sw3d_batch(void)
             if (s_tex_used[st] || (s_stage[st].mode && s_stage[st].mode != 1 && s_stage[st].mode != 2))
                 for (k = 0; k < 4; k++) s_attr_need[SA_T0 + 4 * st + k] = 1;
     }
-    if (s_stage[0].enabled) note_texture_use();
-
-    if (gpu_on()) { PT_ADD(PT_SETUP, pt_setup0); PT_T0(pt_b0); gpu_batch(); PT_ADD(PT_BATCH, pt_b0); return; }
     s_surface_ok = surface_begin_batch((uint8_t *)xbox_GetMemoryOffset());
     if (!s_surface_ok) return;
     if ((s_3d.depth_test || s_3d.stencil_test)

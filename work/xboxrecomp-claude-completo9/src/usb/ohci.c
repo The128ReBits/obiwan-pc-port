@@ -1062,6 +1062,35 @@ static void ohci_reset(OhciController *hc, uint32_t base, int index)
  * the interrupt it has been waiting for. Repeat delivery and the transfer
  * lists come after that answer, not before it.
  */
+static void ohci_wait_for_tick(void)
+{
+#ifdef _WIN32
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+    /* This worker has its own timer. A hidden window can have Sleep(4)
+     * rounded to a 15.6 ms system tick despite the guest's 4 ms endpoint. */
+    static HANDLE timer;
+    static int initialized;
+    if (!initialized) {
+        const char *fix = getenv("RECOMP_FIX_OHCI_PRECISE_TICK");
+        initialized = 1;
+        if (!fix || fix[0] != '0')
+            timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                           TIMER_MODIFY_STATE | SYNCHRONIZE);
+    }
+    if (timer) {
+        LARGE_INTEGER relative;
+        relative.QuadPart = -(LONGLONG)OHCI_TICK_MS * 10000;
+        if (SetWaitableTimer(timer, &relative, 0, NULL, NULL, FALSE) &&
+            WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0) return;
+        CloseHandle(timer);
+        timer = NULL;
+    }
+#endif
+    Sleep(OHCI_TICK_MS);
+}
+
 static DWORD WINAPI ohci_thread(LPVOID unused)
 {
     /* This thread calls recompiled code, so it needs what any thread running
@@ -1098,7 +1127,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
         uint32_t control, enable, status;
         uint32_t pass_done = 0;     /* this pass's done queue, newest first */
 
-        Sleep(OHCI_TICK_MS);
+        ohci_wait_for_tick();
         control = hc->reg[HcControl / 4];
         enable  = hc->reg[HcInterruptEnable / 4];
 

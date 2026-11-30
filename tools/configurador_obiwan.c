@@ -1,13 +1,13 @@
 /* configurador_obiwan.c -- "Configurar Obi-Wan.exe" (Claude completo-4, 2026-11-06)
  *
  * Ventana para cambiar obiwan.ini sin editarlo a mano. No arranca nada por
- * su cuenta: solo "Jugar" (y "Jugar y medir") abren el lanzador 6, y solo
+ * su cuenta: solo "Jugar" (y "Jugar y medir") abren el lanzador 11, y solo
  * si los pulsa la persona que juega.
  *
  * Win32 + comctl32 v6, sin dependencias. Compilar con
  * tools\build_configurador_obiwan.cmd (cl /W4 /utf-8).
  *
- *   tools/obiwan_ajustes.h            tabla de ajustes (la comparte el lanzador 6)
+ *   tools/obiwan_ajustes.h            tabla de ajustes compartida con el lanzador
  *   tools/configurador_obiwan_textos.h textos de la ventana (es, en)
  *   tools/configurador_obiwan_tareas.inc lo que se hace sin ventana (ISO, zip...)
  *   tools/configurador_obiwan_paginas.inc el contenido de cada página
@@ -46,6 +46,9 @@
 
 #pragma warning(disable: 4204)   /* inicializadores no constantes (C) */
 #pragma warning(disable: 4505)   /* funciones static que no se usan en esta herramienta */
+#ifdef OBIWAN_FUSION
+#include "obiwan_ventana_juego.h"
+#endif
 
 /* ------------------------------------------------------------------ */
 /* textos                                                              */
@@ -163,22 +166,22 @@ enum { C_FONDO, C_PANEL, C_CAMPO, C_BOTON, C_BORDE, C_TEXTO, C_GRIS, C_ACENTO, C
        C_SEL, C_TEXTO_ACENTO, C_N };
 static COLORREF g_col[C_N];
 static HBRUSH g_br[C_N];
-static HFONT g_f_normal, g_f_semi, g_f_seccion, g_f_titulo, g_f_mono;
+static HFONT g_f_normal, g_f_semi, g_f_seccion, g_f_titulo, g_f_mono, g_f_iconos;
 
 static void colores(void)
 {
     int i;
     if (g_oscuro) {
-        g_col[C_FONDO] = RGB(32, 32, 32);   g_col[C_PANEL] = RGB(28, 28, 28);  g_col[C_CAMPO] = RGB(45, 45, 45);
-        g_col[C_BOTON] = RGB(55, 55, 55);   g_col[C_BORDE] = RGB(80, 80, 80);  g_col[C_TEXTO] = RGB(240, 240, 240);
-        g_col[C_GRIS] = RGB(170, 170, 170); g_col[C_ACENTO] = RGB(96, 165, 250); g_col[C_AVISO] = RGB(250, 190, 80);
-        g_col[C_OK] = RGB(110, 200, 120);   g_col[C_ERROR] = RGB(240, 110, 110); g_col[C_SEL] = RGB(50, 50, 50);
+        g_col[C_FONDO] = RGB(27, 32, 42);   g_col[C_PANEL] = RGB(20, 24, 33);  g_col[C_CAMPO] = RGB(37, 44, 56);
+        g_col[C_BOTON] = RGB(39, 48, 62);   g_col[C_BORDE] = RGB(63, 74, 93);  g_col[C_TEXTO] = RGB(239, 244, 252);
+        g_col[C_GRIS] = RGB(170, 183, 202); g_col[C_ACENTO] = RGB(129, 188, 255); g_col[C_AVISO] = RGB(250, 190, 80);
+        g_col[C_OK] = RGB(110, 200, 120);   g_col[C_ERROR] = RGB(255, 133, 133); g_col[C_SEL] = RGB(34, 52, 76);
         g_col[C_TEXTO_ACENTO] = RGB(16, 24, 40);
     } else {
-        g_col[C_FONDO] = RGB(249, 249, 249); g_col[C_PANEL] = RGB(243, 243, 243); g_col[C_CAMPO] = RGB(255, 255, 255);
-        g_col[C_BOTON] = RGB(251, 251, 251); g_col[C_BORDE] = RGB(200, 200, 200); g_col[C_TEXTO] = RGB(26, 26, 26);
-        g_col[C_GRIS] = RGB(96, 96, 96);     g_col[C_ACENTO] = RGB(0, 95, 184);   g_col[C_AVISO] = RGB(157, 93, 0);
-        g_col[C_OK] = RGB(16, 124, 16);      g_col[C_ERROR] = RGB(196, 43, 28);   g_col[C_SEL] = RGB(228, 228, 228);
+        g_col[C_FONDO] = RGB(250, 252, 255); g_col[C_PANEL] = RGB(237, 242, 249); g_col[C_CAMPO] = RGB(255, 255, 255);
+        g_col[C_BOTON] = RGB(253, 254, 255); g_col[C_BORDE] = RGB(186, 200, 218); g_col[C_TEXTO] = RGB(21, 34, 53);
+        g_col[C_GRIS] = RGB(78, 94, 116);    g_col[C_ACENTO] = RGB(0, 88, 169);   g_col[C_AVISO] = RGB(136, 78, 0);
+        g_col[C_OK] = RGB(16, 104, 54);      g_col[C_ERROR] = RGB(174, 38, 29);   g_col[C_SEL] = RGB(217, 232, 253);
         g_col[C_TEXTO_ACENTO] = RGB(255, 255, 255);
     }
     for (i = 0; i < C_N; i++) { if (g_br[i]) DeleteObject(g_br[i]); g_br[i] = CreateSolidBrush(g_col[i]); }
@@ -189,15 +192,32 @@ static HFONT fuente(int decimas_pt, int peso, const wchar_t *cara)
     return CreateFontW(-MulDiv(decimas_pt, g_dpi, 720), 0, 0, 0, peso, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, cara);
 }
+static int CALLBACK familia_encontrada(const LOGFONTW *lf, const TEXTMETRICW *tm, DWORD tipo, LPARAM datos)
+{
+    (void)lf; (void)tm; (void)tipo;
+    *(int *)datos = 1;
+    return 0;
+}
+
 static void fuentes(void)
 {
-    HFONT *f[] = { &g_f_normal, &g_f_semi, &g_f_seccion, &g_f_titulo, &g_f_mono }; int i;
-    for (i = 0; i < 5; i++) if (*f[i]) { DeleteObject(*f[i]); *f[i] = NULL; }
-    g_f_normal  = fuente(100, FW_NORMAL, L"Segoe UI");
-    g_f_semi    = fuente(100, FW_SEMIBOLD, L"Segoe UI");
-    g_f_seccion = fuente(115, FW_SEMIBOLD, L"Segoe UI");
-    g_f_titulo  = fuente(150, FW_SEMIBOLD, L"Segoe UI");
+    HFONT *f[] = { &g_f_normal, &g_f_semi, &g_f_seccion, &g_f_titulo, &g_f_mono, &g_f_iconos };
+    const wchar_t *cara = L"Segoe UI";
+    LOGFONTW lf = {0}; HDC dc = GetDC(NULL); size_t i; int disponible = 0;
+    if (dc) {
+        lf.lfCharSet = DEFAULT_CHARSET;
+        wcscpy_s(lf.lfFaceName, LF_FACESIZE, L"Segoe UI Variable");
+        EnumFontFamiliesExW(dc, &lf, familia_encontrada, (LPARAM)&disponible, 0);
+        ReleaseDC(NULL, dc);
+        if (disponible) cara = lf.lfFaceName;
+    }
+    for (i = 0; i < ARRAYSIZE(f); i++) if (*f[i]) DeleteObject(*f[i]);
+    g_f_normal  = fuente(100, FW_NORMAL, cara);
+    g_f_semi    = fuente(100, FW_SEMIBOLD, cara);
+    g_f_seccion = fuente(120, FW_SEMIBOLD, cara);
+    g_f_titulo  = fuente(180, FW_SEMIBOLD, cara);
     g_f_mono    = fuente(95, FW_NORMAL, L"Consolas");
+    g_f_iconos  = fuente(115, FW_NORMAL, L"Segoe MDL2 Assets");
 }
 
 static int tema_del_sistema(void)
@@ -231,10 +251,14 @@ static void tema_control(HWND h, const wchar_t *oscuro, const wchar_t *claro)
 }
 static void tema_ventana(HWND h)
 {
-    BOOL d = g_oscuro; int mica = 2;
+    BOOL d = g_oscuro;
+    DWM_WINDOW_CORNER_PREFERENCE esquina = DWMWCP_ROUND;
     if (p_allow_dark) p_allow_dark(h, g_oscuro);
-    DwmSetWindowAttribute(h, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &d, sizeof d);
-    DwmSetWindowAttribute(h, 38 /* DWMWA_SYSTEMBACKDROP_TYPE: Mica */, &mica, sizeof mica);
+    DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &d, sizeof d);
+    DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &esquina, sizeof esquina);
+    DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, &g_col[C_PANEL], sizeof(COLORREF));
+    DwmSetWindowAttribute(h, DWMWA_TEXT_COLOR, &g_col[C_TEXTO], sizeof(COLORREF));
+    DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &g_col[C_BORDE], sizeof(COLORREF));
 }
 
 /* ------------------------------------------------------------------ */
@@ -245,12 +269,13 @@ static void tema_ventana(HWND h)
 #define WM_APP_FIN      (WM_APP + 3)
 #define ID_GUARDAR   101
 #define ID_DESCARTAR 102
-#define ID_CERRAR    103
+#define ID_JUGAR     103
 #define ID_NAV       104
+#define ID_RESET_ALL 105
 #define ID_CTL       2000
 #define TIMER_MANDO  7
 
-static HWND g_main, g_nav, g_pagina, g_estado, g_sucio, g_b_guardar, g_b_descartar, g_b_cerrar;
+static HWND g_main, g_nav, g_pagina, g_estado, g_sucio, g_b_guardar, g_b_descartar, g_b_jugar, g_b_reset;
 static int g_pag, g_scroll, g_alto, g_construyendo, g_rehacer_pendiente, g_todo_pendiente;
 static wchar_t g_msg[1024];   /* último mensaje de la barra de abajo */
 static int g_msg_color = C_GRIS;
@@ -258,14 +283,14 @@ static int g_msg_color = C_GRIS;
 /* botones dibujados a mano: GWLP_USERDATA = estilo | marcado << 8 */
 enum { B_NORMAL, B_ACENTO, B_CHECK, B_RADIO };
 
-enum { K_TEXTO, K_AJ_COMBO, K_AJ_EDIT, K_AJ_LISTA, K_AJ_CHECK, K_ACCION, K_EDICION, K_OTRO };
+enum { K_TEXTO, K_AJ_COMBO, K_AJ_EDIT, K_AJ_LISTA, K_AJ_CHECK, K_ACCION, K_EDICION, K_OTRO, K_FIX };
 typedef struct { HWND h; int kind, aj, sub; } Ctl;
 #define MAX_CTL 700
 static Ctl g_ctl[MAX_CTL];
 static int g_nctl;
 
 static int hh(void) { return S(72); }   /* cabecera */
-static int nw(void) { return S(210); }  /* navegación */
+static int nw(void) { return S(222); }  /* navegación */
 static int bh(void) { return S(56); }   /* barra de abajo */
 
 static void poner_estado(int color, const wchar_t *f, ...)
@@ -484,6 +509,8 @@ static int tarea_en_marcha(void);
 static void cancelar_tarea_y_esperar(void);
 static int guardar(void);
 static void temporizador_mando(void);
+static void lanzar(int medir);
+static void accion_restablecer(void);
 
 static void rehacer_pagina(int conservar_scroll)
 {
@@ -493,9 +520,9 @@ static void rehacer_pagina(int conservar_scroll)
     g_rehacer_pendiente = 0;
     if (!conservar_scroll) g_scroll = 0;
     SendMessageW(g_pagina, WM_SETREDRAW, FALSE, 0);
+    g_construyendo = 1;
     while ((c = GetWindow(g_pagina, GW_CHILD)) != NULL) DestroyWindow(c);
     g_nctl = 0;
-    g_construyendo = 1;
     construir_pagina();
     g_construyendo = 0;
     {
@@ -587,24 +614,40 @@ static LRESULT CALLBACK pagina_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 /* ------------------------------------------------------------------ */
 /* ventana principal                                                   */
 /* ------------------------------------------------------------------ */
-static const int k_nav_textos[AJP_N] = { T_NAV_JUGAR, T_NAV_PANTALLA, T_NAV_GRAFICOS, T_NAV_AUDIO, T_NAV_CONTROLES,
-                                         T_NAV_IDIOMA, T_NAV_HERRAMIENTAS, T_NAV_DEV, T_NAV_CREDITOS };
+static const struct { int texto; wchar_t icono; } k_nav[AJP_N] = {
+    { T_NAV_JUGAR,        0xE768 },
+    { T_NAV_GRAFICOS,     0xE91B },
+    { T_NAV_PANTALLA,     0xE7F4 },
+    { T_NAV_RENDIMIENTO,  0xE945 },
+    { T_NAV_SOMBRAS,      0xE706 },
+    { T_NAV_CONTROLES,    0xE7FC },
+    { T_NAV_AUDIO,        0xE767 },
+    { T_NAV_DEV,          0xE713 },
+    { T_NAV_DIAGNOSTICO,  0xE9D9 },
+    { T_NAV_IDIOMA,       0xE774 },
+    { T_NAV_HERRAMIENTAS, 0xE8B7 },
+    { T_NAV_CREDITOS,     0xE946 },
+};
 
 static void colocar(void)
 {
-    RECT r; int W_, H_, x, wg, wd, wc, y, alto = S(34), sep = S(8);
+    RECT r; int W_, H_, x, wg, wd, wj, wr, y, alto = S(34), sep = S(8);
     if (!g_main) return;
     GetClientRect(g_main, &r); W_ = r.right; H_ = r.bottom;
     SetWindowPos(g_nav, NULL, 0, hh(), nw(), H_ - hh() - bh(), SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(g_pagina, NULL, nw(), hh(), W_ - nw(), H_ - hh() - bh(), SWP_NOZORDER | SWP_NOACTIVATE);
-    wg = ancho_boton(T(T_GUARDAR), g_f_semi); wd = ancho_boton(T(T_DESCARTAR), g_f_normal); wc = ancho_boton(T(T_CERRAR), g_f_normal);
+    wg = ancho_boton(T(T_GUARDAR), g_f_normal);
+    wd = ancho_boton(T(T_DESCARTAR), g_f_normal);
+    wj = ancho_boton(T(T_JUGAR), g_f_semi) + S(14);
+    wr = ancho_boton(T(T_RESET_ALL), g_f_normal);
+    SetWindowPos(g_b_reset, NULL, W_ - S(24) - wr, (hh() - alto) / 2, wr, alto, SWP_NOZORDER | SWP_NOACTIVATE);
     y = H_ - bh() + (bh() - alto) / 2;
-    x = W_ - S(16) - wc;
-    SetWindowPos(g_b_cerrar, NULL, x, y, wc, alto, SWP_NOZORDER | SWP_NOACTIVATE);
-    x -= sep + wd;
-    SetWindowPos(g_b_descartar, NULL, x, y, wd, alto, SWP_NOZORDER | SWP_NOACTIVATE);
+    x = W_ - S(16) - wj;
+    SetWindowPos(g_b_jugar, NULL, x, y, wj, alto, SWP_NOZORDER | SWP_NOACTIVATE);
     x -= sep + wg;
     SetWindowPos(g_b_guardar, NULL, x, y, wg, alto, SWP_NOZORDER | SWP_NOACTIVATE);
+    x -= sep + wd;
+    SetWindowPos(g_b_descartar, NULL, x, y, wd, alto, SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(g_estado, NULL, S(16), H_ - bh() + S(7), x - S(32), S(20), SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(g_sucio, NULL, S(16), H_ - bh() + S(29), x - S(32), S(20), SWP_NOZORDER | SWP_NOACTIVATE);
     SendMessageW(g_nav, LB_SETITEMHEIGHT, 0, S(36));
@@ -616,9 +659,10 @@ static void poner_fuentes_principales(void)
     SendMessageW(g_nav, WM_SETFONT, (WPARAM)g_f_normal, TRUE);
     SendMessageW(g_estado, WM_SETFONT, (WPARAM)g_f_normal, TRUE);
     SendMessageW(g_sucio, WM_SETFONT, (WPARAM)g_f_normal, TRUE);
-    SendMessageW(g_b_guardar, WM_SETFONT, (WPARAM)g_f_semi, TRUE);
+    SendMessageW(g_b_guardar, WM_SETFONT, (WPARAM)g_f_normal, TRUE);
     SendMessageW(g_b_descartar, WM_SETFONT, (WPARAM)g_f_normal, TRUE);
-    SendMessageW(g_b_cerrar, WM_SETFONT, (WPARAM)g_f_normal, TRUE);
+    SendMessageW(g_b_jugar, WM_SETFONT, (WPARAM)g_f_semi, TRUE);
+    SendMessageW(g_b_reset, WM_SETFONT, (WPARAM)g_f_normal, TRUE);
 }
 
 /* Cambio de idioma o de tema: textos fijos de la ventana y página. */
@@ -628,11 +672,12 @@ static void rehacer_todo(void)
     textos_libres();
     SetWindowTextW(g_main, T(T_TITULO));
     SendMessageW(g_nav, LB_RESETCONTENT, 0, 0);
-    for (i = 0; i < AJP_N; i++) SendMessageW(g_nav, LB_ADDSTRING, 0, (LPARAM)T(k_nav_textos[i]));
+    for (i = 0; i < AJP_N; i++) SendMessageW(g_nav, LB_ADDSTRING, 0, (LPARAM)T(k_nav[i].texto));
     SendMessageW(g_nav, LB_SETCURSEL, (WPARAM)g_pag, 0);
     SetWindowTextW(g_b_guardar, T(T_GUARDAR));
     SetWindowTextW(g_b_descartar, T(T_DESCARTAR));
-    SetWindowTextW(g_b_cerrar, T(T_CERRAR));
+    SetWindowTextW(g_b_jugar, T(T_JUGAR));
+    SetWindowTextW(g_b_reset, T(T_RESET_ALL));
     tema_ventana(g_main);
     tema_control(g_nav, L"DarkMode_Explorer", L"Explorer");
     tema_control(g_pagina, L"DarkMode_Explorer", L"Explorer");
@@ -647,7 +692,7 @@ static void dibujar_nav(const DRAWITEMSTRUCT *di)
 {
     HDC dc = di->hDC; RECT r = di->rcItem; wchar_t s[128];
     int sel = (di->itemState & ODS_SELECTED) != 0, foco = (di->itemState & ODS_FOCUS) != 0 && GetFocus() == g_nav;
-    if ((int)di->itemID < 0) { FillRect(dc, &r, g_br[C_PANEL]); return; }
+    if (di->itemID >= AJP_N) { FillRect(dc, &r, g_br[C_PANEL]); return; }
     FillRect(dc, &r, g_br[C_PANEL]);
     SendMessageW(g_nav, LB_GETTEXT, di->itemID, (LPARAM)s);
     {
@@ -663,11 +708,16 @@ static void dibujar_nav(const DRAWITEMSTRUCT *di)
             RECT bar = { b.left + S(1), b.top + S(8), b.left + S(4), b.bottom - S(8) };
             FillRect(dc, &bar, g_br[C_ACENTO]);
         }
-        b.left += S(16);
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, g_col[C_TEXTO]);
         {
-            HGDIOBJ of = SelectObject(dc, sel ? g_f_semi : g_f_normal);
+            HGDIOBJ of = SelectObject(dc, g_f_iconos);
+            RECT icono = b;
+            icono.left += S(14); icono.right = icono.left + S(20);
+            SetTextColor(dc, g_col[sel ? C_ACENTO : C_GRIS]);
+            DrawTextW(dc, &k_nav[di->itemID].icono, 1, &icono, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(dc, sel ? g_f_semi : g_f_normal);
+            SetTextColor(dc, g_col[C_TEXTO]);
+            b.left += S(44);
             DrawTextW(dc, s, -1, &b, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
             SelectObject(dc, of);
         }
@@ -681,33 +731,57 @@ static void pintar_cabecera(HDC dc)
     SetBkMode(dc, TRANSPARENT);
     {
         HGDIOBJ of = SelectObject(dc, g_f_titulo);
-        t.left = S(24); t.top = S(12); t.right = r.right - S(24); t.bottom = S(42);
+        t.left = S(24); t.top = S(8); t.right = r.right - S(48) - ancho_boton(T(T_RESET_ALL), g_f_normal); t.bottom = S(40);
         SetTextColor(dc, g_col[C_TEXTO]);
         DrawTextW(dc, T(T_TITULO), -1, &t, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
         SelectObject(dc, g_f_normal);
-        t.top = S(42); t.bottom = S(64);
+        t.top = S(40); t.bottom = S(62);
         SetTextColor(dc, g_col[C_GRIS]);
         DrawTextW(dc, T(T_SUBTITULO), -1, &t, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS);
         SelectObject(dc, of);
     }
-    {   /* raya entre la página y la barra de abajo */
-        RECT l = { nw(), r.bottom - bh(), r.right, r.bottom - bh() + 1 };
-        FillRect(dc, &l, g_br[C_BORDE]);
+    {
+        RECT superior = { nw(), hh() - 1, r.right, hh() };
+        RECT inferior = { 0, r.bottom - bh(), r.right, r.bottom - bh() + 1 };
+        FillRect(dc, &superior, g_br[C_BORDE]);
+        FillRect(dc, &inferior, g_br[C_BORDE]);
     }
 }
 
-static void fuentes_y_rehacer(void)
-{
-    fuentes();
-    rehacer_todo();
-}
-
+#ifdef OBIWAN_FUSION
+#include "obiwan_sesion.inc"
+#endif
 static LRESULT CALLBACK principal_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
+#ifdef OBIWAN_FUSION
+    case OBIWAN_HOST_ATTACH:
+        sesion_adjuntar(h, (HWND)w);
+        return 0;
+    case OBIWAN_HOST_FULLSCREEN:
+        if ((HWND)w == g_sesion.view) ventana_pantalla_completa(&g_sesion);
+        return 0;
+    case OBIWAN_HOST_TITLE:
+        if ((HWND)w == g_sesion.view) {
+            wchar_t title[160];
+            if (GetWindowTextW(g_sesion.view, title, ARRAYSIZE(title))) SetWindowTextW(h, title);
+        }
+        return 0;
+    case WM_ACTIVATE:
+        if (LOWORD(w) != WA_INACTIVE && g_sesion.view)
+            PostMessageW(g_sesion.view, OBIWAN_HOST_FOCUS, 0, 0);
+        break;
+    case WM_TIMER:
+        if (w == TIMER_SESION) { sesion_comprobar(); return 0; }
+        break;
+#endif
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
+#ifdef OBIWAN_FUSION
+        if (g_sesion.view) FillRect(dc, &ps.rcPaint, GetSysColorBrush(COLOR_WINDOWTEXT));
+        else
+#endif
         pintar_cabecera(dc);
         EndPaint(h, &ps);
         return 0; }
@@ -747,7 +821,9 @@ static LRESULT CALLBACK principal_proc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (g_lang != lang_antes) rehacer_todo(); else { actualizar_sucio(); rehacer_pagina(1); }
             return 0;
         }
-        if (id == ID_CERRAR || id == IDCANCEL) { PostMessageW(h, WM_CLOSE, 0, 0); return 0; }
+        if (id == ID_JUGAR && cod == BN_CLICKED) { lanzar(0); return 0; }
+        if (id == ID_RESET_ALL && cod == BN_CLICKED) { accion_restablecer(); return 0; }
+        if (id == IDCANCEL) { PostMessageW(h, WM_CLOSE, 0, 0); return 0; }
         if (id == IDOK) {   /* Intro: pulsa el botón que tiene el foco */
             HWND f = GetFocus(); wchar_t cls[16];
             if (f) { GetClassNameW(f, cls, 16); if (!_wcsicmp(cls, L"Button")) SendMessageW(f, BM_CLICK, 0, 0); }
@@ -761,6 +837,9 @@ static LRESULT CALLBACK principal_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     case WM_APP_PROGRESO: case WM_APP_FIN: tarea_terminada(w, l | (m == WM_APP_FIN ? 0x10000 : 0)); return 0;
     case WM_SIZE:
+#ifdef OBIWAN_FUSION
+        if (g_sesion.view) { ventana_ajustar_vista(h, g_sesion.view); return 0; }
+#endif
         if (g_nav) { colocar(); pedir_rehacer(); }
         return 0;
     case WM_GETMINMAXINFO: {
@@ -784,6 +863,13 @@ static LRESULT CALLBACK principal_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         break;
     case WM_CLOSE:
+#ifdef OBIWAN_FUSION
+        if (g_sesion_proceso) {
+            g_sesion_cerrar = 1;
+            SetEvent(g_sesion_stop);
+            return 0;
+        }
+#endif
         if (tarea_en_marcha()) {
             if (MessageBoxW(h, T(T_TAREA_EN_MARCHA), T(T_TITULO), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return 0;
             cancelar_tarea_y_esperar();
@@ -808,11 +894,22 @@ static int crear_ventana(int x, int y, int show)
     WNDCLASSEXW wc; HICON ic = LoadIconW(g_inst, MAKEINTRESOURCEW(1));
     memset(&wc, 0, sizeof wc);
     wc.cbSize = sizeof wc; wc.hInstance = g_inst; wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-    wc.lpfnWndProc = principal_proc; wc.lpszClassName = L"OWConfigurador"; wc.hIcon = ic; wc.hIconSm = ic;
+    wc.lpfnWndProc = principal_proc;
+#ifdef OBIWAN_FUSION
+    wc.lpszClassName = OBIWAN_HOST_CLASS;
+#else
+    wc.lpszClassName = L"OWConfigurador";
+#endif
+    wc.hIcon = ic; wc.hIconSm = ic;
     if (!RegisterClassExW(&wc)) return 0;
     wc.lpfnWndProc = pagina_proc; wc.lpszClassName = L"OWPagina"; wc.hIcon = NULL; wc.hIconSm = NULL;
     if (!RegisterClassExW(&wc)) return 0;
-    g_main = CreateWindowExW(WS_EX_CONTROLPARENT, L"OWConfigurador", T(T_TITULO),
+    g_main = CreateWindowExW(WS_EX_CONTROLPARENT,
+#ifdef OBIWAN_FUSION
+                             OBIWAN_HOST_CLASS, L"Obi-Wan",
+#else
+                             L"OWConfigurador", T(T_TITULO),
+#endif
                              WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, S(1060), S(760), NULL, NULL, g_inst, NULL);
     if (!g_main) return 0;
     if (!g_dpi_forzado) {
@@ -822,7 +919,7 @@ static int crear_ventana(int x, int y, int show)
             SetWindowPos(g_main, NULL, 0, 0, S(1060), S(760), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
-    g_nav = CreateWindowExW(0, L"LISTBOX", NULL, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | LBS_NOTIFY |
+    g_nav = CreateWindowExW(0, L"LISTBOX", NULL, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | WS_VSCROLL | LBS_NOTIFY |
                             LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT, 0, 0, 10, 10, g_main,
                             (HMENU)(INT_PTR)ID_NAV, g_inst, NULL);
     g_pagina = CreateWindowExW(WS_EX_CONTROLPARENT, L"OWPagina", NULL, WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN | WS_TABSTOP,
@@ -831,13 +928,16 @@ static int crear_ventana(int x, int y, int show)
                                   g_main, (HMENU)(INT_PTR)ID_GUARDAR, g_inst, NULL);
     g_b_descartar = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_OWNERDRAW, 0, 0, 10, 10,
                                     g_main, (HMENU)(INT_PTR)ID_DESCARTAR, g_inst, NULL);
-    g_b_cerrar = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_OWNERDRAW, 0, 0, 10, 10,
-                                 g_main, (HMENU)(INT_PTR)ID_CERRAR, g_inst, NULL);
+    g_b_jugar = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_OWNERDRAW, 0, 0, 10, 10,
+                                g_main, (HMENU)(INT_PTR)ID_JUGAR, g_inst, NULL);
+    g_b_reset = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_OWNERDRAW, 0, 0, 10, 10,
+                                g_main, (HMENU)(INT_PTR)ID_RESET_ALL, g_inst, NULL);
     g_estado = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX | SS_ENDELLIPSIS, 0, 0, 10, 10, g_main, NULL, g_inst, NULL);
     g_sucio = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX | SS_ENDELLIPSIS, 0, 0, 10, 10, g_main, NULL, g_inst, NULL);
-    SetWindowLongPtrW(g_b_guardar, GWLP_USERDATA, B_ACENTO);
+    SetWindowLongPtrW(g_b_guardar, GWLP_USERDATA, B_NORMAL);
     SetWindowLongPtrW(g_b_descartar, GWLP_USERDATA, B_NORMAL);
-    SetWindowLongPtrW(g_b_cerrar, GWLP_USERDATA, B_NORMAL);
+    SetWindowLongPtrW(g_b_jugar, GWLP_USERDATA, B_ACENTO);
+    SetWindowLongPtrW(g_b_reset, GWLP_USERDATA, B_NORMAL);
     rehacer_todo();
     if (g_msg[0]) poner_estado(g_msg_color, L"%s", g_msg);
     ShowWindow(g_main, show);
@@ -859,6 +959,13 @@ static int bucle(void)
 {
     MSG msg; HWND foco_antes = NULL;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+#ifdef OBIWAN_FUSION
+        if (g_sesion.view) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+            continue;
+        }
+#endif
         if (msg.message == WM_KEYDOWN && GetKeyState(VK_CONTROL) < 0 && (msg.hwnd == g_main || IsChild(g_main, msg.hwnd))) {
             if (msg.wParam == 'S') { guardar(); continue; }
             if (msg.wParam == VK_TAB && !combo_desplegado(GetFocus())) {

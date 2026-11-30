@@ -47,18 +47,22 @@ static void lang_de_conf(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* rutas (las mismas reglas que el lanzador 6)                         */
+/* rutas del lanzador 11                                               */
 /* ------------------------------------------------------------------ */
-#define BUILD_LANZ "obiwan-claude-completo-4"
-#define BUILD_LANZ_W L"obiwan-claude-completo-4"
+#define BUILD_LANZ "obiwan-claude-completo-9"
+#define BUILD_LANZ_W L"obiwan-claude-completo-9"
+#ifdef OBIWAN_FUSION
+#define LANZADOR_W L"Obi-Wan.exe"
+#else
+#define LANZADOR_W L"Jugar Obi-Wan.exe"
+#endif
 
-/* lanzador_obiwan_completo4.c:288-298 */
 static void ruta_exe(wchar_t *o, size_t n)
 {
     _snwprintf_s(o, n, _TRUNCATE, L"%s\\build\\" BUILD_LANZ_W L"\\obiwan_recomp.exe", g_base);
     if (aj_dev_activo(&g_conf)) {
         const char *v = V("Developer", "variante");
-        if (_stricmp(v, BUILD_LANZ)) {
+        if (_stricmp(v, BUILD_LANZ) && _stricmp(v, aj_defs[AJ("Developer", "variante")].defecto)) {
             wchar_t wv[AJ_VMAX], alt[MAX_PATH];
             u8w(v, wv, AJ_VMAX);
             _snwprintf_s(alt, MAX_PATH, _TRUNCATE, L"%s\\build\\%s\\obiwan_recomp.exe", g_base, wv);
@@ -66,13 +70,13 @@ static void ruta_exe(wchar_t *o, size_t n)
         }
     }
 }
-/* lanzador_obiwan_completo4.c:109 (find_game_dir) y :323-331 (carpeta_juego) */
 static int carpeta_del_juego(wchar_t *o, size_t n)
 {
     const char *cj = V("Paths", "carpeta_juego"); wchar_t wid[32], pat[MAX_PATH]; WIN32_FIND_DATAW fd; HANDLE h;
+    const AjEdicion *ed = ed_actual();
     if (cj[0]) { u8w(cj, o, (int)n); if (es_dir(o)) return 1; }
     if (GetEnvironmentVariableW(L"OBIWAN_JUEGO", o, (DWORD)n) && es_dir(o)) return 1;
-    u8w(ed_actual()->id, wid, 32);
+    u8w(ed->build ? ed->id : "usa", wid, 32);
     _snwprintf_s(o, n, _TRUNCATE, L"%s\\private\\game\\%s", g_base, wid);
     if (es_dir(o)) return 1;
     _snwprintf_s(o, n, _TRUNCATE, L"%s\\private\\game\\usa", g_base);
@@ -92,7 +96,6 @@ static int carpeta_del_juego(wchar_t *o, size_t n)
     o[0] = 0;
     return 0;
 }
-/* lanzador_obiwan_completo4.c:351-370 */
 static void ruta_partidas(const AjEdicion *ed, wchar_t *o, size_t n)
 {
     const char *cp = V("Paths", "carpeta_partidas"); wchar_t sub[64];
@@ -100,8 +103,8 @@ static void ruta_partidas(const AjEdicion *ed, wchar_t *o, size_t n)
     u8w(ed->partidas, sub, 64);
     _snwprintf_s(o, n, _TRUNCATE, L"%s\\saves\\%s", g_local, sub);
 }
-static void ruta_lanzador(wchar_t *o, size_t n) { _snwprintf_s(o, n, _TRUNCATE, L"%s\\Jugar Obi-Wan 6.exe", g_base); }
-static void ruta_medir(wchar_t *o, size_t n) { _snwprintf_s(o, n, _TRUNCATE, L"%s\\MEDIR TODO - Obi-Wan 6.bat", g_base); }
+static void ruta_lanzador(wchar_t *o, size_t n) { _snwprintf_s(o, n, _TRUNCATE, L"%s\\" LANZADOR_W, g_base); }
+static void ruta_medir(wchar_t *o, size_t n) { _snwprintf_s(o, n, _TRUNCATE, L"%s\\MEDIR TODO - Obi-Wan 11.bat", g_base); }
 
 /* ------------------------------------------------------------------ */
 /* estado del juego (página Jugar y diagnóstico)                       */
@@ -155,7 +158,7 @@ static void calcular_estado(void)
             free(v.detalle.p);
         }
     }
-    ruta_partidas(e->ed_xbe ? e->ed_xbe : ed, e->partidas, MAX_PATH);
+    ruta_partidas(e->ed_xbe ? e->ed_xbe : (ed->build ? ed : aj_edicion("usa")), e->partidas, MAX_PATH);
     e->npartidas = es_dir(e->partidas) ? contar_arbol(e->partidas) : 0;
     e->abierto = juego_abierto() > 0;
     leer_ultimo_log(&e->u);
@@ -170,6 +173,10 @@ static int listo_para_jugar(void)
 /* ------------------------------------------------------------------ */
 /* colocación                                                          */
 /* ------------------------------------------------------------------ */
+enum { A_ELEGIR, A_JUGAR_MEDIR, A_COMPROBAR, A_ABRIR_LOG, A_ABRIR_LOGS, A_PROBAR_SONIDO, A_PROBAR_MANDO,
+       A_IMPORTAR, A_ABRIR_PARTIDAS, A_ABRIR_JUEGO, A_COPIAR, A_RESTAURAR, A_MEDIR, A_DIAG, A_VERIFICAR,
+       A_CACHE, A_GUARDAR_PERFIL, A_CARGAR_PERFIL, A_RESET_PAGE, A_VER_ENTORNO };
+
 static int g_x0, g_y, g_ancho, g_bx;
 static void empezar(void)
 {
@@ -180,7 +187,22 @@ static void empezar(void)
     if (g_ancho < S(400)) g_ancho = S(400);
     g_y = S(20);
 }
-static void titulo_pagina(int id) { g_y += texto_en(g_x0, g_y, g_ancho, T(id), g_f_titulo, C_TEXTO) + S(10); }
+static int alto_boton(void) { return S(34); }
+
+static void titulo_pagina(int id)
+{
+    int w = g_ancho, h, i, reset = g_pag == AJP_SOMBRAS;
+    for (i = 0; i < AJ_N && !reset; i++) reset = aj_defs[i].pestana == g_pag;
+    if (reset) {
+        const wchar_t *label = T(T_RESET_PAGE);
+        int bw = ancho_boton(label, g_f_normal);
+        boton(label, B_NORMAL, 0, g_x0 + g_ancho - bw, g_y, bw, alto_boton(), K_ACCION, -1, A_RESET_PAGE);
+        w -= bw + S(16);
+    }
+    h = texto_en(g_x0, g_y + S(2), w, T(id), g_f_titulo, C_TEXTO) + S(2);
+    if (reset && h < alto_boton()) h = alto_boton();
+    g_y += h + S(16);
+}
 static void seccion(const wchar_t *s)
 {
     g_y += S(16);
@@ -195,7 +217,6 @@ static void kv(const wchar_t *k, const wchar_t *v, int color)
     h2 = texto_en(g_x0 + kw, g_y, g_ancho - kw, v, g_f_normal, color);
     g_y += (h1 > h2 ? h1 : h2) + S(6);
 }
-static int alto_boton(void) { return S(34); }
 static void botones_ini(void) { g_bx = g_x0; }
 static HWND boton_fila(const wchar_t *s, int estilo, int sub)
 {
@@ -250,13 +271,19 @@ static void nombre_tecla(int vk, wchar_t *o, size_t n)
 /* orden del desplegable */
 static int lista_teclas(int *o, int max)
 {
-    int n = 0, i;
+    int n = 0, i, k, comunes;
     o[n++] = 0;
     for (i = 'A'; i <= 'Z' && n < max; i++) o[n++] = i;
     for (i = '0'; i <= '9' && n < max; i++) o[n++] = i;
     for (i = 0; i < (int)(sizeof k_teclas / sizeof k_teclas[0]) && n < max; i++) o[n++] = k_teclas[i].vk;
-    for (i = VK_F1; i <= VK_F10 && n < max; i++) if (i != VK_F9) o[n++] = i;
+    for (i = VK_F1; i <= VK_F24 && n < max; i++) if (i != VK_F9 && i != VK_F11 && i != VK_F12) o[n++] = i;
     for (i = VK_NUMPAD0; i <= VK_NUMPAD9 && n < max; i++) o[n++] = i;
+    comunes = n;
+    for (i = 1; i <= 254 && n < max; i++) {
+        if (i == VK_F9 || i == VK_F11 || i == VK_F12) continue;
+        for (k = 0; k < comunes && o[k] != i; k++) {}
+        if (k == comunes) o[n++] = i;
+    }
     return n;
 }
 
@@ -304,12 +331,13 @@ static wchar_t *g_entorno;   /* salida de "Ver qué pondría el lanzador" */
 
 static int fila_activa(const AjDef *d) { return !d->dev || aj_dev_activo(&g_conf); }
 
-static int linea_recomendado(int i, int x, int y, int w, int en)
+static int linea_defecto(int i, int x, int y, int w)
 {
     const AjDef *d = &aj_defs[i]; wchar_t r[300], s[400];
-    texto_valor(i, d->recomendado ? d->recomendado : d->defecto, r, 300);
-    _snwprintf_s(s, 400, _TRUNCATE, L"%s%s", T(T_RECOMENDADO), r);
-    return texto_en(x, y, w, s, g_f_normal, en ? C_ACENTO : C_GRIS);
+    if (!strcmp(d->clave, "variante")) wcsncpy_s(r, ARRAYSIZE(r), T(T_DEFAULT_BUILD), _TRUNCATE);
+    else texto_valor(i, d->defecto, r, ARRAYSIZE(r));
+    fmt(s, 400, T_DEFAULT_VALUE, r);
+    return texto_en(x, y, w, s, g_f_normal, C_GRIS);
 }
 
 static void llenar_salidas(void)
@@ -318,6 +346,9 @@ static void llenar_salidas(void)
 }
 
 /* control de la derecha; devuelve su alto */
+static const char *perfil_visible(void);
+static const char *camara_visible(const char *ini);
+
 static int control_aj(int i, int x, int y, int w, int en)
 {
     const AjDef *d = &aj_defs[i]; const char *v = g_conf.val[i]; HWND c = NULL; wchar_t s[600]; int k, n, h = S(32);
@@ -331,9 +362,11 @@ static int control_aj(int i, int x, int y, int w, int en)
             if (d->recomendado && !_stricmp(id, d->recomendado)) wcscat_s(s, 600, T(T_RECOMENDADO_SUF));
             SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)s);
         }
+        if (!strcmp(d->clave, "preset")) v = perfil_visible();
+        else if (!strcmp(d->clave, "camara_panoramica")) v = camara_visible(v);
         SendMessageW(c, CB_SETCURSEL, (WPARAM)aj_opcion_idx(d, v), 0);
     } else if (d->tipo == AJ_TECLA) {
-        int vk[96], nv = lista_teclas(vk, 96), cur = (int)strtol(v, NULL, 0), sel = -1;
+        int vk[255], nv = lista_teclas(vk, ARRAYSIZE(vk)), cur = (int)strtol(v, NULL, 0), sel = -1;
         c = combo_en(x, y, w, CBS_DROPDOWNLIST, K_AJ_COMBO, i, 0);
         for (k = 0; k < nv; k++) {
             int it;
@@ -409,7 +442,7 @@ static void fila_check(int i)
     boton(nom, B_CHECK, !_stricmp(g_conf.val[i], "si"), g_x0, g_y, ancho_check(nom) + S(8), S(30), K_AJ_CHECK, i, 0);
     g_y += S(32);
     g_y += texto_en(g_x0 + S(28), g_y, g_ancho - S(28), W(aj_ayuda(d)), g_f_normal, C_GRIS) + S(2);
-    g_y += linea_recomendado(i, g_x0 + S(28), g_y, g_ancho - S(28), 1) + S(16);
+    g_y += linea_defecto(i, g_x0 + S(28), g_y, g_ancho - S(28)) + S(16);
 }
 
 static void fila(int i)
@@ -422,6 +455,14 @@ static void fila(int i)
     nwid = ancha ? g_ancho : g_ancho - cw - S(16);
     xc = g_x0 + g_ancho - cw;
     hl = S(5) + texto_en(g_x0, g_y + S(5), nwid, W(aj_nombre(d)), g_f_semi, en ? C_TEXTO : C_GRIS);
+    wcsncpy_s(s, 900, W(aj_ayuda(d)), _TRUNCATE);
+    if (d->tipo == AJ_NUM) {
+        wchar_t lo[32], hi[32], r[96];
+        rango_textos(d, lo, hi);
+        fmt(r, 96, T_RANGO, lo, hi);
+        wcscat_s(s, 900, L" ("); wcscat_s(s, 900, r); wcscat_s(s, 900, L").");
+    }
+    hl += S(2) + texto_en(g_x0, g_y + hl + S(2), nwid, s, g_f_normal, C_GRIS);
     if (d->tipo == AJ_TECLA) {
         int cur = (int)strtol(g_conf.val[i], NULL, 0);
         if (cur) for (k = 0; k < AJ_N; k++)
@@ -430,17 +471,8 @@ static void fila(int i)
                 hl += S(2) + texto_en(g_x0, g_y + hl + S(2), nwid, s, g_f_normal, C_AVISO);
                 break;
             }
-    } else {
-        wcsncpy_s(s, 900, W(aj_ayuda(d)), _TRUNCATE);
-        if (d->tipo == AJ_NUM) {
-            wchar_t lo[32], hi[32], r[96];
-            rango_textos(d, lo, hi);
-            fmt(r, 96, T_RANGO, lo, hi);
-            wcscat_s(s, 900, L" ("); wcscat_s(s, 900, r); wcscat_s(s, 900, L").");
-        }
-        hl += S(2) + texto_en(g_x0, g_y + hl + S(2), nwid, s, g_f_normal, C_GRIS);
     }
-    hl += S(2) + linea_recomendado(i, g_x0, g_y + hl + S(2), nwid, en);
+    hl += S(2) + linea_defecto(i, g_x0, g_y + hl + S(2), nwid);
     if (!ancha) {
         hc = control_aj(i, xc, g_y, cw, en);
         g_y += (hl > hc ? hl : hc) + S(16);
@@ -489,25 +521,13 @@ static void filas_de(int pagina, int (*filtro)(const AjDef *))
     for (i = 0; i < AJ_N; i++)
         if (aj_defs[i].pestana == pagina && (!filtro || filtro(&aj_defs[i]))) fila(i);
 }
-static int f_calidad(const AjDef *d)
-{
-    return !strcmp(d->clave, "escala_interna") || !strcmp(d->clave, "antialias") || !strcmp(d->clave, "anisotropico") || !strcmp(d->clave, "mipmaps");
-}
-static int f_avanzado(const AjDef *d) { return !strcmp(d->seccion, "Compat"); }
 static int f_mando(const AjDef *d) { return !strcmp(d->clave, "vibracion") || !strncmp(d->clave, "mando_", 6); }
 static int f_raton(const AjDef *d) { return !strncmp(d->clave, "raton_", 6); }
 static int f_teclas(const AjDef *d) { return d->tipo == AJ_TECLA; }
-static int f_arreglo(const AjDef *d) { return d->valores && !strncmp(d->valores, "si;no>RECOMP_FIX_", 17); }
-static int f_medida(const AjDef *d) { return d->valores && !strncmp(d->valores, "no;si>", 6) && strcmp(d->clave, "activo"); }
-static int f_otro_dev(const AjDef *d) { return d->tipo == AJ_TEXTO; }
 
-/* ------------------------------------------------------------------ */
-/* acciones (sub de K_ACCION; aj >= 0 = "Elegir…" de esa fila)         */
-/* ------------------------------------------------------------------ */
-enum { A_ELEGIR, A_JUGAR, A_JUGAR_MEDIR, A_COMPROBAR, A_ABRIR_LOG, A_ABRIR_LOGS, A_PROBAR_SONIDO, A_PROBAR_MANDO,
-       A_IMPORTAR, A_ABRIR_PARTIDAS, A_ABRIR_JUEGO, A_COPIAR, A_RESTAURAR, A_MEDIR, A_DIAG, A_VERIFICAR,
-       A_CACHE, A_GUARDAR_PERFIL, A_CARGAR_PERFIL, A_RESTABLECER, A_VER_ENTORNO };
 enum { O_COPIAS = 1, O_PERFIL, O_PERFILES, O_LIC, O_LIC_TXT, O_ENTORNO, O_MANDO };
+
+#include "configurador_obiwan_arreglos.inc"
 
 /* ------------------------------------------------------------------ */
 /* páginas                                                             */
@@ -520,14 +540,13 @@ static void pagina_jugar(void)
     listo = listo_para_jugar();
     g_y += texto_en(g_x0, g_y, g_ancho, T(listo ? T_LISTO : T_NO_LISTO), g_f_seccion, listo ? C_OK : C_ERROR) + S(12);
     botones_ini();
-    { HWND b = boton_fila(T(T_JUGAR), B_ACENTO, A_JUGAR); if (b && !listo) EnableWindow(b, FALSE); }
     { HWND b = boton_fila(T(T_JUGAR_MEDIR), B_NORMAL, A_JUGAR_MEDIR); if (b && !listo) EnableWindow(b, FALSE); }
     boton_fila(T(T_COMPROBAR), B_NORMAL, A_COMPROBAR);
     botones_fin();
     nota(T(T_JUGAR_AYUDA), C_GRIS);
 
     seccion(T(T_ESTADO_JUEGO));
-    fmt(s, 1200, e->hay_lanzador ? T_ENCONTRADO : T_FALTA, L"Jugar Obi-Wan 6.exe");
+    fmt(s, 1200, e->hay_lanzador ? T_ENCONTRADO : T_FALTA, LANZADOR_W);
     kv(T(T_LANZADOR), s, e->hay_lanzador ? C_TEXTO : C_ERROR);
     ruta_corta(e->exe, c, MAX_PATH);
     if (e->hay_exe) fmt(s, 1200, T_COMPILADO_V, e->exe_var, e->exe_mb, e->exe_fecha); else fmt(s, 1200, T_FALTA, c);
@@ -615,17 +634,35 @@ static void pagina_pantalla(void)
     filas_de(AJP_PANTALLA, NULL);
 }
 
+static int es_ajuste_de_imagen(const AjDef *d)
+{
+    return strcmp(d->clave, "preset") && !es_ajuste_de_perfil(d);
+}
+
 static void pagina_graficos(void)
 {
     titulo_pagina(T_NAV_GRAFICOS);
     fila(AJ("Graphics", "preset"));
+    nota(T(T_PROFILE_LEVELS), C_GRIS);
     seccion(T(T_SEC_CALIDAD));
-    filas_de(AJP_GRAFICOS, f_calidad);
-    seccion(T(T_SEC_AVANZADO));
-    filas_de(AJP_GRAFICOS, f_avanzado);
-    g_y += S(4);
-    nota(T(T_NOTA_ULTRA), C_GRIS);
-    nota(T(T_NOTA_ARREGLOS), C_GRIS);
+    filas_de(AJP_GRAFICOS, es_ajuste_de_perfil);
+    seccion(T(T_SEC_IMAGEN));
+    filas_de(AJP_GRAFICOS, es_ajuste_de_imagen);
+}
+
+static void pagina_rendimiento(void)
+{
+    titulo_pagina(T_NAV_RENDIMIENTO);
+    filas_de(AJP_RENDIMIENTO, NULL);
+}
+
+static void pagina_sombras(void)
+{
+    titulo_pagina(T_NAV_SOMBRAS);
+    filas_de(AJP_SOMBRAS, NULL);
+    nota(T(T_FIX_TEST), C_AVISO);
+    if (!aj_dev_activo(&g_conf)) nota(T(T_DEV_INACTIVO), C_GRIS);
+    filas_arreglos(1);
 }
 
 static void pagina_audio(void)
@@ -683,11 +720,12 @@ static int edicion_importada(const AjEdicion *e, wchar_t *donde, size_t n)
 
 static void pagina_idioma(void)
 {
-    int k, cols = g_ancho >= S(640), ie = AJ("Language", "edicion");
+    int k, cols = g_ancho >= S(735), ie = AJ("Language", "edicion");
     titulo_pagina(T_NAV_IDIOMA);
     fila(AJ("Language", "interfaz"));
     seccion(T(T_SEC_EDICIONES));
     nota(T(T_NOTA_EDICIONES), C_GRIS);
+    g_y += linea_defecto(ie, g_x0, g_y, g_ancho) + S(10);
     {
         int w0 = S(220), w1 = S(90), w2 = S(130), w3 = S(210), x1 = g_x0 + w0, x2 = x1 + w1, x3 = x2 + w2, x4 = x3 + w3, w4 = g_x0 + g_ancho - x4;
         if (cols) {
@@ -699,13 +737,12 @@ static void pagina_idioma(void)
         }
         for (k = 0; k < AJ_NED; k++) {
             const AjEdicion *e = &aj_ediciones[k]; wchar_t firma[40], est[200], car[MAX_PATH + 64], d[MAX_PATH], cd[MAX_PATH];
-            const wchar_t *nom = W(ed_nombre(e)); HWND b; int h = S(30);
+            const wchar_t *nom = W(ed_nombre(e)); int h = S(30);
             _snwprintf_s(firma, 40, _TRUNCATE, L"%.12s…", W(e->sha256));
             wcsncpy_s(est, 200, T(e->build ? T_ED_LISTA : T_ED_FALTA), _TRUNCATE);
             if (edicion_importada(e, d, MAX_PATH)) { ruta_corta(d, cd, MAX_PATH); fmt(car, MAX_PATH + 64, T_ED_CARPETA_SI, cd); }
             else wcsncpy_s(car, MAX_PATH + 64, T(T_ED_CARPETA_NO), _TRUNCATE);
-            b = boton(nom, B_RADIO, !_stricmp(g_conf.val[ie], e->id), g_x0, g_y, cols ? w0 - S(8) : g_ancho, S(30), K_EDICION, ie, k);
-            if (b && !e->build) EnableWindow(b, FALSE);
+            boton(nom, B_RADIO, !_stricmp(g_conf.val[ie], e->id), g_x0, g_y, cols ? w0 - S(8) : g_ancho, S(30), K_EDICION, ie, k);
             if (cols) {
                 int t;
                 t = texto_en(x1, g_y + S(6), w1 - S(8), W(ed_idioma(e)), g_f_normal, C_TEXTO); if (t + S(6) > h) h = t + S(6);
@@ -780,18 +817,6 @@ static void pagina_herramientas(void)
       if (b && !n) EnableWindow(b, FALSE); if (!n) EnableWindow(g_h_copias, FALSE); }
     g_y += alto_boton() + S(12);
 
-    seccion(T(T_SEC_MEDIR));
-    nota(T(T_MEDIR_AYUDA), C_GRIS);
-    botones_ini(); boton_fila(T(T_MEDIR_TODO), B_NORMAL, A_MEDIR); botones_fin();
-
-    seccion(T(T_SEC_DIAG));
-    nota(T(T_DIAG_AYUDA), C_GRIS);
-    botones_ini(); boton_fila(T(T_EXPORTAR_DIAG), B_NORMAL, A_DIAG); botones_fin();
-
-    seccion(T(T_SEC_VERIF));
-    nota(T(T_VERIF_AYUDA), C_GRIS);
-    botones_ini(); boton_fila(T(T_VERIFICAR), B_NORMAL, A_VERIFICAR); botones_fin();
-
     seccion(T(T_SEC_PERFILES));
     nota(T(T_PERFIL_AYUDA), C_GRIS);
     {
@@ -826,20 +851,39 @@ static void pagina_herramientas(void)
     seccion(T(T_SEC_MANTENIMIENTO));
     nota(T(T_CACHE_AYUDA), C_GRIS);
     botones_ini(); boton_fila(T(T_BORRAR_CACHE), B_NORMAL, A_CACHE); botones_fin();
-    botones_ini(); boton_fila(T(T_RESTABLECER), B_NORMAL, A_RESTABLECER); botones_fin();
 }
 
 static void pagina_dev(void)
 {
     titulo_pagina(T_NAV_DEV);
-    fila(AJ("Developer", "activo"));
-    if (!aj_dev_activo(&g_conf)) nota(T(T_DEV_INACTIVO), C_AVISO);
-    seccion(T(T_SEC_ARREGLOS));
-    filas_de(AJP_DEV, f_arreglo);
-    seccion(T(T_SEC_MEDIDAS));
-    filas_de(AJP_DEV, f_medida);
+    fila(AJ("Compat", "motor"));
     seccion(T(T_SEC_OTROS));
-    filas_de(AJP_DEV, f_otro_dev);
+    fila(AJ("Developer", "activo"));
+    fila(AJ("Developer", "variante"));
+    fila(AJ("Developer", "extra"));
+    seccion(T(T_SEC_ARREGLOS));
+    nota(T(T_FIX_TEST), C_AVISO);
+    if (!aj_dev_activo(&g_conf)) nota(T(T_DEV_INACTIVO), C_GRIS);
+    nota(T(T_FIX_EXTRA), C_GRIS);
+    filas_arreglos(0);
+}
+
+static void pagina_diagnostico(void)
+{
+    titulo_pagina(T_NAV_DIAGNOSTICO);
+    botones_ini();
+    boton_fila(T(T_EXPORTAR_DIAG), B_NORMAL, A_DIAG);
+    boton_fila(T(T_ABRIR_LOGS), B_NORMAL, A_ABRIR_LOGS);
+    botones_fin();
+    nota(T(T_DIAG_AYUDA), C_GRIS);
+    botones_ini(); boton_fila(T(T_VERIFICAR), B_NORMAL, A_VERIFICAR); botones_fin();
+    nota(T(T_VERIF_AYUDA), C_GRIS);
+    seccion(T(T_SEC_MEDIR));
+    botones_ini(); boton_fila(T(T_MEDIR_TODO), B_NORMAL, A_MEDIR); botones_fin();
+    nota(T(T_MEDIR_AYUDA), C_GRIS);
+    seccion(T(T_SEC_MEDIDAS));
+    if (!aj_dev_activo(&g_conf)) nota(T(T_DEV_INACTIVO), C_GRIS);
+    filas_de(AJP_DIAGNOSTICO, NULL);
     botones_ini(); boton_fila(T(T_VER_ENTORNO), B_NORMAL, A_VER_ENTORNO); botones_fin();
     nota(T(T_VER_ENTORNO_AYUDA), C_GRIS);
     if (g_entorno) {
@@ -854,7 +898,7 @@ static void pagina_dev(void)
 /* licencias: RCDATA 201..208 (configurador_obiwan.rc) */
 static const char *const k_lic_nombres[] = {
     "Port Obi-Wan (obiwan-claude-completo) — LICENSE",
-    "xboxrecomp (claude-completo4) — LICENSE",
+    "xboxrecomp (claude-completo9) — LICENSE",
     "gpu_tt — Two Towers Recompiled",
     "gpu_tt — xboxrecomp 0.12.0",
     "LGPL 2.1",
@@ -918,11 +962,14 @@ static void construir_pagina(void)
     case AJP_JUGAR: pagina_jugar(); break;
     case AJP_PANTALLA: pagina_pantalla(); break;
     case AJP_GRAFICOS: pagina_graficos(); break;
+    case AJP_RENDIMIENTO: pagina_rendimiento(); break;
+    case AJP_SOMBRAS: pagina_sombras(); break;
     case AJP_AUDIO: pagina_audio(); break;
     case AJP_CONTROLES: pagina_controles(); break;
     case AJP_IDIOMA: pagina_idioma(); break;
     case AJP_HERRAMIENTAS: pagina_herramientas(); break;
     case AJP_DEV: pagina_dev(); break;
+    case AJP_DIAGNOSTICO: pagina_diagnostico(); break;
     default: pagina_creditos(); break;
     }
     g_alto = g_y + S(24);
@@ -931,16 +978,6 @@ static void construir_pagina(void)
 /* ------------------------------------------------------------------ */
 /* cambios de ajustes                                                  */
 /* ------------------------------------------------------------------ */
-static void preset_desde_calidad(void)
-{
-    const char *e = V("Graphics", "escala_interna"), *a = V("Graphics", "antialias"), *an = V("Graphics", "anisotropico"), *m = V("Graphics", "mipmaps");
-    const char *p = V("Graphics", "preset"), *nuevo;
-    if (!strcmp(e, "1") && !strcmp(a, "no") && !strcmp(an, "1") && !strcmp(m, "si")) nuevo = !strcmp(p, "rendimiento") ? "rendimiento" : "original";
-    else if (!strcmp(e, "2") && !strcmp(a, "msaa4") && !strcmp(an, "16") && !strcmp(m, "si")) nuevo = "calidad";
-    else if (!strcmp(e, "4.5") && !strcmp(a, "msaa8_fxaa") && !strcmp(an, "16") && !strcmp(m, "si")) nuevo = "maximo";
-    else nuevo = "personalizado";
-    poner_val(AJ("Graphics", "preset"), nuevo);
-}
 static void al_cambiar(int i)
 {
     const AjDef *d = &aj_defs[i];
@@ -948,22 +985,12 @@ static void al_cambiar(int i)
         int antes = g_lang; lang_de_conf();
         if (g_lang != antes) { g_todo_pendiente = 1; pedir_rehacer(); }
     } else if (!strcmp(d->clave, "preset")) {
-        const char *p = g_conf.val[i];
-        if (!strcmp(p, "original") || !strcmp(p, "rendimiento")) {
-            poner_val(AJ("Graphics", "escala_interna"), "1"); poner_val(AJ("Graphics", "antialias"), "no");
-            poner_val(AJ("Graphics", "anisotropico"), "1"); poner_val(AJ("Graphics", "mipmaps"), "si");
-        } else if (!strcmp(p, "calidad")) {
-            poner_val(AJ("Graphics", "escala_interna"), "2"); poner_val(AJ("Graphics", "antialias"), "msaa4");
-            poner_val(AJ("Graphics", "anisotropico"), "16"); poner_val(AJ("Graphics", "mipmaps"), "si");
-        } else if (!strcmp(p, "maximo")) {
-            poner_val(AJ("Graphics", "escala_interna"), "4.5"); poner_val(AJ("Graphics", "antialias"), "msaa8_fxaa");
-            poner_val(AJ("Graphics", "anisotropico"), "16"); poner_val(AJ("Graphics", "mipmaps"), "si");
-        }
+        aplicar_perfil();
         pedir_rehacer();
-    } else if (f_calidad(d)) {
-        preset_desde_calidad();
+    } else if (es_ajuste_de_perfil(d)) {
+        poner_val(AJ("Graphics", "preset"), "personalizado");
         pedir_rehacer();
-    }
+    } else if (!strcmp(d->clave, "extra")) actualizar_arreglos();
     if (!strcmp(d->clave, "activo") || d->tipo == AJ_TECLA || !strcmp(d->clave, "edicion")) pedir_rehacer();
     if (!strcmp(d->clave, "edicion") || !strcmp(d->seccion, "Paths") || !strcmp(d->clave, "variante")) g_est.hecho = 0;
     actualizar_sucio();
@@ -1057,7 +1084,7 @@ static int progreso(void *ctx, int hecho, int total, const wchar_t *que)
     return 0;
 }
 
-/* "Jugar Obi-Wan 6.exe --en-seco --ini <tmp>": salida por tubería, sin ventana. */
+/* Lanzador 11 --en-seco --ini <tmp>: salida por tubería, sin ventana. */
 static void ejecutar_seco(void)
 {
     SECURITY_ATTRIBUTES sa; HANDLE rd = NULL, wr = NULL; STARTUPINFOW si; PROCESS_INFORMATION pi; wchar_t cmd[3 * MAX_PATH];
@@ -1067,7 +1094,11 @@ static void ejecutar_seco(void)
     if (!CreatePipe(&rd, &wr, &sa, 0)) return;
     SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
     memset(&si, 0, sizeof si); si.cb = sizeof si; si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = wr; si.hStdError = wr; si.hStdInput = NULL;
+#ifdef OBIWAN_FUSION
+    _snwprintf_s(cmd, 3 * MAX_PATH, _TRUNCATE, L"\"%s\" --worker --en-seco --ini \"%s\"", g_t.lanz, g_t.tmpini);
+#else
     _snwprintf_s(cmd, 3 * MAX_PATH, _TRUNCATE, L"\"%s\" --en-seco --ini \"%s\"", g_t.lanz, g_t.tmpini);
+#endif
     if (!CreateProcessW(g_t.lanz, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, g_base, &si, &pi)) {
         g_t.codigo = GetLastError(); CloseHandle(rd); CloseHandle(wr); return;
     }
@@ -1278,7 +1309,7 @@ static int diag_zip(const wchar_t *ruta, DWORD *err)
         aj_entorno(&g_guardada, diag_var, &t);
         if (t.n == antes) buf_printf(&t, "  (ninguna: todo por defecto; el lanzador solo pone las suyas fijas)\r\n");
     }
-    buf_printf(&t, "\r\n[ultima partida con el lanzador 6]\r\n");
+    buf_printf(&t, "\r\n[ultima partida]\r\n");
     if (!e->u.hay) buf_printf(&t, "ninguna\r\n");
     else {
         wu8(e->u.nombre, u, sizeof u);
@@ -1339,15 +1370,31 @@ static int juego_cerrado_o_aviso(void)
 static void lanzar(int medir)
 {
     wchar_t r[MAX_PATH], c[MAX_PATH], s[MAX_PATH + 64], args[MAX_PATH + 16];
+    INT_PTR resultado;
     if (g_captura) return;   /* las capturas nunca juegan */
     if (juego_abierto()) { poner_estado(C_AVISO, L"%s", T(T_JUEGO_YA_ABIERTO)); return; }
-    if (!guardar()) return;
+#ifdef OBIWAN_FUSION
+    ruta_lanzador(r, MAX_PATH);
+#else
     if (medir) ruta_medir(r, MAX_PATH); else ruta_lanzador(r, MAX_PATH);
+#endif
     ruta_corta(r, c, MAX_PATH);
     if (!es_arch(r)) { fmt(s, MAX_PATH + 64, T_NO_ENCUENTRO, c); poner_estado(C_ERROR, L"%s", s); return; }
+    if (!guardar()) return;
+#ifdef OBIWAN_FUSION
+    (void)args;
+    if (!sesion_arrancar(r, medir)) {
+        fmt(s, MAX_PATH + 64, T_LAUNCH_FAIL, c, (INT_PTR)GetLastError());
+        poner_estado(C_ERROR, L"%s", s);
+        return;
+    }
+    resultado = 33;
+#else
     _snwprintf_s(args, MAX_PATH + 16, _TRUNCATE, L"--ini \"%s\"", g_ini);
-    if ((INT_PTR)ShellExecuteW(g_main, L"open", r, medir ? NULL : args, g_base, SW_SHOWNORMAL) <= 32) {
-        fmt(s, MAX_PATH + 64, T_NO_ENCUENTRO, c); poner_estado(C_ERROR, L"%s", s); return;
+    resultado = (INT_PTR)ShellExecuteW(g_main, L"open", r, medir ? NULL : args, g_base, SW_SHOWNORMAL);
+#endif
+    if (resultado <= 32) {
+        fmt(s, MAX_PATH + 64, T_LAUNCH_FAIL, c, resultado); poner_estado(C_ERROR, L"%s", s); return;
     }
     fmt(s, MAX_PATH + 64, T_ABIERTO_OK, c); poner_estado(C_OK, L"%s", s);
     g_est.hecho = 0;
@@ -1451,26 +1498,46 @@ static void accion_cargar_perfil(void)
     pedir_rehacer();
 }
 
+static void restablecer_pagina(void)
+{
+    int i, idioma = g_lang;
+    for (i = 0; i < AJ_N; i++)
+        if (aj_defs[i].pestana == g_pag) poner_val(i, aj_defs[i].defecto);
+    if (g_pag == AJP_SOMBRAS) {
+        for (i = 0; i < N_ARREGLOS; i++)
+            if (k_arreglos[i].sombras) escribir_arreglo(&k_arreglos[i], k_arreglos[i].defecto);
+    } else if (g_pag == AJP_DEV || g_pag == AJP_PANTALLA) {
+        const Arreglo *a = arreglo_camara();
+        if (a) escribir_arreglo(a, a->defecto);
+    }
+    g_est.hecho = 0;
+    lang_de_conf();
+    if (g_lang != idioma) rehacer_todo();
+    else { actualizar_sucio(); pedir_rehacer(); }
+    poner_estado(C_OK, T(T_PAGE_RESET), T(k_nav[g_pag].texto));
+}
+
 static void accion_restablecer(void)
 {
-    wchar_t bak[MAX_PATH], f[32], s[1200], c[MAX_PATH]; int ii = AJ("Language", "interfaz"); char interfaz[AJ_VMAX];
+    wchar_t bak[MAX_PATH], f[32], s[1200], c[MAX_PATH]; int i, idioma = g_lang;
+    AjConf anterior = g_conf;
+    int copia = es_arch(g_ini);
+    if (g_captura) return;
     if (MessageBoxW(g_main, T(T_PREG_RESTABLECER), T(T_TITULO), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
-    c[0] = L'-'; c[1] = 0;
-    if (es_arch(g_ini)) {
+    if (copia) {
         fecha_ahora(f, 32);
         _snwprintf_s(bak, MAX_PATH, _TRUNCATE, L"%s.bak-%s", g_ini, f);
         if (!CopyFileW(g_ini, bak, TRUE)) { fmt(s, 1200, T_NO_GUARDADO, GetLastError()); poner_estado(C_ERROR, L"%s", s); return; }
         ruta_corta(bak, c, MAX_PATH);
     }
-    strcpy_s(interfaz, AJ_VMAX, g_conf.val[ii]);
-    aj_por_defecto(&g_conf);
-    limpiar_conf(&g_conf);
-    poner_val(ii, interfaz);
-    if (!guardar()) return;
-    fmt(s, 1200, T_RESTABLECIDO, c);
-    poner_estado(C_OK, L"%s", s);
+    for (i = 0; i < AJ_N; i++) poner_val(i, aj_defs[i].defecto);
+    if (!guardar()) { g_conf = anterior; return; }
+    lang_de_conf();
     g_est.hecho = 0;
-    pedir_rehacer();
+    if (g_lang != idioma) rehacer_todo(); else pedir_rehacer();
+    if (copia) fmt(s, 1200, T_RESTABLECIDO, c);
+    else wcsncpy_s(s, 1200, T(T_RESET_SAVED), _TRUNCATE);
+    poner_estado(C_OK, L"%s", s);
 }
 
 static void accion_sonido(void)
@@ -1496,7 +1563,7 @@ static void accion_entorno(void)
     wchar_t tmp[MAX_PATH]; DWORD e;
     if (g_t.tipo) { poner_estado(C_AVISO, L"%s", T(T_OCUPADO)); return; }
     ruta_lanzador(g_t.lanz, MAX_PATH);
-    if (!es_arch(g_t.lanz)) { wchar_t s[MAX_PATH + 64]; fmt(s, MAX_PATH + 64, T_NO_ENCUENTRO, L"Jugar Obi-Wan 6.exe"); poner_estado(C_ERROR, L"%s", s); return; }
+    if (!es_arch(g_t.lanz)) { wchar_t s[MAX_PATH + 64]; fmt(s, MAX_PATH + 64, T_NO_ENCUENTRO, LANZADOR_W); poner_estado(C_ERROR, L"%s", s); return; }
     if (!GetTempPathW(MAX_PATH, tmp)) return;
     _snwprintf_s(g_t.tmpini, MAX_PATH, _TRUNCATE, L"%sobiwan-en-seco-%lu.ini", tmp, GetCurrentProcessId());
     e = aj_guardar(g_t.tmpini, &g_conf);
@@ -1518,7 +1585,6 @@ static void accion(int sub, int aj)
             }
         }
         break;
-    case A_JUGAR: lanzar(0); break;
     case A_JUGAR_MEDIR: case A_MEDIR: lanzar(1); break;
     case A_COMPROBAR: g_est.hecho = 0; pedir_rehacer(); break;
     case A_ABRIR_LOG: if (g_est.u.hay) abrir(g_est.u.ruta); break;
@@ -1566,7 +1632,7 @@ static void accion(int sub, int aj)
     case A_CACHE: accion_cache(); break;
     case A_GUARDAR_PERFIL: accion_guardar_perfil(); break;
     case A_CARGAR_PERFIL: accion_cargar_perfil(); break;
-    case A_RESTABLECER: accion_restablecer(); break;
+    case A_RESET_PAGE: restablecer_pagina(); break;
     case A_VER_ENTORNO: accion_entorno(); break;
     default: break;
     }
@@ -1598,7 +1664,12 @@ static void comando_pagina(HWND h, int cod)
         if (cod != CBN_SELCHANGE || sel < 0) break;
         if (d->tipo == AJ_ELEGIR) {
             char id[64];
-            if (aj_opcion(d, sel, id, sizeof id, NULL, NULL) && strcmp(g_conf.val[i], id)) { poner_val(i, id); al_cambiar(i); }
+            if (!aj_opcion(d, sel, id, sizeof id, NULL, NULL)) break;
+            if (!strcmp(d->clave, "camara_panoramica") && aj_dev_activo(&g_conf) && arreglo_camara()) {
+                if (escribir_arreglo(arreglo_camara(), !strcmp(id, "si"))) al_cambiar(i);
+            } else if (strcmp(g_conf.val[i], id) || (!strcmp(d->clave, "preset") && strcmp(perfil_visible(), id))) {
+                poner_val(i, id); al_cambiar(i);
+            }
         } else if (d->tipo == AJ_TECLA) {
             char v[16]; sprintf_s(v, sizeof v, "%d", (int)SendMessageW(h, CB_GETITEMDATA, (WPARAM)sel, 0));
             if (strcmp(g_conf.val[i], v)) { poner_val(i, v); al_cambiar(i); }
@@ -1647,9 +1718,12 @@ static void comando_pagina(HWND h, int cod)
         break; }
     case K_EDICION:
         if (!clic) break;
-        if (c->sub >= 0 && c->sub < AJ_NED && aj_ediciones[c->sub].build && strcmp(g_conf.val[i], aj_ediciones[c->sub].id)) {
+        if (c->sub >= 0 && c->sub < AJ_NED && strcmp(g_conf.val[i], aj_ediciones[c->sub].id)) {
             poner_val(i, aj_ediciones[c->sub].id); al_cambiar(i);
         }
+        break;
+    case K_FIX:
+        if (clic) cambiar_arreglo(c->sub);
         break;
     case K_ACCION:
         if (cod == BN_CLICKED) accion(c->sub, c->aj);
@@ -1787,8 +1861,8 @@ static int guardar_png(HBITMAP bmp, int w, int h, const wchar_t *ruta)
 }
 static int capturar(const wchar_t *dir)
 {
-    static const wchar_t *const slug[AJP_N] = { L"jugar", L"pantalla", L"graficos", L"audio", L"controles", L"idioma",
-                                                L"herramientas", L"desarrollador", L"creditos" };
+    static const wchar_t *const slug[AJP_N] = { L"jugar", L"graficos", L"pantalla", L"rendimiento", L"sombras",
+        L"controles", L"audio", L"desarrollador", L"diagnostico", L"idioma", L"herramientas", L"creditos" };
     int p, n = 0, pct = MulDiv(g_dpi, 100, 96);
     if (!crear_dirs(dir)) return 0;
     for (p = 0; p <= AJP_N; p++) {
@@ -1878,12 +1952,20 @@ static int cli_dispositivos(void)
     return 0;
 }
 
+#ifdef OBIWAN_FUSION
+int WINAPI obiwan_worker_winmain(HINSTANCE, HINSTANCE, PWSTR, int);
+#endif
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, PWSTR cmd, int show)
 {
     int argc = 0, a, r = 0; wchar_t **argv; wchar_t *sl;
     const wchar_t *iso = NULL, *destino = NULL, *verif = NULL, *diag = NULL, *ini = NULL, *idioma = NULL, *captura = NULL;
     int identificar = 0, importar = 0, dispositivos = 0;
     INITCOMMONCONTROLSEX icc;
+#ifdef OBIWAN_FUSION
+    int jugar = 0;
+    if (cmd && !wcsncmp(cmd, L"--worker", 8) && (!cmd[8] || cmd[8] == L' '))
+        return obiwan_worker_winmain(hi, prev, cmd, show);
+#endif
     (void)prev; (void)cmd;
     g_inst = hi;
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -1906,6 +1988,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, PWSTR cmd, int show)
         else if (!_wcsicmp(o, L"--diagnostico") && v) { diag = v; a++; }
         else if (!_wcsicmp(o, L"--dispositivos")) dispositivos = 1;
         else if (!_wcsicmp(o, L"--ini") && v) { ini = v; a++; }
+#ifdef OBIWAN_FUSION
+        else if (!_wcsicmp(o, L"--jugar")) jugar = 1;
+#endif
         else if (!_wcsicmp(o, L"--idioma") && v) { idioma = v; a++; }
         else if (!_wcsicmp(o, L"--tema") && v) { g_tema_forzado = 1; g_oscuro = !_wcsicmp(v, L"oscuro"); a++; }
         else if (!_wcsicmp(o, L"--dpi") && v) { g_dpi = _wtoi(v); if (g_dpi < 72 || g_dpi > 480) g_dpi = 96; g_dpi_forzado = 1; a++; }
@@ -1962,6 +2047,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, PWSTR cmd, int show)
         if (!crear_ventana(CW_USEDEFAULT, CW_USEDEFAULT, show)) { if (argv) LocalFree(argv); return 2; }
         ir_a_pagina(AJP_JUGAR);
         SetFocus(g_nav);
+#ifdef OBIWAN_FUSION
+        if (jugar) lanzar(0);
+#endif
         r = bucle();
     }
     if (tarea_en_marcha()) cancelar_tarea_y_esperar();

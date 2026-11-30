@@ -119,15 +119,16 @@ recomp_func_t recomp_lookup_manual(uint32_t va) {
 void recomp_icall_fail_log(uint32_t va) { unresolved(va); }
 
 /* Keep generator diagnostics visible during bring-up. Invalid indirect calls
- * are logged and skipped by the generated guarded-call path; untranslated
- * instructions remain no-ops unless they corrupt state and fail downstream. */
+ * are logged and skipped by the generated guarded-call path. */
 void recomp_icall_not_code_log(uint32_t va) {
     fprintf(stderr, "[ICALL] target 0x%08x is not translated code\n", va);
     fflush(stderr);
 }
 
 void recomp_unimpl(const char *text, uint32_t va) {
+    const char *trap = getenv("RECOMP_UNIMPL_TRAP");
     fprintf(stderr, "[UNIMPL] untranslated instruction at 0x%08x: %s\n",
             va, text ? text : "(unknown)");
     fflush(stderr);
+    if (trap && trap[0] == '1' && trap[1] == '\0') _Exit(88);
 }

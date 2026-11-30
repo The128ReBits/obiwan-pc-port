@@ -81,20 +81,32 @@ static HRESULT tt_D3DCompile(LPCVOID src, SIZE_T n, LPCSTR name, const D3D_SHADE
 {
     unsigned long long key = 14695981039346656037ull;
     wchar_t path[MAX_PATH + 64];
+    static int log_cache = -1;
+    LARGE_INTEGER start = {0};
     int cached;
     HRESULT hr;
     if (!d3dcompiler_load()) { if (code) *code = NULL; if (err) *err = NULL; return E_NOTIMPL; }
-    key = tt_sc_mix(key, "tt-sc1", 6);
+    if (log_cache < 0) {
+        const char *setting = getenv("RECOMP_SHADER_CACHE_LOG");
+        log_cache = setting && setting[0] == '1';
+    }
+    if (log_cache) QueryPerformanceCounter(&start);
+    key = tt_sc_mix(key, defs && defs->Name ? "tt-sc2" : "tt-sc1", 6);
     key = tt_sc_mix(key, s_d3dcompiler_name, strlen(s_d3dcompiler_name));
     key = tt_sc_mix(key, src, n);
     key = tt_sc_mix(key, entry ? entry : "", entry ? strlen(entry) + 1 : 1);
     key = tt_sc_mix(key, target ? target : "", target ? strlen(target) + 1 : 1);
     key = tt_sc_mix(key, &f1, sizeof f1);
     key = tt_sc_mix(key, &f2, sizeof f2);
-    for (; defs && defs->Name; defs++) {
-        key = tt_sc_mix(key, defs->Name, strlen(defs->Name) + 1);
-        if (defs->Definition) key = tt_sc_mix(key, defs->Definition, strlen(defs->Definition) + 1);
+    /* Keep the original macro list for the compiler. Use a new key for
+     * these shaders because old entries were compiled without their macros. */
+    for (const D3D_SHADER_MACRO *macro = defs; macro && macro->Name; ++macro) {
+        const char *value = macro->Definition;
+        key = tt_sc_mix(key, macro->Name, strlen(macro->Name) + 1);
+        key = tt_sc_mix(key, value ? "V" : "N", 1);
+        if (value) key = tt_sc_mix(key, value, strlen(value) + 1);
     }
+    if ((f1 & D3DCOMPILE_DEBUG) && name) key = tt_sc_mix(key, name, strlen(name) + 1);
     cached = !inc && code && s_d3dcreateblob && tt_sc_path(key, path, sizeof path / sizeof path[0]);
     if (cached) {   /* compiled before? */
         HANDLE fh = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
@@ -102,12 +114,18 @@ static HRESULT tt_D3DCompile(LPCVOID src, SIZE_T n, LPCSTR name, const D3D_SHADE
             DWORD sz = GetFileSize(fh, NULL), got = 0;
             ID3DBlob *b = NULL;
             if (sz > 32 && sz < (64u << 20) && SUCCEEDED(s_d3dcreateblob(sz, &b))) {
-                if (ReadFile(fh, b->lpVtbl->GetBufferPointer(b), sz, &got, NULL) && got == sz
-                    && !memcmp(b->lpVtbl->GetBufferPointer(b), "DXBC", 4)) {
-                    CloseHandle(fh);
-                    *code = b;
-                    if (err) *err = NULL;
-                    return S_OK;
+                unsigned char *bytes = b->lpVtbl->GetBufferPointer(b);
+                if (ReadFile(fh, bytes, sz, &got, NULL) && got == sz &&
+                    !memcmp(bytes, "DXBC", 4)) {
+                    DWORD declared_size;
+                    memcpy(&declared_size, bytes + 24, sizeof declared_size); /* DXBC container size */
+                    if (declared_size == sz) {
+                        CloseHandle(fh);
+                        *code = b;
+                        if (err) *err = NULL;
+                        if (log_cache) fprintf(stderr, "  [SHADERCACHE] hit %s %s\n", name ? name : "", entry ? entry : "");
+                        return S_OK;
+                    }
                 }
                 b->lpVtbl->Release(b);
             }
@@ -115,6 +133,14 @@ static HRESULT tt_D3DCompile(LPCVOID src, SIZE_T n, LPCSTR name, const D3D_SHADE
         }
     }
     hr = s_d3dcompile(src, n, name, defs, inc, entry, target, f1, f2, code, err);
+    if (log_cache) {
+        LARGE_INTEGER end, frequency;
+        QueryPerformanceCounter(&end);
+        QueryPerformanceFrequency(&frequency);
+        fprintf(stderr, "  [SHADERCACHE] compile %s %s %.3f ms (0x%08lx)\n",
+                name ? name : "", entry ? entry : "", 1000.0 * (end.QuadPart - start.QuadPart) / frequency.QuadPart,
+                (unsigned long)hr);
+    }
     if (cached && SUCCEEDED(hr) && *code) {   /* kept for next time (written aside, then put in place) */
         wchar_t tmp[MAX_PATH + 80];
         HANDLE fh;

@@ -19,6 +19,7 @@ from capstone.x86_const import (
 )
 from capstone import x86_const
 
+from ..recomp.disasm import DISASM_BOUNDED, X86_MAX_INSN_BYTES, disasm_stream
 from . import config
 from .loader import BinaryImage, SectionInfo
 
@@ -252,12 +253,9 @@ class DisasmEngine:
         offset = 0
 
         while offset < total:
-            # Decode from current offset to end of section
-            chunk = data[offset:]
-            chunk_va = va_start + offset
             last_end_offset = offset
 
-            for cs_insn in self._cs.disasm(chunk, chunk_va):
+            for cs_insn in disasm_stream(self._cs, data, va_start, offset):
                 if cs_insn.address >= file_end:
                     break  # the loader's zero fill finishes, never starts, code
                 insn = self._classify_instruction(cs_insn)
@@ -551,7 +549,7 @@ class DisasmEngine:
 
         added = 0
         overlaps = set()
-        for cs_insn in self._cs.disasm(data[offset:], addr):
+        for cs_insn in disasm_stream(self._cs, data, section.virtual_addr, offset):
             if cs_insn.address >= file_end:
                 break
             if cs_insn.address != addr and cs_insn.address in self.instructions:
@@ -601,12 +599,13 @@ class DisasmEngine:
         # Stay inside the section's file bytes: a long bound past the end of
         # the image would otherwise read nothing at all.
         data = self.image.get_section_data(section)
-        data = data[addr - section.virtual_addr:][:max_insns * 8]
+        offset = addr - section.virtual_addr
+        data = data[offset:offset + max_insns * 8]
         if not data:
             return None
 
         count = 0
-        for decoded in self._cs.disasm(data, addr):
+        for decoded in disasm_stream(self._cs, data, addr):
             count += 1
             if count > max_insns:
                 return None
@@ -768,7 +767,7 @@ class DisasmEngine:
             # writer defines only its own flags: inc and dec leave CF.
             pending = {"AF", "CF", "OF", "PF", "SF", "ZF"}
             flag = lambda kind, name: getattr(x86_const, f"X86_EFLAGS_{kind}_{name}")
-            for insn in self._cs.disasm(raw[addr - lower:], addr):
+            for insn in disasm_stream(self._cs, raw, lower, addr - lower):
                 if (X86_REG_EFLAGS in insn.regs_read
                         and (not insn.eflags or any(
                             insn.eflags & flag("TEST", f) for f in pending))):
@@ -1168,7 +1167,8 @@ class DisasmEngine:
                 offset = addr - section.virtual_addr
                 if offset < 0 or offset >= len(data):
                     return False
-                decoded = next(self._cs.disasm(data[offset:], addr, count=1),
+                limit = offset + X86_MAX_INSN_BYTES if DISASM_BOUNDED else len(data)
+                decoded = next(self._cs.disasm(data[offset:limit], addr, count=1),
                                None)
                 if decoded is None:
                     return False  # undecodable: not code
@@ -1271,13 +1271,20 @@ class DisasmEngine:
         instruction boundary in the middle of an instruction. That is worth
         distrusting: realigning there splits whatever the address sits in.
         """
-        self._ensure_sorted_addrs()
         # Scan back over the longest an x86 instruction can be, rather than
         # looking only at the nearest preceding start. Overlapping decodes are
         # allowed here -- decode_at leaves the stream it realigned over in
         # place -- so `addr` can be a recorded boundary *and* sit inside an
         # instruction the sweep decoded. Checking one neighbour misses exactly
         # that case, which is the one worth catching.
+        if DISASM_BOUNDED:
+            for start in range(addr - 1, addr - X86_MAX_INSN_BYTES, -1):
+                insn = self.instructions.get(start)
+                if insn is not None and addr < insn.end_address:
+                    return insn
+            return None
+
+        self._ensure_sorted_addrs()
         i = bisect.bisect_left(self._sorted_addrs, addr)
         j = bisect.bisect_left(self._sorted_addrs, addr - 15)
         for k in range(i - 1, j - 1, -1):

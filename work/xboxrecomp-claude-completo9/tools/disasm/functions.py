@@ -10,6 +10,7 @@ Implements multi-pass function detection with confidence scoring:
 """
 
 import bisect
+from collections import ChainMap
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -18,6 +19,7 @@ from .engine import DisasmEngine, Instruction
 from .loader import DATA_SECTION_NAMES, MAX_INSN_LEN, BinaryImage, SectionInfo
 from .xrefs import XRefTracker
 from .labels import LabelManager, Label, LabelType
+from ..recomp.disasm import DISASM_BOUNDED
 
 
 @dataclass
@@ -877,7 +879,10 @@ class FunctionDetector:
 
     def _probes_as_tail_body(self, target, starts, sections, *, entry_frame=False) -> bool:
         """Prove a callback's direct tail dependencies in their bounded gaps."""
-        proven = set(self.functions) | self._alias_entries.keys()
+        # A probe owns only its new entries. The existing functions and aliases
+        # are read-only for its duration and can be queried without copying them.
+        proven = (ChainMap({}, self.functions, self._alias_entries) if DISASM_BOUNDED
+                  else set(self.functions) | self._alias_entries.keys())
         pending = [target]
         visiting = set()
         while pending:
@@ -896,7 +901,10 @@ class FunctionDetector:
             if self.engine.probes_as_callback_body(
                     entry, upper, tail_targets=proven,
                     require_entry_frame=entry_frame and entry == target):
-                proven.add(entry)
+                if DISASM_BOUNDED:
+                    proven[entry] = None
+                else:
+                    proven.add(entry)
                 pending.pop()
                 continue
             if entry in visiting:

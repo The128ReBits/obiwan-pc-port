@@ -8,11 +8,40 @@ into basic blocks within each function.
 from dataclasses import dataclass, field
 from typing import Optional
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_OP_IMM, CS_OP_MEM
+from os import environ
 
 
 # LOOP family: ECX is the counter, not a flag. They branch, so they end a
 # block like any other conditional jump, but they need their own lifting.
 LOOP_JUMPS = frozenset({"loop", "loope", "loopne"})
+
+
+DISASM_BOUNDED = environ.get("RECOMP_FIX_DISASM_BOUNDED", "1") != "0"
+X86_MAX_INSN_BYTES = 15
+
+
+def disasm_stream(decoder, data, base, offset=0, end=None):
+    """Yield the same stream as Capstone without decoding the entire suffix.
+
+    Capstone decodes its entire input before yielding the first instruction.
+    Keep up to 14 extra bytes so an instruction starting just before the
+    boundary can finish. Restart only at a decoded instruction's end.
+    """
+    end = len(data) if end is None else end
+    if not DISASM_BOUNDED:
+        yield from decoder.disasm(data[offset:end], base + offset)
+        return
+
+    while offset < end:
+        boundary = min(end, offset + 256)
+        limit = min(end, boundary + X86_MAX_INSN_BYTES - 1)
+        for insn in decoder.disasm(data[offset:limit], base + offset):
+            offset = insn.address + insn.size - base
+            yield insn
+            if offset >= boundary:
+                break
+        if offset < boundary:
+            return  # Capstone stopped at an invalid instruction.
 
 # x86 conditional jump mnemonics
 COND_JUMPS = frozenset({
@@ -294,8 +323,8 @@ class Disassembler:
             for addr in [a for a, i in decoded.items()
                          if a < point < a + i.size]:
                 del decoded[addr]
-            for cs_insn in self._cs.disasm(raw_bytes[point - start_va:size],
-                                           point):
+            for cs_insn in disasm_stream(self._cs, raw_bytes, start_va,
+                                          point - start_va, size):
                 if cs_insn.address in decoded:
                     break          # rejoined a stream we already have
                 # The misaligned stream did not only straddle `point`: until
@@ -327,7 +356,7 @@ class Disassembler:
             if not (start_va <= entry < end_va) or entry in decoded:
                 continue
             offset = entry - start_va
-            for cs_insn in self._cs.disasm(raw_bytes[offset:size], entry):
+            for cs_insn in disasm_stream(self._cs, raw_bytes, start_va, offset, size):
                 if cs_insn.address != entry and cs_insn.address in stop_addresses:
                     break
                 if cs_insn.address >= end_va or cs_insn.address in decoded:

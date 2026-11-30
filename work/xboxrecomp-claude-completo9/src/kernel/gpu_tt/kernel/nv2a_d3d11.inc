@@ -4914,12 +4914,13 @@ static void gpu_present(uint32_t base, uint32_t pitch)
                 UINT iv = (g_vsync_on || vk_sync) ? 1 : 0;
                 LARGE_INTEGER pa, pb;
                 LONG stage;
-                if (gpu_diag_timers()) QueryPerformanceCounter(&pa);
+                int measure_present = gpu_diag_timers() || tt_stall_trace_on();
+                if (measure_present) QueryPerformanceCounter(&pa);
                 frame_limit();
                 if (xbox_FramebufferHwnd() != hwnd) return;
                 stage = xbox_FramebufferRelaunchPresentStage();
                 hr = IDXGISwapChain_Present(g_sc, iv, (!iv && g_tear) ? DXGI_PRESENT_ALLOW_TEARING : 0);
-                if (gpu_diag_timers()) { QueryPerformanceCounter(&pb); g_perf_present_ticks += pb.QuadPart - pa.QuadPart; }
+                if (measure_present) { QueryPerformanceCounter(&pb); g_perf_present_ticks += pb.QuadPart - pa.QuadPart; }
                 if (stage) xbox_FramebufferRelaunchPresented(hwnd, stage, hr);
             }
         }

@@ -94,24 +94,27 @@ extern int xbox_RecompFix(const char *name);
 /* (Claude completo-9) pushbuffer segments the title kicked off (xbox_memory_layout.c) */
 volatile long g_pb_segments;
 
+extern long xbox_GpuWaitCount(void);
+
 static void gpu_stall_frame(unsigned frame)
 {
     if (!tt_stall_trace_on()) return;
-    extern volatile long long g_perf_rt_ticks, xbox_perf_wait_ticks;
+    extern volatile long long g_perf_rt_ticks;
     extern long long g_perf_rt_begin;
     static LARGE_INTEGER frequency;
-    static long long previous, previous_walk, previous_present, previous_wait;
+    static long long previous, previous_walk, previous_present;
+    static long previous_wait;
     if (!frequency.QuadPart) QueryPerformanceFrequency(&frequency);
     long long now = tt_stall_clock();
     long long walk = g_perf_rt_ticks + (g_perf_rt_begin ? now - g_perf_rt_begin : 0);
     long long present = g_perf_present_ticks;
-    long long wait = xbox_perf_wait_ticks;
+    long wait = xbox_GpuWaitCount();
     double ms = 1000.0 / frequency.QuadPart;
     if (previous && (now - previous) * ms >= 100.0)
-        fprintf(stderr, "  [GPUSTALL] frame %u %.2f ms walk_inclusive %.2f shader_total %.2f compile %.2f (%u calls) map %.2f present_and_cap %.2f title_gpu_wait %.2f\n",
+        fprintf(stderr, "  [GPUSTALL] frame %u %.2f ms walk_inclusive %.2f shader_total %.2f compile %.2f (%u calls) map %.2f present_and_cap %.2f title_gpu_waits %ld\n",
                 frame, (now - previous) * ms, (walk - previous_walk) * ms,
                 s_stall_shader_ticks * ms, s_stall_compile_ticks * ms, s_stall_shader_misses,
-                g_stall_map_ticks * ms, (present - previous_present) * ms, (wait - previous_wait) * ms);
+                g_stall_map_ticks * ms, (present - previous_present) * ms, wait - previous_wait);
     previous = now;
     previous_walk = walk;
     previous_present = present;
@@ -200,7 +203,6 @@ static void gpu_report_timing(void)
 #include <dwmapi.h>
 extern uint32_t xbox_VblankCount(void);
 extern long long xbox_GateHeldTotalNs(void);
-extern long xbox_GpuWaitCount(void);
 extern volatile LONG64 g_input_change_qpc;
 extern volatile uint32_t g_nv2a_last_swap;
 

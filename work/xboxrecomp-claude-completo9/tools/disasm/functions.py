@@ -870,7 +870,8 @@ class FunctionDetector:
             lower = bounds[j][1] if j >= 0 else section.virtual_addr
             escapes = set()
             if not self.engine.probes_as_callback_body(
-                    entry, upper, lower, tail_targets=tails | proven,
+                    entry, upper, lower, tail_targets=tails if DISASM_BOUNDED else tails | proven,
+                    additional_tails=proven if DISASM_BOUNDED else (),
                     allow_indirect_tails="mem", escapes=escapes):
                 return False
             proven.add(entry)

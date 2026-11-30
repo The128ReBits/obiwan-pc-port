@@ -118,6 +118,7 @@ class DisasmEngine:
         self._cs.detail = True
         self._callback_decoder = None
         self._callback_instructions = {}
+        self._section_data = {}
 
         # Instruction cache: address -> Instruction
         self.instructions: Dict[int, Instruction] = {}
@@ -141,6 +142,14 @@ class DisasmEngine:
         # the dword table it feeds. disp -> addresses of the reads, so that
         # index_table_length() can find the bound check in front of one.
         self.byte_tables: Dict[int, List[int]] = {}
+
+    def _section_bytes(self, section: SectionInfo) -> bytes:
+        if not DISASM_BOUNDED:
+            return self.image.get_section_data(section)
+        key = section.virtual_addr
+        if key not in self._section_data:
+            self._section_data[key] = self.image.get_section_data(section)
+        return self._section_data[key]
 
     def _classify_instruction(self, cs_insn: CsInsn) -> Instruction:
         """Convert a Capstone instruction to our Instruction type."""
@@ -244,7 +253,7 @@ class DisasmEngine:
 
         Returns number of instructions decoded.
         """
-        data = self.image.get_section_data(section)
+        data = self._section_bytes(section)
         if not data:
             return 0
 
@@ -540,7 +549,7 @@ class DisasmEngine:
         section = self.image.get_section_at_va(addr)
         if section is None or not section.executable:
             return 0
-        data = self.image.get_section_data(section)
+        data = self._section_bytes(section)
         if not data:
             return 0
 
@@ -600,7 +609,7 @@ class DisasmEngine:
             return None
         # Stay inside the section's file bytes: a long bound past the end of
         # the image would otherwise read nothing at all.
-        data = self.image.get_section_data(section)
+        data = self._section_bytes(section)
         offset = addr - section.virtual_addr
         data = data[offset:offset + max_insns * 8]
         if not data:
@@ -734,7 +743,8 @@ class DisasmEngine:
                                 lower: Optional[int] = None,
                                 tail_targets=(), *, require_entry_frame=False,
                                 allow_indirect_tails=False,
-                                escapes: Optional[Set[int]] = None) -> bool:
+                                escapes: Optional[Set[int]] = None,
+                                additional_tails=()) -> bool:
         """Read-only proof of a closed callback CFG inside an unclaimed gap.
 
         Calls may return from other functions; branches and fallthrough must
@@ -758,7 +768,7 @@ class DisasmEngine:
         section = self.image.get_section_at_va(addr)
         if section is None or not section.executable:
             return False
-        data = self.image.get_section_data(section)
+        data = self._section_bytes(section)
         lower = addr if lower is None else max(lower, section.virtual_addr)
         upper = min(upper, section.virtual_addr + len(data))
         raw = data[lower - section.virtual_addr:upper - section.virtual_addr]
@@ -825,8 +835,8 @@ class DisasmEngine:
                 # dispatcher whose arms are other functions (a two-instruction
                 # `mov eax, [ecx+N]; jmp [eax*4+table]` method) exits into
                 # them as a tail call does.
-                if not targets or any(not lower <= t < upper
-                                      and t not in tail_targets for t in targets):
+                if not targets or any(not lower <= t < upper and t not in tail_targets
+                                      and t not in additional_tails for t in targets):
                     return False
                 tables[insn.address] = targets
                 arms.update(t for t in targets if lower <= t < upper)
@@ -869,8 +879,8 @@ class DisasmEngine:
             for edge in edges:
                 if edge in starts:
                     continue
-                if edge in tail_targets and (edge == insn.jump_target
-                                             or insn.address in tables):
+                if ((edge in tail_targets or edge in additional_tails)
+                        and (edge == insn.jump_target or insn.address in tables)):
                     exits = True  # preserve proven tails to existing bodies
                     continue
                 # A direct jump or branch out of the gap to code nobody has

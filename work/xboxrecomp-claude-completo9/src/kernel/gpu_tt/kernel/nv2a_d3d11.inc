@@ -871,8 +871,8 @@ int xbox_FrameUsedTexture(uint32_t hash)
     for (i = 0; i < g_fhash_n[p]; i++) if (g_fhash[p][i] == hash) return 1;
     return 0;
 }
-#define GTEX_MAX 2048   /* (1.9.3: was 512; see TEXC_SLOTS) */
-static GTex g_tex[GTEX_MAX];
+static GTex g_tex[TEX_INDEX_CAPACITY];
+static TexIndex g_tex_index;
 #include "nv2a_d3d11_depth.inc"
 
 #include "nv2a_d3d11_bc.inc"
@@ -958,8 +958,7 @@ static ID3D11ShaderResourceView *gtex_get(const Texture *t, unsigned levels)
     if (nvdepth_format(t->color)) { s_ultra_used = 0; return gtex_depth_get(t); }
     uint32_t ver = 0;
     const uint32_t *argb;
-    GTex *e = NULL, *victim = NULL;
-    int i;
+    GTex *e = NULL;
     /* (1.9.3) The same texture bound again with nothing that could change
      * it -- the same content-check epoch, no GPU write since, the same
      * decode settings: the view it got last time, without the texture
@@ -994,7 +993,7 @@ static ID3D11ShaderResourceView *gtex_get(const Texture *t, unsigned levels)
                 && m->e->w == t->width && m->e->h == t->height && m->e->pitch == t->pitch
                 && m->e->levels == levels) {
             fhash_note(m->hash);
-            m->e->used = ++g_clock;
+            tex_index_touch(&g_tex_index, (uint16_t)(m->e - g_tex + 1));
             return m->srv;
         }
     }
@@ -1014,30 +1013,21 @@ static ID3D11ShaderResourceView *gtex_get(const Texture *t, unsigned levels)
         }
         s_ultra_pend = 1;   /* (1.9.5) its pack picture not ready yet */
     }
-    {   /* (1.9.3) the entry this texture had last time, from an index; the
-         * full scan of all of them only on a miss */
-        static uint16_t gidx[8192];
-        uint32_t gk = ((t->offset >> 6) ^ (t->offset >> 17) ^ (t->color * 0x9E37u) ^ (t->width << 3) ^ (t->height << 7)) & 8191u;
-        int q = (int)gidx[gk] - 1;
-        if (q >= 0) {
-            GTex *c = &g_tex[q];
-            if (c->tex && c->off == t->offset && c->color == t->color && c->w == t->width && c->h == t->height && c->pitch == t->pitch && c->levels == levels) e = c;
+    unsigned bucket = tex_index_bucket(t->offset, t->color, t->width, t->height, t->pitch, levels);
+    for (uint16_t slot = g_tex_index.buckets[bucket]; slot;
+         slot = g_tex_index.slots[slot].collision) {
+        GTex *c = &g_tex[slot - 1];
+        if (c->off == t->offset && c->color == t->color && c->w == t->width
+                && c->h == t->height && c->pitch == t->pitch && c->levels == levels) {
+            e = c;
+            tex_index_touch(&g_tex_index, slot);
+            break;
         }
-        if (!e)
-            for (i = 0; i < GTEX_MAX; i++) {
-                GTex *c = &g_tex[i];
-                if (c->tex && c->off == t->offset && c->color == t->color && c->w == t->width && c->h == t->height
-                    && c->pitch == t->pitch && c->levels == levels) { e = c; break; }
-                if (!victim || (!c->tex && victim->tex) || (c->tex && victim->tex && c->used < victim->used)) victim = c;
-            }
-        gidx[gk] = (uint16_t)((e ? e : victim) - g_tex + 1);
     }
     if (!e) {
         D3D11_TEXTURE2D_DESC td;
-        e = victim;
-        if (e->srv) ID3D11ShaderResourceView_Release(e->srv);
-        if (e->tex) ID3D11Texture2D_Release(e->tex);
-        memset(e, 0, sizeof *e);
+        ID3D11Texture2D *tex;
+        ID3D11ShaderResourceView *srv;
         memset(&td, 0, sizeof td);
         gpu_filter_opts();
         td.Width = t->width; td.Height = t->height; td.MipLevels = levels; td.ArraySize = 1;
@@ -1050,15 +1040,16 @@ static ID3D11ShaderResourceView *gtex_get(const Texture *t, unsigned levels)
             td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
         }
         g_slow_new_n++;
-        if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &e->tex))) { memset(e, 0, sizeof *e); return NULL; }
-        if (FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)e->tex, NULL, &e->srv))) {
-            ID3D11Texture2D_Release(e->tex);
-            memset(e, 0, sizeof *e);
+        if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &tex))) return NULL;
+        if (FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)tex, NULL, &srv))) {
+            ID3D11Texture2D_Release(tex);
             return NULL;
         }
-        e->levels = levels;
-        e->off = t->offset; e->color = t->color; e->w = t->width; e->h = t->height; e->pitch = t->pitch;
-        e->ver = ver - 1;
+        e = &g_tex[tex_index_insert(&g_tex_index, bucket) - 1];
+        if (e->srv) ID3D11ShaderResourceView_Release(e->srv);
+        if (e->tex) ID3D11Texture2D_Release(e->tex);
+        *e = (GTex){ .off = t->offset, .color = t->color, .w = t->width, .h = t->height,
+                     .pitch = t->pitch, .levels = levels, .ver = ver - 1, .tex = tex, .srv = srv };
     }
     if (e->ver != ver) {
         LARGE_INTEGER uq0, uq1;
@@ -1068,7 +1059,6 @@ static ID3D11ShaderResourceView *gtex_get(const Texture *t, unsigned levels)
         e->ver = ver;
         if (gpu_diag_timers()) { QueryPerformanceCounter(&uq1); g_slow_up_t += uq1.QuadPart - uq0.QuadPart; g_slow_up_n++; }
     }
-    e->used = ++g_clock;
     if (!nomemo && s_texc_last_uidx < 0) {
         typeof(gm[0]) *m = &gm[slot];
         m->off = t->offset; m->color = t->color; m->w = t->width; m->h = t->height; m->pitch = t->pitch; m->levels = levels;
@@ -4347,12 +4337,14 @@ static void gpu_apply_settings(void)
         for (i = 0; i < GSTATE_MAX; i++)
             if (g_smp_c[i].obj) ID3D11SamplerState_Release((ID3D11SamplerState *)g_smp_c[i].obj);
         memset(g_smp_c, 0, sizeof g_smp_c);
-        if (mips != g_mips)
-            for (i = 0; i < GTEX_MAX; i++) {
+        if (mips != g_mips) {
+            for (i = 0; i < TEX_INDEX_CAPACITY; i++) {
                 if (g_tex[i].srv) ID3D11ShaderResourceView_Release(g_tex[i].srv);
                 if (g_tex[i].tex) ID3D11Texture2D_Release(g_tex[i].tex);
                 memset(&g_tex[i], 0, sizeof g_tex[i]);
             }
+            memset(&g_tex_index, 0, sizeof g_tex_index);
+        }
         g_aniso = aniso; g_mips = mips;
         gpu_update_present_sampler();
     }

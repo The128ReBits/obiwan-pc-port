@@ -1121,11 +1121,10 @@ static void sw3d_tex_usage(void)
 /* (1.9.3: 2048, was 256 -- a busy scene with an extra hero's effects
  * used over 300 textures a frame, and each frame decoded them all again,
  * the least recently used pushing out the next one needed: 20 fps) */
-#define TEXC_SLOTS 2048
+#include "nv2a_texture_index.h"
 typedef struct {
     uint32_t off, color, w, h, pitch, sum, gen, ver, hash;
     uint32_t *argb;
-    uint64_t last_use;
     uint32_t run;            /* pushbuffer run the checksum was last taken in */
     long trev;               /* xbox_tex_rev when decoded */
     int uidx;                /* its Ultra textures picture, or -1 (nv2a_ultra.inc) */
@@ -1133,8 +1132,8 @@ typedef struct {
     uint32_t dec_ms;         /* (1.9.8) when it was last decoded (GetTickCount) */
 } TexCacheEnt;
 extern volatile uint32_t g_pb_runs;
-static TexCacheEnt s_texc[TEXC_SLOTS];
-static uint64_t s_texc_clock;
+static TexCacheEnt s_texc[TEX_INDEX_CAPACITY];
+static TexIndex s_texc_index;
 /* (1.9.3) Frames presented (the D3D11 renderer counts them). Swizzled
  * textures -- loaded art the CPU does not rewrite as it goes -- have their
  * content checked once a frame rather than once a kick: re-summing a couple
@@ -1478,46 +1477,31 @@ static const uint32_t *texc_get_ver(const Texture *t, uint32_t *ver)
 }
 static const uint32_t *texc_get(const Texture *t)
 {
-    TexCacheEnt *e = NULL, *victim = NULL;
-    int i;
+    TexCacheEnt *e = NULL;
     uint32_t sum, gen, x, y, ep;
     s_texc_last_uidx = -1;
     uint32_t bytes = texc_texture_bytes(t);
     if (!bytes) return NULL;
     (void)ultra_on();   /* (turned on or off: everything decoded again) */
     gen = gpu_written_gen(t->offset, bytes);
-    s_texc_clock++;
-    {   /* (1.9.3) the slot this texture had last time, from a small index:
-         * scanning all 256 slots on every bind (several a draw, a thousand
-         * draws a frame) was a large part of the render thread's own time.
-         * The full scan only on a miss. */
-        static uint16_t idx[8192];
-        uint32_t k = ((t->offset >> 6) ^ (t->offset >> 17) ^ (t->color * 0x9E37u) ^ (t->width << 3) ^ (t->height << 7)) & 8191u;
-        int q = (int)idx[k] - 1;
-        if (q >= 0) {
-            TexCacheEnt *c = &s_texc[q];
-            if (c->argb && c->off == t->offset && c->color == t->color && c->w == t->width
-                && c->h == t->height && c->pitch == t->pitch) e = c;
+    unsigned bucket = tex_index_bucket(t->offset, t->color, t->width, t->height, t->pitch, 0);
+    for (uint16_t slot = s_texc_index.buckets[bucket]; slot;
+         slot = s_texc_index.slots[slot].collision) {
+        TexCacheEnt *c = &s_texc[slot - 1];
+        if (c->off == t->offset && c->color == t->color && c->w == t->width
+                && c->h == t->height && c->pitch == t->pitch) {
+            e = c;
+            tex_index_touch(&s_texc_index, slot);
+            break;
         }
-        if (!e) {
-            for (i = 0; i < TEXC_SLOTS; i++) {
-                TexCacheEnt *c = &s_texc[i];
-                if (c->argb && c->off == t->offset && c->color == t->color && c->w == t->width
-                    && c->h == t->height && c->pitch == t->pitch) { e = c; break; }
-                if (!victim || (!c->argb && victim->argb) || (c->argb && victim->argb && c->last_use < victim->last_use))
-                    victim = c;
-            }
-            if (!e && victim) idx[k] = (uint16_t)(victim - s_texc + 1);
-        }
-        if (e) idx[k] = (uint16_t)(e - s_texc + 1);
     }
     /* The CPU can only change a texture between pushbuffer runs: within a
      * run, a texture already checked is current (a texture is bound many
      * times a frame, and the checksum was most of the renderer's CPU time). */
     ep = texc_epoch(t);
-    if (e && e->run == ep && e->gen == gen && e->trev == xbox_tex_rev) { e->last_use = s_texc_clock; s_texc_last_ver = e->ver; s_texc_last_hash = e->hash; s_texc_last_uidx = e->uidx; return e->argb; }
+    if (e && e->run == ep && e->gen == gen && e->trev == xbox_tex_rev) { s_texc_last_ver = e->ver; s_texc_last_hash = e->hash; s_texc_last_uidx = e->uidx; return e->argb; }
     sum = texc_sum(t, bytes);
-    if (e && e->sum == sum && e->gen == gen && e->trev == xbox_tex_rev) { e->run = ep; e->last_use = s_texc_clock; s_texc_last_ver = e->ver; s_texc_last_hash = e->hash; s_texc_last_uidx = e->uidx; return e->argb; }
+    if (e && e->sum == sum && e->gen == gen && e->trev == xbox_tex_rev) { e->run = ep; s_texc_last_ver = e->ver; s_texc_last_hash = e->hash; s_texc_last_uidx = e->uidx; return e->argb; }
     {   /* (for [SLOWFRAME]: why this decode, and the biggest of the frame) */
         uint32_t why = !e ? 0 : e->gen != gen ? 2 : e->trev != xbox_tex_rev ? 3 : 1;   /* new / changed / GPU wrote / settings */
         uint32_t px = t->width * t->height;
@@ -1535,11 +1519,12 @@ static const uint32_t *texc_get(const Texture *t)
     }
     if (e && e->gen == gen && e->trev == xbox_tex_rev && e->sum != sum && e->redec >= 2) s_tex_dyn[(t->offset >> 12) & 16383u] = 1;   /* (changed twice: not just a new level in the same memory) */
     if (!e) {
-        e = victim;
+        uint32_t *argb = (uint32_t *)malloc((size_t)t->width * t->height * 4);
+        if (!argb) return NULL;
+        e = &s_texc[tex_index_insert(&s_texc_index, bucket) - 1];
         e->redec = 0;
         free(e->argb);
-        e->argb = (uint32_t *)malloc((size_t)t->width * t->height * 4);
-        if (!e->argb) return NULL;
+        e->argb = argb;
         e->off = t->offset; e->color = t->color; e->w = t->width; e->h = t->height; e->pitch = t->pitch;
     }
     e->sum = sum;
@@ -1548,7 +1533,6 @@ static const uint32_t *texc_get(const Texture *t)
     e->dec_ms = GetTickCount();
     e->run = ep;
     { static uint32_t vc; e->ver = ++vc; s_texc_last_ver = e->ver; }
-    e->last_use = s_texc_clock;
     s_cur_tex = t;
     LARGE_INTEGER dq0, dq1;
     if (gpu_diag_timers()) QueryPerformanceCounter(&dq0);

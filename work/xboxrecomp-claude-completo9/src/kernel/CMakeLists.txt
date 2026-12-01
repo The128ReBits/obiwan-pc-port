@@ -14,6 +14,7 @@ set(KERNEL_SOURCES
     kernel_thread.c
     kernel_sync.c
     kernel_hal.c
+    gate_hold_trace.c
     kernel_guest_cpu.c
     kernel_xbox.c
     kernel_ob.c

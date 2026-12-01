@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "platform/host_time.h"
+#include "gate_hold_trace.h"      /* RECOMP_FIX_GATE_HOLD_TRACE */
 #if defined(_WIN32)
 #include <intrin.h>
 #endif
@@ -230,6 +231,9 @@ static XBOX_THREAD_LOCAL int t_dispatch_gate_held;
  * runs a posted interrupt (see xbox_IrqPost). */
 static XBOX_THREAD_LOCAL int t_gate_depth;
 static volatile LONG s_gate_owner;
+/* Outermost entries so far: RECOMP_FIX_GATE_HOLD_TRACE tells one long hold
+ * from two short ones by the same thread. */
+static volatile LONG s_gate_seq;
 
 static BOOL CALLBACK dispatch_gate_init(PINIT_ONCE once, PVOID param, PVOID *ctx)
 {
@@ -312,6 +316,7 @@ static void gate_entered(uint32_t site)
 {
     if (t_gate_depth++ == 0) {
         InterlockedExchange(&s_gate_owner, (LONG)GetCurrentThreadId());
+        InterlockedIncrement(&s_gate_seq);
         if (s_gate_stats) {
             t_gate_since_ns = xbox_HostNowNs();
             t_gate_site = site;
@@ -417,6 +422,11 @@ static void gate_stats_report(void)
 unsigned long xbox_DispatchGateOwner(void)
 {
     return (unsigned long)InterlockedCompareExchange(&s_gate_owner, 0, 0);
+}
+
+long xbox_DispatchGateSeq(void)
+{
+    return InterlockedCompareExchange(&s_gate_seq, 0, 0);
 }
 
 /* For device models delivering an ISR, and KeSynchronizeExecution. On the
@@ -537,6 +547,8 @@ static void irq_config(void)
                 " DPCs on raise %s\n", s_dpc_on ? "on" : "off");
         fflush(stderr);
     }
+    if (s_gate_on)
+        xbox_GateHoldTraceStart();   /* RECOMP_FIX_GATE_HOLD_TRACE=1 only */
     if (s_gate_on && (!s_irq_mode || s_irq_force)) {
         fprintf(stderr, "  [IRQ] safe points %s%s\n",
                 s_irq_mode ? "on" : "off (RECOMP_IRQ_SAFE_POINTS=0: interrupts "

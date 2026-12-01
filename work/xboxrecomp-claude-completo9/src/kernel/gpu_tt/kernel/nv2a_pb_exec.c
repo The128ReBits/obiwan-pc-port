@@ -505,6 +505,250 @@ static int tt_guest_span_valid(uint64_t addr, size_t bytes)
     return addr < end && bytes <= end - addr;
 }
 
+/* BLOCKRES snapshots. The title's D3D thread tries the exclusive lock,
+ * reserves space, and publishes PUT with native KickOff before copying the VB.
+ * The TT worker sets BEGIN state under this lock and holds it while consuming
+ * END (including any fetch workers). END releases versions in command order
+ * after the last validated draw before each PUT. SRW acquire/release orders
+ * the bytes, metadata and reuse. */
+#define BR_SNAPSHOT_LIMIT 0x40000u
+#define BR_SNAPSHOT_POOL 0x800000u
+#define BR_SNAPSHOT_SLOTS 256u
+enum {
+    BR_SNAP_MODE, BR_SNAP_OK, BR_SNAP_DEVICE, BR_SNAP_RANGE, BR_SNAP_PENDING,
+    BR_SNAP_THREAD, BR_SNAP_CURSOR, BR_SNAP_SEGMENT, BR_SNAP_NO_DRAW,
+    BR_SNAP_POOL, BR_SNAP_KICK
+};
+enum { BLOCKRES_UNKNOWN, BLOCKRES_EXECUTED, BLOCKRES_PENDING };
+typedef struct {
+    uint32_t at, bytes, last_end, pool_offset;
+    uint64_t pool_end;
+} BlockResSnapshot;
+static SRWLOCK s_snapshot_lock = SRWLOCK_INIT;
+static volatile LONG s_snapshot_ready;
+static volatile uint32_t *s_snapshot_get;
+static uint32_t s_snapshot_next_put, s_snapshot_first, s_snapshot_limit;
+static unsigned s_snapshot_head, s_snapshot_count;
+static int s_snapshot_open, s_snapshot_reading, s_snapshot_wrap;
+static uint64_t s_snapshot_read, s_snapshot_write;
+static uint32_t s_snapshot_highwater;
+static BlockResSnapshot s_snapshots[BR_SNAPSHOT_SLOTS];
+__declspec(align(16)) static uint8_t s_snapshot_pool[BR_SNAPSHOT_POOL];
+int xbox_BlockResLastUse(uint32_t at, uint32_t bytes);
+extern volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset);
+extern int nv2a_pb_dma_walk(void);
+extern uint32_t nv2a_pb_seg_pend_bytes(uint32_t va);
+
+static int blockres_snapshot_enabled(void)
+{
+    /* Only the TT executor calls this; readiness is published to the title. */
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *e = getenv("RECOMP_BLOCKRES_SNAPSHOT");
+        enabled = e && strcmp(e, "1") == 0 && xbox_RecompFix("PB_GET_LIVE");
+        if (enabled) s_snapshot_wrap = xbox_RecompFix("PB_WRAP");
+    }
+    return enabled;
+}
+
+static void blockres_snapshot_begin(void)
+{
+    if (!blockres_snapshot_enabled()) return;
+    AcquireSRWLockExclusive(&s_snapshot_lock);
+    s_snapshot_open = 1;
+    if (!s_snapshot_ready) InterlockedExchange(&s_snapshot_ready, 1);
+    ReleaseSRWLockExclusive(&s_snapshot_lock);
+}
+
+static void blockres_snapshot_end_enter(void)
+{
+    if (!blockres_snapshot_enabled()) return;
+    AcquireSRWLockExclusive(&s_snapshot_lock);
+    s_snapshot_reading = s_snapshot_count != 0;
+}
+
+static void blockres_snapshot_end_leave(void)
+{
+    if (!blockres_snapshot_enabled()) return;
+    if (s_snapshot_reading) {
+        BlockResSnapshot *oldest = &s_snapshots[s_snapshot_head];
+        if (*s_snapshot_get == oldest->last_end) {
+            s_snapshot_read = oldest->pool_end;
+            s_snapshot_head = (s_snapshot_head + 1u) % BR_SNAPSHOT_SLOTS;
+            if (!--s_snapshot_count)
+                s_snapshot_read = s_snapshot_write = 0;
+        }
+    }
+    s_snapshot_reading = s_snapshot_open = 0;
+    ReleaseSRWLockExclusive(&s_snapshot_lock);
+}
+
+/* Validate the newly published portion, whose start is already a boundary.
+ * The segment walker uses the same packet header and follows the ring JUMP
+ * only when PUT wraps. Calls and split packets have no usable END address. */
+static int blockres_snapshot_last_end(const uint8_t *mem, uint32_t first, uint32_t limit,
+                                      uint32_t from, uint32_t to, uint32_t *last_end)
+{
+    int wrap = to < from, open = 0;
+    uint32_t end = wrap ? limit : to;
+    *last_end = 0;
+    while (from < end) {
+        uint32_t header = from;
+        uint32_t word = *(const uint32_t *)(mem + from);
+        from += 4u;
+        if ((word & 3u) == 1u || (word & 0xE0000003u) == 0x20000000u) {
+            uint32_t jump = (word & 3u) == 1u ? word & 0xFFFFFFFCu : word & 0x1FFFFFFCu;
+            if (!wrap || open || jump != first - XBOX_CONTIG_BASE) return BR_SNAP_SEGMENT;
+            wrap = 0;
+            from = first;
+            end = to;
+            continue;
+        }
+        uint32_t kind = word & 0xE0030003u;
+        if (kind && kind != 0x40000000u) return BR_SNAP_SEGMENT;
+        uint32_t count = (word >> 18) & 0x7FFu;
+        if (count > (end - from) / 4u) return BR_SNAP_SEGMENT;
+        uint32_t method = word & 0x1FFCu;
+        if (!(word & 0xE000u) && method <= NV097_SET_BEGIN_END) {
+            uint32_t index = (NV097_SET_BEGIN_END - method) / 4u;
+            if (index < count && (!kind || !index)) {
+                if (kind && count != 1) return BR_SNAP_SEGMENT;
+                int begin = *(const uint32_t *)(mem + from + index * 4u) != 0;
+                if (begin == open) return BR_SNAP_SEGMENT;
+                open = begin;
+                if (!begin) *last_end = header - XBOX_CONTIG_BASE;
+            }
+        }
+        from += count * 4u;
+    }
+    if (wrap || open) return BR_SNAP_SEGMENT;
+    return *last_end ? BR_SNAP_OK : BR_SNAP_NO_DRAW;
+}
+
+static int blockres_snapshot_submit(uint32_t at, uint32_t bytes, uint32_t first, uint32_t limit,
+                                    uint32_t submitted, uint32_t target, volatile uint32_t *get,
+                                    uint32_t device, int (*kick)(uint32_t, uint32_t), uint32_t *peak)
+{
+    const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
+    uint32_t cursor = *get;
+    uint32_t prior = submitted - XBOX_CONTIG_BASE, next = target - XBOX_CONTIG_BASE;
+    if ((cursor & 3u) || cursor < first - XBOX_CONTIG_BASE || cursor >= limit - XBOX_CONTIG_BASE ||
+        (next < prior && (cursor <= next || cursor > prior)) ||
+        (next > prior && cursor > prior && cursor <= next)) return BR_SNAP_CURSOR;
+    if (s_snapshot_count) {
+        if (cursor == prior || submitted != s_snapshot_next_put || first != s_snapshot_first ||
+            limit != s_snapshot_limit) return BR_SNAP_CURSOR;
+    } else {
+        if (cursor != prior) return BR_SNAP_CURSOR;
+        MemoryBarrier();
+        if (s_snapshot_open || nv2a_pb_seg_pend_bytes(submitted)) return BR_SNAP_SEGMENT;
+    }
+    if (xbox_BlockResLastUse(at, bytes) == BLOCKRES_PENDING) return BR_SNAP_PENDING;
+
+    uint32_t last_end;
+    int result = blockres_snapshot_last_end(mem, first, limit, submitted, target, &last_end);
+    if (result != BR_SNAP_OK) return result;
+
+    /* FIFO byte ring. Give typed vertex loads the same alignment as guest RAM.
+     * Pad at the end if needed so every version occupies one contiguous span. */
+    uint32_t alignment = at & 15u;
+    uint32_t reserved = (alignment + bytes + 15u) & ~15u;
+    uint64_t start = s_snapshot_write;
+    uint32_t pool_offset = (uint32_t)(start % BR_SNAPSHOT_POOL);
+    if (reserved > BR_SNAPSHOT_POOL - pool_offset) {
+        start += BR_SNAPSHOT_POOL - pool_offset;
+        pool_offset = 0;
+    }
+    uint64_t end = start + reserved;
+    if (s_snapshot_count == BR_SNAPSHOT_SLOTS || end - s_snapshot_read > BR_SNAPSHOT_POOL)
+        return BR_SNAP_POOL;
+    pool_offset += alignment;
+    /* Native KickOff never waits for the worker. As soon as PUT is visible the
+     * worker can walk, but it cannot fetch vertices until the copy is ready. */
+    if (!kick(device, target)) return BR_SNAP_KICK;
+    memcpy(s_snapshot_pool + pool_offset, mem + at, bytes);
+    unsigned slot = (s_snapshot_head + s_snapshot_count) % BR_SNAPSHOT_SLOTS;
+    s_snapshots[slot] = (BlockResSnapshot){at, bytes, last_end, pool_offset, end};
+    ++s_snapshot_count;
+    s_snapshot_write = end;
+    s_snapshot_next_put = target;
+    s_snapshot_first = first;
+    s_snapshot_limit = limit;
+    s_snapshot_get = get;
+    uint32_t used = (uint32_t)(end - s_snapshot_read);
+    if (used > s_snapshot_highwater) s_snapshot_highwater = used;
+    *peak = s_snapshot_highwater;
+    return BR_SNAP_OK;
+}
+
+int xbox_BlockResSnapshot(uint32_t at, uint32_t bytes, uint32_t user,
+                          uint32_t first, uint32_t limit, uint32_t submitted, uint32_t target,
+                          uint32_t device, int (*kick)(uint32_t, uint32_t), uint32_t *peak)
+{
+    if (!InterlockedCompareExchange(&s_snapshot_ready, 0, 0) || nv2a_pb_dma_walk())
+        return BR_SNAP_MODE;
+    volatile uint32_t *put = xbox_Nv2aRegPtr(0x800040u);
+    volatile uint32_t *get = xbox_Nv2aRegPtr(0x800044u);
+    if (!put || !get || (uintptr_t)xbox_GetMemoryOffset() + user + 0x40u != (uintptr_t)put)
+        return BR_SNAP_DEVICE;
+    if (at < XBOX_CONTIG_BASE || !bytes || bytes > BR_SNAPSHOT_LIMIT || !tt_guest_span_valid(at, bytes) ||
+        first <= XBOX_CONTIG_BASE || limit <= first || limit > XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE ||
+        limit - first > 0x400000u || ((first | limit | submitted | target) & 3u) ||
+        submitted < first || submitted >= limit || target < first || target >= limit ||
+        (at < limit && first < at + bytes)) return BR_SNAP_RANGE;
+    if (target < submitted && (limit - first > 0x100000u || !s_snapshot_wrap))
+        return BR_SNAP_SEGMENT;
+    if (!TryAcquireSRWLockExclusive(&s_snapshot_lock)) return BR_SNAP_THREAD;
+    int result = BR_SNAP_CURSOR;
+    if (*put == submitted - XBOX_CONTIG_BASE)
+        result = blockres_snapshot_submit(at, bytes, first, limit, submitted, target, get, device, kick, peak);
+    ReleaseSRWLockExclusive(&s_snapshot_lock);
+    return result;
+}
+
+/* One uninterrupted piece of the vertex view. Earlier versions win per byte,
+ * including reads that straddle the lock range or two overlapping versions. */
+static const uint8_t *blockres_snapshot_piece(const uint8_t *guest, size_t *bytes)
+{
+    uintptr_t va = (uintptr_t)guest - (uintptr_t)xbox_GetMemoryOffset();
+    if (va < XBOX_CONTIG_BASE || va >= XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE) return guest;
+    for (unsigned i = 0; i < s_snapshot_count; ++i) {
+        const BlockResSnapshot *snap = &s_snapshots[(s_snapshot_head + i) % BR_SNAPSHOT_SLOTS];
+        if (va < snap->at) {
+            if (*bytes > snap->at - va) *bytes = snap->at - va;
+        } else if (va - snap->at < snap->bytes) {
+            uint32_t offset = (uint32_t)(va - snap->at);
+            if (*bytes > snap->bytes - offset) *bytes = snap->bytes - offset;
+            return s_snapshot_pool + snap->pool_offset + offset;
+        }
+    }
+    return guest;
+}
+
+static void blockres_snapshot_copy(void *dst, const uint8_t *guest, size_t bytes)
+{
+    uint8_t *out = dst;
+    while (bytes) {
+        size_t count = bytes;
+        const uint8_t *piece = blockres_snapshot_piece(guest, &count);
+        memcpy(out, piece, count);
+        guest += count;
+        out += count;
+        bytes -= count;
+    }
+}
+
+static const uint8_t *blockres_snapshot_vertex(const uint8_t *guest, size_t bytes, void *scratch)
+{
+    size_t count = bytes;
+    const uint8_t *piece = blockres_snapshot_piece(guest, &count);
+    if (count == bytes) return piece;
+    memcpy(scratch, piece, count);
+    blockres_snapshot_copy((uint8_t *)scratch + count, guest + count, bytes - count);
+    return scratch;
+}
+/* End BLOCKRES snapshots. */
+
 static unsigned vertex_attribute_bytes(const VertexAttr *a)
 {
     unsigned count = a->size < 4 ? a->size : 4;
@@ -685,6 +929,9 @@ static int fetch_attr(const VertexAttr *a, uint32_t index, float out[4])
             const VertexFetchPlan *d = &s_fetch_plan[slot / sizeof(VertexAttr)];
             if (d->valid) {
                 p = d->base + (size_t)((uint64_t)index * d->attr.stride);
+                uint32_t snapshot[4];
+                if (!s_gpu.inline_active && s_snapshot_reading)
+                    p = blockres_snapshot_vertex(p, d->bytes, snapshot);
                 return d->decode(&d->attr, p, out);
             }
         }
@@ -693,6 +940,7 @@ static int fetch_attr(const VertexAttr *a, uint32_t index, float out[4])
     unsigned bytes = vertex_attribute_bytes(a);
     if (!bytes) return 0;
     uint64_t at = (uint64_t)a->offset + (uint64_t)index * a->stride;
+    uint32_t snapshot[4];
     if (s_gpu.inline_active) {
         uint64_t limit = (uint64_t)s_gpu.inline_count * 4;
         if (at >= limit || bytes > limit - at) return 0;
@@ -700,6 +948,8 @@ static int fetch_attr(const VertexAttr *a, uint32_t index, float out[4])
     } else {
         if (!a->offset || !tt_guest_span_valid(at, bytes)) return 0;
         p = mem + (size_t)at;
+        if (s_snapshot_reading)
+            p = blockres_snapshot_vertex(p, bytes, snapshot);
     }
 
     return fetch_attr_decode(a, p, out);
@@ -2341,7 +2591,25 @@ int xbox_HudWidePlace(float cx, float cy, float *k)
 
 #include "nv2a_sw3d.inc"
 #if defined(_WIN32)
+/* The include uploads raw vertices and host-owned constants through this
+ * copy helper. Source-address matching keeps constants and inline data on
+ * the original write-combined path. */
+static void blockres_snapshot_copy_wc(void *dst, const void *src, size_t bytes)
+{
+    if (s_snapshot_reading && !s_gpu.inline_active) {
+        size_t count = bytes;
+        const uint8_t *piece = blockres_snapshot_piece(src, &count);
+        if (count != bytes) {
+            blockres_snapshot_copy(dst, src, bytes);
+            return;
+        }
+        src = piece;
+    }
+    rt_copy_wc(dst, src, bytes);
+}
+#define rt_copy_wc blockres_snapshot_copy_wc
 #include "nv2a_d3d11.inc"
+#undef rt_copy_wc
 #else
 #include "nv2a_gl.inc"
 static void gpu_mb_flush(void) { }
@@ -2591,7 +2859,6 @@ static int s_mhist_on = -1;
 #define BLOCKRES_PAGE_SHIFT 12u
 #define BLOCKRES_WINDOW_PAGES (XBOX_CONTIG_SIZE >> BLOCKRES_PAGE_SHIFT)
 enum { BLOCKRES_VERTEX, BLOCKRES_INDEX_PAYLOAD };
-enum { BLOCKRES_UNKNOWN, BLOCKRES_EXECUTED, BLOCKRES_PENDING };
 static volatile LONG64 s_blockres_last[2][2 * BLOCKRES_WINDOW_PAGES];
 static volatile LONG64 s_blockres_started, s_blockres_executed;
 static uint64_t s_blockres_draw;
@@ -2602,8 +2869,10 @@ static int blockres_enabled(void)
     if (enabled < 0) {
         const char *diag = getenv("RECOMP_BLOCKRES_DIAG");
         const char *lastuse = getenv("RECOMP_BLOCKRES_LASTUSE");
+        const char *snapshot = getenv("RECOMP_BLOCKRES_SNAPSHOT");
         enabled = (diag && strcmp(diag, "1") == 0) ||
-                  (lastuse && strcmp(lastuse, "1") == 0);
+                  (lastuse && strcmp(lastuse, "1") == 0) ||
+                  (snapshot && strcmp(snapshot, "1") == 0);
     }
     return enabled;
 }
@@ -2998,6 +3267,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 
     case NV097_SET_BEGIN_END:
         if (param) {
+            blockres_snapshot_begin();
             blockres_begin_draw();
             sw3d_zeta_sync();
             s_gpu.prim = param;
@@ -3006,6 +3276,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             s_gpu.imm_count = 0;
             s_gpu.inline_failed = 0;
         } else {
+            blockres_snapshot_end_enter();
             /* Three ways a batch can have arrived, and only one is in use at
              * a time: vertices completed by SET_VERTEX4F, a payload written
              * with INLINE_ARRAY, or indices into the title's own arrays. */
@@ -3027,6 +3298,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             s_gpu.inline_count = 0;
             s_gpu.imm_count = 0;
             blockres_finish_draw();
+            blockres_snapshot_end_leave();
         }
         break;
 

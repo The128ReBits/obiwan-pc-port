@@ -38,8 +38,16 @@ static const AjEdicion *ed_actual(void)
     const AjEdicion *e = aj_edicion(V("Language", "edicion"));
     return e ? e : &aj_ediciones[0];
 }
-static const char *ed_nombre(const AjEdicion *e) { return g_lang == 0 ? e->nombre_es : e->nombre_en; }
-static const char *ed_idioma(const AjEdicion *e) { return g_lang == 0 ? e->idioma_es : e->idioma_en; }
+static const char *ed_nombre(const AjEdicion *e)
+{
+    if (g_lang >= 2) return e->nombres_fr_de_it[g_lang - 2];
+    return g_lang == 0 ? e->nombre_es : e->nombre_en;
+}
+static const char *ed_idioma(const AjEdicion *e)
+{
+    if (g_lang >= 2) return e->idiomas_fr_de_it[g_lang - 2];
+    return g_lang == 0 ? e->idioma_es : e->idioma_en;
+}
 static void lang_de_conf(void)
 {
     int ii = AJ("Language", "interfaz"), k;
@@ -244,28 +252,44 @@ static HWND edit_en(const wchar_t *s, int x, int y, int w, int h, DWORD extra, i
 /* ------------------------------------------------------------------ */
 /* teclas                                                              */
 /* ------------------------------------------------------------------ */
-static const struct { int vk; const char *es, *en; } k_teclas[] = {
-    { VK_SPACE, "Espacio", "Space" }, { VK_RETURN, "Intro", "Enter" }, { VK_ESCAPE, "Esc", "Esc" },
-    { VK_TAB, "Tab", "Tab" }, { VK_BACK, "Retroceso", "Backspace" },
-    { VK_LSHIFT, "Mayús izquierda", "Left Shift" }, { VK_RSHIFT, "Mayús derecha", "Right Shift" },
-    { VK_LCONTROL, "Ctrl izquierdo", "Left Ctrl" }, { VK_RCONTROL, "Ctrl derecho", "Right Ctrl" },
-    { VK_LMENU, "Alt izquierdo", "Left Alt" }, { VK_SHIFT, "Mayús (cualquiera)", "Shift (any)" },
-    { VK_CONTROL, "Ctrl (cualquiera)", "Ctrl (any)" },
-    { VK_UP, "Flecha arriba", "Up arrow" }, { VK_DOWN, "Flecha abajo", "Down arrow" },
-    { VK_LEFT, "Flecha izquierda", "Left arrow" }, { VK_RIGHT, "Flecha derecha", "Right arrow" },
-    { VK_INSERT, "Insert", "Insert" }, { VK_DELETE, "Supr", "Delete" }, { VK_HOME, "Inicio", "Home" },
-    { VK_END, "Fin", "End" }, { VK_PRIOR, "Re Pág", "Page Up" }, { VK_NEXT, "Av Pág", "Page Down" },
-    { VK_CAPITAL, "Bloq Mayús", "Caps Lock" },
+static const struct { int vk; const char *nombres[N_IDIOMAS]; } k_teclas[] = {
+    { VK_SPACE, { "Espacio", "Space", "Espace", "Leertaste", "Spazio" } },
+    { VK_RETURN, { "Intro", "Enter", "Entrée", "Eingabe", "Invio" } },
+    { VK_ESCAPE, { "Esc", "Esc", "Échap", "Esc", "Esc" } },
+    { VK_TAB, { "Tab", "Tab", "Tabulation", "Tabulator", "Tab" } },
+    { VK_BACK, { "Retroceso", "Backspace", "Retour arrière", "Rücktaste", "Backspace" } },
+    { VK_LSHIFT, { "Mayús izquierda", "Left Shift", "Maj gauche", "Umschalt links", "Maiusc sinistro" } },
+    { VK_RSHIFT, { "Mayús derecha", "Right Shift", "Maj droite", "Umschalt rechts", "Maiusc destro" } },
+    { VK_LCONTROL, { "Ctrl izquierdo", "Left Ctrl", "Ctrl gauche", "Strg links", "Ctrl sinistro" } },
+    { VK_RCONTROL, { "Ctrl derecho", "Right Ctrl", "Ctrl droit", "Strg rechts", "Ctrl destro" } },
+    { VK_LMENU, { "Alt izquierdo", "Left Alt", "Alt gauche", "Alt links", "Alt sinistro" } },
+    { VK_SHIFT, { "Mayús (cualquiera)", "Shift (any)", "Maj (gauche ou droite)", "Umschalt (beide)", "Maiusc (entrambi)" } },
+    { VK_CONTROL, { "Ctrl (cualquiera)", "Ctrl (any)", "Ctrl (gauche ou droite)", "Strg (beide)", "Ctrl (entrambi)" } },
+    { VK_UP, { "Flecha arriba", "Up arrow", "Flèche haut", "Pfeil nach oben", "Freccia su" } },
+    { VK_DOWN, { "Flecha abajo", "Down arrow", "Flèche bas", "Pfeil nach unten", "Freccia giù" } },
+    { VK_LEFT, { "Flecha izquierda", "Left arrow", "Flèche gauche", "Pfeil nach links", "Freccia sinistra" } },
+    { VK_RIGHT, { "Flecha derecha", "Right arrow", "Flèche droite", "Pfeil nach rechts", "Freccia destra" } },
+    { VK_INSERT, { "Insert", "Insert", "Inser", "Einfg", "Ins" } },
+    { VK_DELETE, { "Supr", "Delete", "Suppr", "Entf", "Canc" } },
+    { VK_HOME, { "Inicio", "Home", "Début", "Pos1", "Inizio" } },
+    { VK_END, { "Fin", "End", "Fin", "Ende", "Fine" } },
+    { VK_PRIOR, { "Re Pág", "Page Up", "Page préc.", "Bild auf", "Pag su" } },
+    { VK_NEXT, { "Av Pág", "Page Down", "Page suiv.", "Bild ab", "Pag giù" } },
+    { VK_CAPITAL, { "Bloq Mayús", "Caps Lock", "Verr. maj.", "Feststelltaste", "Bloc Maiusc" } },
 };
 static void nombre_tecla(int vk, wchar_t *o, size_t n)
 {
     int i;
     if (!vk) { wcsncpy_s(o, n, T(T_NINGUNA), _TRUNCATE); return; }
     for (i = 0; i < (int)(sizeof k_teclas / sizeof k_teclas[0]); i++)
-        if (k_teclas[i].vk == vk) { wcsncpy_s(o, n, W(g_lang == 0 ? k_teclas[i].es : k_teclas[i].en), _TRUNCATE); return; }
+        if (k_teclas[i].vk == vk) { wcsncpy_s(o, n, W(k_teclas[i].nombres[g_lang]), _TRUNCATE); return; }
     if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) { _snwprintf_s(o, n, _TRUNCATE, L"%c", (wchar_t)vk); return; }
     if (vk >= VK_F1 && vk <= VK_F24) { _snwprintf_s(o, n, _TRUNCATE, L"F%d", vk - VK_F1 + 1); return; }
-    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) { _snwprintf_s(o, n, _TRUNCATE, g_lang == 0 ? L"Num %d" : L"Numpad %d", vk - VK_NUMPAD0); return; }
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) {
+        static const wchar_t *const numpad[N_IDIOMAS] = { L"Num", L"Numpad", L"Pavé num.", L"Nummernblock", L"Tast. num." };
+        _snwprintf_s(o, n, _TRUNCATE, L"%ls %d", numpad[g_lang], vk - VK_NUMPAD0);
+        return;
+    }
     _snwprintf_s(o, n, _TRUNCATE, L"VK %d", vk);
 }
 /* orden del desplegable */
@@ -290,8 +314,12 @@ static int lista_teclas(int *o, int max)
 /* ------------------------------------------------------------------ */
 /* textos de un valor                                                  */
 /* ------------------------------------------------------------------ */
-static const char *const k_inv_es[] = { "Stick izq. X", "Stick izq. Y", "Stick der. X", "Stick der. Y" };
-static const char *const k_inv_en[] = { "Left stick X", "Left stick Y", "Right stick X", "Right stick Y" };
+static const wchar_t *const k_inv[4][N_IDIOMAS] = {
+    { L"Stick izq. X", L"Left stick X", L"Stick gauche X", L"Linker Stick X", L"Levetta sinistra X" },
+    { L"Stick izq. Y", L"Left stick Y", L"Stick gauche Y", L"Linker Stick Y", L"Levetta sinistra Y" },
+    { L"Stick der. X", L"Right stick X", L"Stick droit X", L"Rechter Stick X", L"Levetta destra X" },
+    { L"Stick der. Y", L"Right stick Y", L"Stick droit Y", L"Rechter Stick Y", L"Levetta destra Y" },
+};
 
 static void texto_valor(int i, const char *v, wchar_t *o, size_t n)
 {
@@ -335,7 +363,7 @@ static int linea_defecto(int i, int x, int y, int w)
 {
     const AjDef *d = &aj_defs[i]; wchar_t r[300], s[400];
     if (!strcmp(d->clave, "variante")) wcsncpy_s(r, ARRAYSIZE(r), T(T_DEFAULT_BUILD), _TRUNCATE);
-    else texto_valor(i, d->defecto, r, ARRAYSIZE(r));
+    else texto_valor(i, aj_defecto(d), r, ARRAYSIZE(r));
     fmt(s, 400, T_DEFAULT_VALUE, r);
     return texto_en(x, y, w, s, g_f_normal, C_GRIS);
 }
@@ -488,7 +516,7 @@ static void fila(int i)
             for (q = g_conf.val[i]; (q = strstr(q, tok)) != NULL; q += l)
                 if ((q == g_conf.val[i] || q[-1] == ',') && (q[l] == 0 || q[l] == ',')) { m = 1; break; }
             {
-                const wchar_t *lab = t < 4 && !strcmp(d->clave, "mando_invertir") ? W(g_lang == 0 ? k_inv_es[t] : k_inv_en[t]) : W(tok);
+                const wchar_t *lab = t < 4 && !strcmp(d->clave, "mando_invertir") ? k_inv[t][g_lang] : W(tok);
                 int bw = ancho_check(lab) + S(8);
                 HWND b;
                 if (x > g_x0 && x + bw > g_x0 + g_ancho) { x = g_x0; g_y += S(34); }
@@ -1526,7 +1554,7 @@ static void restablecer_pagina(void)
 {
     int i, idioma = g_lang;
     for (i = 0; i < AJ_N; i++)
-        if (aj_defs[i].pestana == g_pag) poner_val(i, aj_defs[i].defecto);
+        if (aj_defs[i].pestana == g_pag) poner_val(i, aj_defecto(&aj_defs[i]));
     if (g_pag == AJP_SOMBRAS) {
         for (i = 0; i < N_ARREGLOS; i++)
             if (k_arreglos[i].sombras) escribir_arreglo(&k_arreglos[i], k_arreglos[i].defecto);
@@ -1554,7 +1582,7 @@ static void accion_restablecer(void)
         if (!CopyFileW(g_ini, bak, TRUE)) { fmt(s, 1200, T_NO_GUARDADO, GetLastError()); poner_estado(C_ERROR, L"%s", s); return; }
         ruta_corta(bak, c, MAX_PATH);
     }
-    for (i = 0; i < AJ_N; i++) poner_val(i, aj_defs[i].defecto);
+    for (i = 0; i < AJ_N; i++) poner_val(i, aj_defecto(&aj_defs[i]));
     if (!guardar()) { g_conf = anterior; return; }
     lang_de_conf();
     g_est.hecho = 0;
@@ -1957,7 +1985,11 @@ static int cli_verificar(const wchar_t *dir)
     mal = !r || v.sin_json || v.cambiados || v.faltan || v.sobran;
     if (!r || v.sin_json) wcsncpy_s(s, 1400, T(T_VERIF_SIN), _TRUNCATE);
     else if (!mal) fmt(s, 1400, T_VERIF_OK, v.total);
-    else fmt(s, 1400, T_VERIF_MAL, v.cambiados, v.faltan, v.sobran, g_lang == 0 ? L"las líneas de abajo" : L"the lines below");
+    else {
+        static const wchar_t *const lineas[N_IDIOMAS] = { L"las líneas de abajo", L"the lines below",
+            L"les lignes ci-dessous", L"den folgenden Zeilen", L"le righe qui sotto" };
+        fmt(s, 1400, T_VERIF_MAL, v.cambiados, v.faltan, v.sobran, lineas[g_lang]);
+    }
     sal(L"%s\r\n", s);
     if (v.detalle.p) { buf_add(&v.detalle, "", 1); sal(L"%s", W(v.detalle.p)); }
     free(v.detalle.p);

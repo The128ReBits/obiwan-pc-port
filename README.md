@@ -46,6 +46,8 @@ missing it offers to download it from Microsoft, checks Microsoft's signature an
 permission once, several GB, Internet needed). Then it creates Start menu / desktop shortcuts and an entry in
 *Installed apps* to uninstall it. About 4 GB free are needed for the game itself.
 
+The installer and settings tool are available in Spanish (es), English (en), French (fr), German (de) and Italian (it).
+
 - Windows SmartScreen will say *unknown publisher* because the exe is not signed: *More info → Run anyway*.
 - With *Controlled folder access* on, Documents and Desktop are protected: install to the default folder.
 - Uninstalling removes the port executables and shortcuts. The install folder, extracted game files, profiles,

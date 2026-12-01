@@ -6,7 +6,7 @@ Builds the Obi-Wan PC port from your own copy of the game:
   3. translates the game's code to C (tools/generate_obiwan.py);
   4. compiles obiwan_recomp.exe, the launcher and the settings tool with MSVC 2022.
 
-Usage: py -3 tools\\instalar_obiwan.py [--iso PATH] [--regenerar] [--comprobar-iso]
+Usage: py -3 tools\\instalar_obiwan.py [--iso PATH] [--regenerar] [--comprobar-iso] [--idioma CODE]
 
 Nothing here downloads the game or ships any part of it: everything is made on your PC
 from the ISO you give it.
@@ -22,6 +22,9 @@ GEN = TITLE / 'src' / 'recomp' / 'gen'
 SECTOR = 2048
 PARTITIONS = (0, 0x18300000, 0x0FD90000, 0x02080000)
 NEED_GB = 4.0  # game files 2.1 GB + generated C + build
+LANGUAGES = ('es', 'en', 'fr', 'de', 'it')
+language_index = LANGUAGES.index('en')
+installer_progress = False
 
 
 def build_jobs():
@@ -47,12 +50,21 @@ def build_jobs():
     return max(1, min(processors, memory_jobs))
 
 
-def say(en, es=None):
-    print(en if es is None else f'{en}\n  {es}', flush=True)
+def tr(es, en, fr, de, it):
+    return (es, en, fr, de, it)[language_index]
 
 
-def fail(en, es):
-    say('ERROR: ' + en, es)
+def say(es, en, fr, de, it, *, progress=False):
+    message = tr(es, en, fr, de, it)
+    if progress and installer_progress and message != en:
+        # setup_obiwan.c recognizes the original English line as a status signal.
+        print(en, flush=True)
+    print(message, flush=True)
+
+
+def fail(es, en, fr, de, it):
+    prefix = tr('ERROR:', 'ERROR:', 'ERREUR :', 'FEHLER:', 'ERRORE:')
+    print(f'{prefix} {tr(es, en, fr, de, it)}', flush=True)
     sys.exit(1)
 
 
@@ -73,37 +85,46 @@ class Xdvdfs:
                 self.root = struct.unpack_from('<II', s, 20)
                 break
         if self.base is None:
-            raise ValueError('not an Xbox game image')
+            raise ValueError(tr('imagen de Xbox no válida', 'not an Xbox game image',
+                                'image Xbox invalide', 'kein Xbox-Spielabbild', 'immagine Xbox non valida'))
 
     def read(self, off, n):
         if off < 0 or n < 0 or off + n > self.size:
-            raise ValueError('read outside the image')
+            raise ValueError(tr('lectura fuera de la imagen', 'read outside the image',
+                                'lecture hors de l’image', 'Lesezugriff außerhalb des Abbilds',
+                                'lettura al di fuori dell’immagine'))
         self.f.seek(off)
         d = self.f.read(n)
         if len(d) != n:
-            raise ValueError('short read')
+            raise ValueError(tr('lectura incompleta', 'short read', 'lecture incomplète',
+                                'unvollständiger Lesevorgang', 'lettura incompleta'))
         return d
 
     def directory(self, sector, size):
         if size == 0:
             return []
         if size > 64 * 1024 * 1024:
-            raise ValueError('directory too large')
+            raise ValueError(tr('directorio demasiado grande', 'directory too large',
+                                'dossier trop volumineux', 'Verzeichnis zu groß', 'directory troppo grande'))
         t = self.read(self.base + sector * SECTOR, size)
         out, todo, seen = [], [0], set()
         while todo:
             off = todo.pop()
             if off in seen:
-                raise ValueError('directory loop')
+                raise ValueError(directory_loop())
             seen.add(off)
             if off + 14 > len(t):
-                raise ValueError('bad directory entry')
+                raise ValueError(tr('entrada de directorio no válida', 'bad directory entry',
+                                    'entrée de dossier invalide', 'ungültiger Verzeichniseintrag',
+                                    'voce di directory non valida'))
             left, right, first, length, attr, nl = struct.unpack_from('<HHIIBB', t, off)
             if left == 0xFFFF and right == 0xFFFF:
                 continue
             name = t[off + 14:off + 14 + nl].decode('latin-1')
             if not name or '/' in name or '\\' in name or ':' in name or name in ('.', '..'):
-                raise ValueError(f'unsafe name {name!r}')
+                raise ValueError(tr(f'nombre no permitido {name!r}', f'unsafe name {name!r}',
+                                    f'nom non autorisé {name!r}', f'unzulässiger Name {name!r}',
+                                    f'nome non consentito {name!r}'))
             out.append((name, first, length, bool(attr & 0x10)))
             for c in (left, right):
                 if c:
@@ -117,7 +138,7 @@ class Xdvdfs:
             prefix, sector, size = stack.pop()
             if size:  # empty directories have no table (and may all point at the same sector)
                 if sector in tables:
-                    raise ValueError('directory loop')
+                    raise ValueError(directory_loop())
                 tables.add(sector)
             for name, first, length, is_dir in self.directory(sector, size):
                 rel = prefix / name
@@ -137,6 +158,11 @@ class Xdvdfs:
             left -= len(d)
 
 
+def directory_loop():
+    return tr('bucle de directorios', 'directory loop', 'boucle de dossiers',
+              'Schleife in der Verzeichnisstruktur', 'ciclo nelle directory')
+
+
 def sha256_file(p):
     h = hashlib.sha256()
     with p.open('rb') as f:
@@ -151,13 +177,18 @@ def pick_iso():
         root = tkinter.Tk()
         root.withdraw()
         p = tkinter.filedialog.askopenfilename(
-            title='Star Wars: Obi-Wan (USA) - ISO', filetypes=[('Xbox ISO', '*.iso'), ('*', '*.*')])
+            title=tr('Elige tu ISO de Star Wars: Obi-Wan (USA)', 'Pick your Star Wars: Obi-Wan (USA) ISO',
+                     'Choisissez votre ISO de Star Wars: Obi-Wan (USA)', 'Wähle deine ISO von Star Wars: Obi-Wan (USA)',
+                     'Scegli la tua ISO di Star Wars: Obi-Wan (USA)'),
+            filetypes=[(tr('ISO de Xbox', 'Xbox ISO', 'ISO Xbox', 'Xbox-ISO', 'ISO Xbox'), '*.iso'),
+                       (tr('Todos los archivos', 'All files', 'Tous les fichiers', 'Alle Dateien', 'Tutti i file'), '*.*')])
         root.destroy()
         if p:
             return Path(p)
     except Exception:
         pass
-    p = input('Path to your ISO / Ruta de tu ISO: ').strip().strip('"')
+    p = input(tr('Ruta de tu ISO: ', 'Path to your ISO: ', 'Chemin de votre ISO : ',
+                 'Pfad zu deiner ISO: ', 'Percorso della tua ISO: ')).strip().strip('"')
     return Path(p) if p else None
 
 
@@ -178,37 +209,57 @@ def find_vs():
 def open_iso(iso, target):
     """Open the ISO and check its default.xbe is the supported edition. Returns (disc, files)."""
     if not iso or not iso.is_file():
-        fail('No ISO given.', 'No has elegido ninguna ISO.')
+        fail('No has elegido ninguna ISO.', 'No ISO given.', 'Aucune ISO sélectionnée.',
+             'Keine ISO ausgewählt.', 'Nessuna ISO selezionata.')
     try:
         disc = Xdvdfs(iso)
         files = list(disc.walk())
     except (ValueError, OSError) as e:
-        fail(f'{iso.name} is not an Xbox game image ({e}).', f'{iso.name} no es una imagen de Xbox ({e}).')
+        fail(f'{iso.name} no es una imagen de Xbox ({e}).', f'{iso.name} is not an Xbox game image ({e}).',
+             f'{iso.name} n’est pas une image Xbox ({e}).', f'{iso.name} ist kein Xbox-Spielabbild ({e}).',
+             f'{iso.name} non è un’immagine Xbox ({e}).')
     entry = [f for f in files if f[0].casefold() == target['executable']]
     if not entry:
-        fail('default.xbe is not in that ISO.', 'Esa ISO no tiene default.xbe.')
+        fail('Esa ISO no tiene default.xbe.', 'default.xbe is not in that ISO.',
+             'Cette ISO ne contient pas default.xbe.', 'In dieser ISO fehlt default.xbe.',
+             'Questa ISO non contiene default.xbe.')
     h = hashlib.sha256()
 
     class Sink:
         def write(self, d):
             pass
     disc.copy(entry[0][1], entry[0][2], Sink(), h)
-    if h.hexdigest() != target['sha256']:
-        fail('This ISO is not the supported edition. For now only Star Wars: Obi-Wan (USA) works '
-             f'(default.xbe SHA-256 {target["sha256"]}).',
-             'Esta ISO no es la edición compatible. De momento solo funciona Star Wars: Obi-Wan (USA).')
+    expected_hash = target['sha256']
+    if h.hexdigest() != expected_hash:
+        fail('Esta ISO no es la edición compatible. De momento solo funciona Star Wars: Obi-Wan (USA) '
+             f'(SHA-256 de default.xbe: {expected_hash}).',
+             'This ISO is not the supported edition. For now only Star Wars: Obi-Wan (USA) works '
+             f'(default.xbe SHA-256 {expected_hash}).',
+             'Cette ISO est incompatible. Pour l’instant, seule l’édition américaine de Star Wars: Obi-Wan fonctionne '
+             f'(SHA-256 de default.xbe : {expected_hash}).',
+             'Diese ISO ist inkompatibel. Derzeit funktioniert nur Star Wars: Obi-Wan (USA) '
+             f'(SHA-256 von default.xbe: {expected_hash}).',
+             'Questa ISO è incompatibile. Per ora funziona solo Star Wars: Obi-Wan (USA) '
+             f'(SHA-256 di default.xbe: {expected_hash}).')
     return disc, files
 
 
-def run_cmd(script, env, what, stage=None, estimate=0):
-    say(f'{what}: running tools\\{script} ...')
+def run_cmd(script, env, what, stage=None, estimate=0, *, progress_label=None):
+    if progress_label and installer_progress:
+        print(f'{progress_label}: running tools\\{script} ...', flush=True)
+    say(f'{what}: ejecutando tools\\{script} ...',
+        f'{what}: running tools\\{script} ...',
+        f'{what} : exécution de tools\\{script} ...',
+        f'{what}: tools\\{script} wird ausgeführt ...',
+        f'{what}: esecuzione di tools\\{script} ...')
     # Relative path + cwd: cmd.exe would expand a literal %...% in an absolute path.
     start = time.monotonic()
     with subprocess.Popen(['cmd', '/d', '/c', f'tools\\{script}'], cwd=ROOT, env=env) as process:
         if stage and env.get('RECOMP_FIX_INSTALL_PROGRESS') != '0':
             while True:
                 elapsed = int(time.monotonic() - start)
-                say(f'INSTALL_PROGRESS {stage} {elapsed} {estimate - elapsed if elapsed < estimate else -1}')
+                print(f'INSTALL_PROGRESS {stage} {elapsed} {estimate - elapsed if elapsed < estimate else -1}',
+                      flush=True)
                 try:
                     process.wait(timeout=10)
                     break
@@ -217,56 +268,127 @@ def run_cmd(script, env, what, stage=None, estimate=0):
         else:
             process.wait()
     if process.returncode:
-        fail(f'{what} failed (tools\\{script}, code {process.returncode}).',
-             f'Ha fallado: {what} (tools\\{script}, código {process.returncode}).')
+        fail(f'Ha fallado: {what} (tools\\{script}, código {process.returncode}).',
+             f'{what} failed (tools\\{script}, code {process.returncode}).',
+             f'Échec : {what} (tools\\{script}, code {process.returncode}).',
+             f'{what} fehlgeschlagen (tools\\{script}, Code {process.returncode}).',
+             f'Errore: {what} (tools\\{script}, codice {process.returncode}).')
+
+
+class InstallHelpFormatter(argparse.HelpFormatter):
+    def add_usage(self, usage, actions, groups, prefix=None):
+        prefix = tr('uso: ', 'usage: ', 'utilisation : ', 'Aufruf: ', 'uso: ')
+        super().add_usage(usage, actions, groups, prefix)
+
+
+def parse_args():
+    global language_index
+    default_language = os.environ.get('OBIWAN_IDIOMA', 'en').lower()
+    if default_language not in LANGUAGES:
+        default_language = 'en'
+
+    locale_args = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    locale_args.add_argument('--idioma', choices=LANGUAGES, default=default_language)
+    locale, _ = locale_args.parse_known_args()
+    language_index = LANGUAGES.index(locale.idioma)
+    ap = argparse.ArgumentParser(add_help=False, allow_abbrev=False, formatter_class=InstallHelpFormatter, description=tr(
+        'Comprueba tu ISO de Xbox, extrae los archivos del juego, traduce el código a C y compila el port con MSVC 2022.',
+        'Check your Xbox ISO, extract the game files, translate the code to C and build the port with MSVC 2022.',
+        'Vérifiez votre ISO Xbox, extrayez les fichiers du jeu, traduisez le code en C et compilez avec MSVC 2022.',
+        'Prüfe deine Xbox-ISO, extrahiere die Spieldateien, übersetze den Code in C und kompiliere mit MSVC 2022.',
+        'Verifica la tua ISO Xbox, estrai i file di gioco, traduci il codice in C e compila con MSVC 2022.'))
+    options = ap.add_argument_group(tr('opciones', 'options', 'options', 'Optionen', 'opzioni'))
+    options.add_argument('-h', '--help', action='help', help=tr(
+        'mostrar esta ayuda y salir', 'show this help message and exit',
+        'afficher cette aide et quitter', 'diese Hilfe anzeigen und beenden', 'mostra questa guida ed esci'))
+    options.add_argument('--idioma', choices=LANGUAGES, default=default_language, help=tr(
+        'idioma de los mensajes (por defecto, OBIWAN_IDIOMA o inglés)',
+        'message language (default: OBIWAN_IDIOMA or English)',
+        'langue des messages (par défaut : OBIWAN_IDIOMA ou anglais)',
+        'Sprache der Meldungen (Standard: OBIWAN_IDIOMA oder Englisch)',
+        'lingua dei messaggi (predefinita: OBIWAN_IDIOMA o inglese)'))
+    options.add_argument('--iso', type=Path, metavar='PATH', help=tr(
+        'tu ISO de Star Wars: Obi-Wan (USA)', 'your Star Wars: Obi-Wan (USA) ISO',
+        'votre ISO de Star Wars: Obi-Wan (USA)', 'deine ISO von Star Wars: Obi-Wan (USA)',
+        'la tua ISO di Star Wars: Obi-Wan (USA)'))
+    options.add_argument('--regenerar', action='store_true', help=tr(
+        'volver a traducir el código del juego', 'translate the game code again even if it exists',
+        'traduire à nouveau le code du jeu', 'den Spielcode erneut übersetzen',
+        'traduci di nuovo il codice del gioco'))
+    options.add_argument('--sin-compilar', action='store_true', help=tr(
+        'solo extraer y traducir, sin compilar', 'only extract and translate, do not compile',
+        'extraire et traduire sans compiler', 'nur extrahieren und übersetzen, ohne zu kompilieren',
+        'estrai e traduci senza compilare'))
+    options.add_argument('--comprobar-iso', action='store_true', help=tr(
+        'solo comprobar si --iso es la edición compatible', 'only check that --iso is the supported edition',
+        'vérifier uniquement si --iso correspond à l’édition compatible', 'nur prüfen, ob --iso zur unterstützten Edition gehört',
+        'verifica solo che --iso sia l’edizione compatibile'))
+    ap.add_argument('--progreso-instalador', action='store_true', help=argparse.SUPPRESS)
+    return ap.parse_args()
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--iso', type=Path, help='your Star Wars: Obi-Wan (USA) ISO')
-    ap.add_argument('--regenerar', action='store_true', help='translate the game code again even if it exists')
-    ap.add_argument('--sin-compilar', action='store_true', help='only extract and translate, do not compile')
-    ap.add_argument('--comprobar-iso', action='store_true', help='only check that --iso is the supported edition')
-    args = ap.parse_args()
+    global installer_progress
+    args = parse_args()
+    installer_progress = args.progreso_instalador
     target = json.loads((TITLE / 'target.json').read_text())
     if args.comprobar_iso:
         disc, _ = open_iso(args.iso, target)
         disc.f.close()
-        say('ISO OK: Star Wars: Obi-Wan (USA).', 'ISO correcta: Star Wars: Obi-Wan (USA).')
+        say('ISO correcta: Star Wars: Obi-Wan (USA).', 'ISO OK: Star Wars: Obi-Wan (USA).',
+            'ISO valide : Star Wars: Obi-Wan (USA).', 'ISO bestätigt: Star Wars: Obi-Wan (USA).',
+            'ISO valida: Star Wars: Obi-Wan (USA).')
         return
 
     # 1. tools
     if os.name != 'nt':
-        fail('Windows only.', 'Solo Windows.')
+        fail('Solo Windows.', 'Windows only.', 'Windows uniquement.', 'Nur unter Windows.', 'Solo Windows.')
     if sys.version_info < (3, 10):
-        fail('Python 3.10 or newer is needed.', 'Hace falta Python 3.10 o más nuevo.')
+        fail('Hace falta Python 3.10 o más nuevo.', 'Python 3.10 or newer is needed.',
+             'Python 3.10 ou ultérieur est requis.', 'Python 3.10 oder neuer wird benötigt.',
+             'Serve Python 3.10 o successivo.')
     try:
         import capstone  # noqa: F401
     except ImportError:
-        say('The Python package "capstone" is missing. Install it with:',
-            'Falta el paquete de Python "capstone". Instálalo con:')
-        say(f'    "{sys.executable}" -m pip install capstone==5.0.9')
+        say('Falta el paquete de Python «capstone». Instálalo con:',
+            'The Python package "capstone" is missing. Install it with:',
+            'Le paquet Python « capstone » est absent. Installez-le avec :',
+            'Das Python-Paket „capstone“ fehlt. Installiere es mit:',
+            'Manca il pacchetto Python «capstone». Installalo con:')
+        print(f'    "{sys.executable}" -m pip install capstone==5.0.9', flush=True)
         sys.exit(1)
     vs = find_vs()
     if not vs:
-        fail('Visual Studio 2022 (or its Build Tools) with "Desktop development with C++" was not found.',
-             'No se encuentra Visual Studio 2022 (o sus Build Tools) con "Desarrollo para el escritorio con C++".')
-    say(f'Visual Studio: {vs}')
+        fail('No se encuentra Visual Studio 2022 (o sus Build Tools) con «Desarrollo para el escritorio con C++».',
+             'Visual Studio 2022 (or its Build Tools) with "Desktop development with C++" was not found.',
+             'Visual Studio 2022 (ou ses Build Tools) avec « Développement Desktop en C++ » est introuvable.',
+             'Visual Studio 2022 (oder die Build Tools) mit „Desktopentwicklung mit C++“ wurde nicht gefunden.',
+             'Visual Studio 2022 (o i Build Tools) con «Sviluppo di applicazioni desktop con C++» non è stato trovato.')
+    say(f'Visual Studio: {vs}', f'Visual Studio: {vs}', f'Visual Studio : {vs}',
+        f'Visual Studio: {vs}', f'Visual Studio: {vs}')
 
     # 2. game files
     xbe = GAME / target['executable']
     if xbe.exists() and sha256_file(xbe) == target['sha256'] and (GAME / 'EXTRACCION.json').exists():
-        say(f'Game files already extracted in {GAME}', f'Los archivos del juego ya están en {GAME}')
+        say(f'Los archivos del juego ya están en {GAME}', f'Game files already extracted in {GAME}',
+            f'Les fichiers du jeu sont déjà extraits dans {GAME}', f'Die Spieldateien liegen bereits in {GAME}',
+            f'I file del gioco sono già estratti in {GAME}')
     else:
         iso = args.iso or pick_iso()
         disc, files = open_iso(iso, target)
         total = sum(f[2] for f in files)
         free = shutil.disk_usage(ROOT).free
         if free < total + (NEED_GB - 2.1) * 1e9:
-            fail(f'Not enough disk space: {NEED_GB:.0f} GB needed, {free / 1e9:.1f} GB free.',
-                 f'No hay espacio: hacen falta {NEED_GB:.0f} GB y hay {free / 1e9:.1f} GB libres.')
-        say(f'Extracting {len(files)} files ({total / 1e9:.1f} GB) to {GAME} ...',
-            f'Extrayendo {len(files)} archivos ({total / 1e9:.1f} GB) en {GAME} ...')
+            fail(f'No hay espacio: hacen falta {NEED_GB:.0f} GB y hay {free / 1e9:.1f} GB libres.',
+                 f'Not enough disk space: {NEED_GB:.0f} GB needed, {free / 1e9:.1f} GB free.',
+                 f'Espace insuffisant : {NEED_GB:.0f} Go requis, {free / 1e9:.1f} Go libres.',
+                 f'Zu wenig Speicherplatz: {NEED_GB:.0f} GB benötigt, {free / 1e9:.1f} GB frei.',
+                 f'Spazio insufficiente: servono {NEED_GB:.0f} GB e sono liberi {free / 1e9:.1f} GB.')
+        say(f'Extrayendo {len(files)} archivos ({total / 1e9:.1f} GB) en {GAME} ...',
+            f'Extracting {len(files)} files ({total / 1e9:.1f} GB) to {GAME} ...',
+            f'Extraction de {len(files)} fichiers ({total / 1e9:.1f} Go) dans {GAME} ...',
+            f'Entpacke {len(files)} Dateien ({total / 1e9:.1f} GB) nach {GAME} ...',
+            f'Estrazione di {len(files)} file ({total / 1e9:.1f} GB) in {GAME} ...', progress=True)
         done = []
         for i, (rel, first, length) in enumerate(files, 1):
             dest = GAME.joinpath(*rel.split('/'))
@@ -277,7 +399,7 @@ def main():
             tmp.replace(dest)
             done.append({'path': rel, 'size': length})
             if i % 200 == 0:
-                say(f'  {i}/{len(files)}')
+                print(f'  {i}/{len(files)}', flush=True)
         disc.f.close()
         (GAME / 'EXTRACCION.json').write_text(json.dumps(
             {'iso_name': iso.name, 'files': done,
@@ -294,34 +416,62 @@ def main():
     if args.regenerar or not (GEN / 'recomp_observed_entries.c').exists():
         if GEN.exists():
             shutil.rmtree(GEN)
-        say('Translating the game code to C (several minutes) ...',
-            'Traduciendo el código del juego a C (varios minutos) ...')
+        say('Traduciendo el código del juego a C (varios minutos) ...',
+            'Translating the game code to C (several minutes) ...',
+            'Traduction du code du jeu en C (quelques minutes) ...',
+            'Spielcode wird in C übersetzt (dauert einige Minuten) ...',
+            'Traduzione del codice del gioco in C (alcuni minuti) ...', progress=True)
         r = subprocess.run([sys.executable, '-B', str(TITLE / 'tools' / 'generate_obiwan.py'),
                             '--game-dir', str(GAME)], cwd=TITLE, env=env)
         if r.returncode:
-            fail('Code generation failed (see work\\obiwan-claude-completo\\build\\obiwan-analysis\\*.log).',
-                 'Ha fallado la generación (mira work\\obiwan-claude-completo\\build\\obiwan-analysis\\*.log).')
+            logs = r'work\obiwan-claude-completo\build\obiwan-analysis\*.log'
+            fail(f'Ha fallado la generación de código (consulta {logs}).',
+                 f'Code generation failed (see {logs}).',
+                 f'Échec de la génération du code (consultez {logs}).',
+                 f'Die Codegenerierung ist fehlgeschlagen (siehe {logs}).',
+                 f'Generazione del codice non riuscita (consulta {logs}).')
     else:
-        say('Game code already translated (use --regenerar to redo it).',
-            'El código del juego ya está traducido (usa --regenerar para repetirlo).')
+        say('El código del juego ya está traducido (usa --regenerar para repetirlo).',
+            'Game code already translated (use --regenerar to redo it).',
+            'Le code du jeu est déjà traduit (utilisez --regenerar pour recommencer).',
+            'Der Spielcode ist bereits übersetzt (mit --regenerar erneut übersetzen).',
+            'Il codice del gioco è già tradotto (usa --regenerar per ripetere l’operazione).')
 
     if args.sin_compilar:
-        say('Stopped before compiling (--sin-compilar).', 'Parado antes de compilar (--sin-compilar).')
+        say('Parado antes de compilar (--sin-compilar).', 'Stopped before compiling (--sin-compilar).',
+            'Arrêt avant la compilation (--sin-compilar).', 'Vor der Kompilierung beendet (--sin-compilar).',
+            'Operazione conclusa prima della compilazione (--sin-compilar).')
         return
     # 4. build
     sdl = ROOT / 'upstream' / 'SDL2' / 'CMakeLists.txt'
     if sdl.exists() and not (ROOT / 'build' / 'sdl2-win').exists():
-        run_cmd('build_sdl2.cmd', env, 'SDL2 (generic gamepads)')
+        run_cmd('build_sdl2.cmd', env, tr('SDL2 (mandos genéricos)', 'SDL2 (generic gamepads)',
+                                        'SDL2 (manettes génériques)', 'SDL2 (generische Controller)',
+                                        'SDL2 (controller generici)'))
     elif not sdl.exists():
-        say('SDL2 not found in upstream\\SDL2: only XInput (Xbox-style) gamepads will work.',
-            'No hay SDL2 en upstream\\SDL2: solo funcionarán los mandos XInput (tipo Xbox).')
-    say(f'MSVC build jobs / Compiladores en paralelo: {jobs}')
-    run_cmd('build_claude_completo9.cmd', env, 'Game / Juego', 'compile', 330 if jobs <= 4 else 270)
-    run_cmd('build_lanzador_obiwan_completo9.cmd', env, 'Launcher / Lanzador')
-    run_cmd('build_configurador_obiwan.cmd', env, 'Settings / Configurador')
-    run_cmd('build_obiwan_fusion.cmd', env, 'Obi-Wan (settings + game in one window / ajustes y juego en una ventana)')
-    say('\nDone. Start "Obi-Wan.exe": settings and game in one window.',
-        'Listo. Abre "Obi-Wan.exe": ajustes y juego en la misma ventana.')
+        say('No hay SDL2 en upstream\\SDL2: solo funcionarán los mandos XInput (tipo Xbox).',
+            'SDL2 not found in upstream\\SDL2: only XInput (Xbox-style) gamepads will work.',
+            'SDL2 est absent de upstream\\SDL2 : seules les manettes XInput (type Xbox) fonctionneront.',
+            'SDL2 fehlt in upstream\\SDL2. Es funktionieren nur XInput-Controller (Xbox-Stil).',
+            'SDL2 non è presente in upstream\\SDL2. Funzioneranno solo i controller XInput (tipo Xbox).')
+    say(f'Compilaciones en paralelo con MSVC: {jobs}', f'MSVC build jobs: {jobs}',
+        f'Tâches de compilation MSVC en parallèle : {jobs}', f'Parallele MSVC-Kompiliervorgänge: {jobs}',
+        f'Processi di compilazione MSVC in parallelo: {jobs}')
+    run_cmd('build_claude_completo9.cmd', env, tr('Juego', 'Game', 'Jeu', 'Spiel', 'Gioco'),
+            'compile', 330 if jobs <= 4 else 270, progress_label='Game / Juego')
+    run_cmd('build_lanzador_obiwan_completo9.cmd', env, tr('Lanzador', 'Launcher', 'Lanceur', 'Launcher', 'Avviatore'),
+            progress_label='Launcher / Lanzador')
+    run_cmd('build_configurador_obiwan.cmd', env,
+            tr('Configurador', 'Settings', 'Outil de configuration', 'Konfigurationsprogramm', 'Strumento di configurazione'),
+            progress_label='Settings / Configurador')
+    run_cmd('build_obiwan_fusion.cmd', env, tr('Obi-Wan (ajustes y juego en una ventana)',
+            'Obi-Wan (settings and game in one window)', 'Obi-Wan (paramètres et jeu dans une seule fenêtre)',
+            'Obi-Wan (Einstellungen und Spiel in einem Fenster)', 'Obi-Wan (impostazioni e gioco in una finestra)'))
+    say('\nListo. Abre «Obi-Wan.exe» para ver los ajustes y jugar en la misma ventana.',
+        '\nDone. Start "Obi-Wan.exe": settings and game in one window.',
+        '\nTerminé. Ouvrez « Obi-Wan.exe » pour accéder aux paramètres et au jeu dans la même fenêtre.',
+        '\nFertig. Öffne „Obi-Wan.exe“, um Einstellungen und Spiel im selben Fenster zu nutzen.',
+        '\nFatto. Apri «Obi-Wan.exe» per accedere alle impostazioni e giocare nella stessa finestra.')
 
 
 if __name__ == '__main__':

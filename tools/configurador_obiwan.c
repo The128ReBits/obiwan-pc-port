@@ -15,7 +15,7 @@
  * Línea de órdenes (para pruebas; no abren la ventana):
  *   --importar <iso> [--destino <carpeta>]   --identificar <iso>
  *   --verificar <carpeta>   --diagnostico <zip>   --dispositivos
- *   --captura <carpeta> [--dpi N] [--tema claro|oscuro] [--idioma es|en]
+ *   --captura <carpeta> [--dpi N] [--tema claro|oscuro] [--idioma es|en|fr|de|it]
  *   --ini <ruta>  usa ese obiwan.ini */
 
 #define COBJMACROS

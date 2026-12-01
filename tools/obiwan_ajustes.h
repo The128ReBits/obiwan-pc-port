@@ -48,6 +48,7 @@ typedef struct {
     const char *var;        /* variable (NUM/TEXTO/LISTA/TECLA); NULL si no hay */
     const char *runtime;    /* linea que la lee */
     int pestana, dev;
+    /* Los campos de texto es/en se comparten con el lanzador; fr/de/it usan en. */
     const char *es, *en;            /* nombre */
     const char *ayuda_es, *ayuda_en;/* explicacion llana */
     const char *opc_es, *opc_en;    /* textos de cada opcion de ELEGIR, separados por ';' */
@@ -76,12 +77,13 @@ static const AjDef aj_defs[] = {
   "Empty: %LOCALAPPDATA%\\ObiWanRecomp-dev\\saves\\jugar-codex-audio (USA), the usual one.",
   NULL, NULL, "", "Vacío = las partidas de siempre; no se pierde ninguna." },
 /* ---------------- [Language] ---------------- */
-{ "Language", "interfaz", AJ_ELEGIR, "es;en", "es", NULL,
+{ "Language", "interfaz", AJ_ELEGIR, "es;en;fr;de;it", "en", NULL,
   "solo el configurador", AJP_IDIOMA, 0,
   "Idioma del configurador", "Configurator language",
   "Idioma de esta ventana. El idioma del juego depende de la edición.",
   "Language of this window. The game's language depends on the edition.",
-  "Español;English", "Español;English", "es", "El usuario escribe en español." },
+  "Español;English;Français;Deutsch;Italiano", "Español;English;Français;Deutsch;Italiano",
+  NULL, "Idioma de la interfaz de Windows, o inglés si no está disponible." },
 { "Language", "edicion", AJ_ELEGIR, "usa;europe;spain", "usa", NULL,
   "obiwan-claude-completo/src/main.c:156 (comprueba el SHA-256 del XBE contra obiwan_ediciones.h)", AJP_IDIOMA, 0,
   "Edición del juego", "Game edition",
@@ -457,18 +459,22 @@ typedef struct {
     unsigned size;
     const char *build;      /* NULL: falta compilar esa edicion */
     const char *partidas;   /* subcarpeta de saves */
+    const char *nombres_fr_de_it[3], *idiomas_fr_de_it[3];
 } AjEdicion;
 
 static const AjEdicion aj_ediciones[] = {
     { "usa", "EE. UU. (NTSC)", "USA (NTSC)", "Inglés", "English",
       "3511048a815085f78a8f1c298355b0c887a9d1040e211f888f39376cf101da53", "4C410001", 4710400u,
-      "obiwan-claude-completo-4", "jugar-codex-audio" },
+      "obiwan-claude-completo-4", "jugar-codex-audio",
+      { "États-Unis (NTSC)", "USA (NTSC)", "Stati Uniti (NTSC)" }, { "Anglais", "Englisch", "Inglese" } },
     { "europe", "Europa (PAL)", "Europe (PAL)", "Inglés", "English",
       "fedbc1c6576a7163303eb9ea79a70cd83fcff2e369995329413fc5fe06ba7e55", "4156000F", 4714496u,
-      NULL, "europe" },
+      NULL, "europe",
+      { "Europe (PAL)", "Europa (PAL)", "Europa (PAL)" }, { "Anglais", "Englisch", "Inglese" } },
     { "spain", "España (PAL)", "Spain (PAL)", "Español", "Spanish",
       "1876dad88e70597fad75a8fb95599ae07e7c84a9f5a657dcd30be0b1bbc20cd2", "45410022", 4714496u,
-      NULL, "spain" },
+      NULL, "spain",
+      { "Espagne (PAL)", "Spanien (PAL)", "Spagna (PAL)" }, { "Espagnol", "Spanisch", "Spagnolo" } },
 };
 #define AJ_NED ((int)(sizeof aj_ediciones / sizeof aj_ediciones[0]))
 
@@ -549,11 +555,24 @@ static int aj_indice(const char *sec, const char *clave)
     return -1;
 }
 
+static const char *aj_defecto(const AjDef *d)
+{
+    if (!strcmp(d->seccion, "Language") && !strcmp(d->clave, "interfaz")) {
+        switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {
+        case LANG_SPANISH: return "es";
+        case LANG_FRENCH: return "fr";
+        case LANG_GERMAN: return "de";
+        case LANG_ITALIAN: return "it";
+        }
+    }
+    return d->defecto;
+}
+
 static void aj_por_defecto(AjConf *c)
 {
     int i;
     memset(c, 0, sizeof *c);
-    for (i = 0; i < AJ_N; i++) strcpy_s(c->val[i], AJ_VMAX, aj_defs[i].defecto);
+    for (i = 0; i < AJ_N; i++) strcpy_s(c->val[i], AJ_VMAX, aj_defecto(&aj_defs[i]));
 }
 
 /* n-esimo id de una lista ELEGIR. Devuelve 0 si no hay tantos. */
@@ -700,16 +719,17 @@ static int aj_es_defecto(const AjConf *c, int i)
     const AjDef *d = &aj_defs[i];
     if (d->tipo == AJ_NUM) return strtod(c->val[i], NULL) == strtod(d->defecto, NULL);
     if (d->tipo == AJ_TECLA) return strtol(c->val[i], NULL, 0) == strtol(d->defecto, NULL, 0);
-    return !_stricmp(c->val[i], d->defecto);
+    return !_stricmp(c->val[i], aj_defecto(d));
 }
 
 static void aj_poner(AjConf *c, int i, const char *v, int linea)
 {
     char tmp[AJ_VMAX];
     if (aj_validar(i, v, tmp, sizeof tmp)) { strcpy_s(c->val[i], AJ_VMAX, tmp); return; }
+    const char *defecto = aj_defecto(&aj_defs[i]);
     aj_aviso(c, "linea %d: [%s] %s = \"%s\" no vale; uso \"%s\" (por defecto)", linea,
-             aj_defs[i].seccion, aj_defs[i].clave, v, aj_defs[i].defecto);
-    strcpy_s(c->val[i], AJ_VMAX, aj_defs[i].defecto);
+             aj_defs[i].seccion, aj_defs[i].clave, v, defecto);
+    strcpy_s(c->val[i], AJ_VMAX, defecto);
 }
 
 static char *aj_recortar(char *s)
@@ -889,7 +909,8 @@ static DWORD aj_guardar(const wchar_t *ruta, const AjConf *c)
         case AJ_LISTA: AJ_W("; valores: ninguno o varios de %s, separados por comas\r\n", d->valores); break;
         default: break;
         }
-        AJ_W("; por defecto: %s%s%s | lo lee: %s\r\n", d->defecto[0] ? d->defecto : "(vacio)",
+        const char *defecto = aj_defecto(d);
+        AJ_W("; por defecto: %s%s%s | lo lee: %s\r\n", defecto[0] ? defecto : "(vacio)",
              d->var ? " | variable: " : "", d->var ? d->var : "", d->runtime);
         AJ_W("%s = %s\r\n", d->clave, c->val[i]);
     }

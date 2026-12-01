@@ -28,7 +28,7 @@
 #include <stdlib.h>
 #include <wchar.h>
 
-#define APP_VERSION   L"0.3.0"
+#define APP_VERSION   L"0.4.0"
 #define APP_NAME      L"Star Wars Obi-Wan (PC)"
 #define FOLDER_NAME   L"Star Wars Obi-Wan PC"
 #define UNINST_KEY    L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ObiWanPCPort"
@@ -47,8 +47,29 @@
 
 enum { ID_ISO = 100, ID_ISO_BTN, ID_DIR, ID_DIR_BTN, ID_DESKTOP, ID_STATUS, ID_PROGRESS, ID_LOG, ID_GO, ID_CLOSE };
 
-static BOOL g_es;
-#define T(es, en) (g_es ? L##es : L##en)
+typedef enum { UI_ES, UI_EN, UI_FR, UI_DE, UI_IT } UiLanguage;
+static UiLanguage g_lang = UI_EN;
+static const wchar_t *const k_language_codes[] = { L"es", L"en", L"fr", L"de", L"it" };
+
+static UiLanguage windows_ui_language(void)
+{
+    switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {
+    case LANG_SPANISH: return UI_ES;
+    case LANG_FRENCH: return UI_FR;
+    case LANG_GERMAN: return UI_DE;
+    case LANG_ITALIAN: return UI_IT;
+    default: return UI_EN;
+    }
+}
+
+static const wchar_t *localized(const wchar_t *es, const wchar_t *en, const wchar_t *fr,
+                                const wchar_t *de, const wchar_t *it)
+{
+    const wchar_t *const texts[] = { es, en, fr, de, it };
+    return texts[g_lang];
+}
+
+#define T5(es, en, fr, de, it) localized(L##es, L##en, L##fr, L##de, L##it)
 
 static HWND g_wnd, g_iso, g_dir, g_desktop, g_status, g_progress, g_log, g_go, g_close, g_isobtn, g_dirbtn;
 static HFONT g_font, g_title_font, g_mono_font;
@@ -163,39 +184,89 @@ static void emit_line(const char *line, wchar_t *out, int cap)
     if (n <= 0) out[0] = 0;
 }
 
-static void status_from_line(const wchar_t *w)
+/* Returns TRUE for compatibility lines that should update the status only. */
+static BOOL status_from_line(const wchar_t *w)
 {
     wchar_t step[16], message[256];
     int elapsed, remaining;
     /* Ninja and the timer can share a line when the compiler fills the pipe. */
     const wchar_t *marker = wcsstr(w, L"INSTALL_PROGRESS ");
     if (marker && swscanf_s(marker, L"INSTALL_PROGRESS %15ls %d %d", step, (unsigned)ARRAYSIZE(step), &elapsed, &remaining) == 3) {
-        const wchar_t *label = T("Preparando el juego", "Preparing the game");
-        if (!wcscmp(step, L"parse")) label = T("Leyendo el ejecutable de Xbox", "Reading the Xbox executable");
-        else if (!wcscmp(step, L"disasm")) label = T("Desensamblando el código de Xbox", "Disassembling Xbox code");
-        else if (!wcscmp(step, L"identify")) label = T("Identificando funciones", "Identifying functions");
-        else if (!wcscmp(step, L"abi")) label = T("Analizando llamadas", "Analyzing calls");
-        else if (!wcscmp(step, L"generate")) label = T("Generando el código C", "Generating C code");
-        else if (!wcscmp(step, L"compile")) label = T("Compilando el juego", "Compiling the game");
+        const wchar_t *label = T5("Preparando el juego", "Preparing the game",
+                                  "Préparation du jeu",
+                                  "Spiel wird vorbereitet",
+                                  "Preparazione del gioco");
+        if (!wcscmp(step, L"parse")) label = T5("Leyendo el ejecutable de Xbox", "Reading the Xbox executable",
+                                                "Lecture de l’exécutable Xbox",
+                                                "Xbox-Programmdatei wird gelesen",
+                                                "Lettura dell’eseguibile Xbox");
+        else if (!wcscmp(step, L"disasm")) label = T5("Desensamblando el código de Xbox", "Disassembling Xbox code",
+                                                      "Désassemblage du code Xbox",
+                                                      "Xbox-Code wird disassembliert",
+                                                      "Disassemblaggio del codice Xbox");
+        else if (!wcscmp(step, L"identify")) label = T5("Identificando funciones", "Identifying functions",
+                                                        "Identification des fonctions",
+                                                        "Funktionen werden erkannt",
+                                                        "Identificazione delle funzioni");
+        else if (!wcscmp(step, L"abi")) label = T5("Analizando llamadas", "Analyzing calls",
+                                                   "Analyse des appels",
+                                                   "Funktionsaufrufe werden analysiert",
+                                                   "Analisi delle chiamate");
+        else if (!wcscmp(step, L"generate")) label = T5("Generando el código C", "Generating C code",
+                                                        "Génération du code C",
+                                                        "C-Code wird erzeugt",
+                                                        "Generazione del codice C");
+        else if (!wcscmp(step, L"compile")) label = T5("Compilando el juego", "Compiling the game",
+                                                       "Compilation du jeu",
+                                                       "Spiel wird kompiliert",
+                                                       "Compilazione del gioco");
         if (remaining < 0)
             _snwprintf_s(message, ARRAYSIZE(message), _TRUNCATE,
-                         T("%ls… %d min %02d s transcurridos", "%ls… %d min %02d s elapsed"),
+                         T5("%ls… %d min %02d s transcurridos", "%ls… %d min %02d s elapsed",
+                            "%ls… %d min %02d s écoulées",
+                            "%ls… %d min %02d s vergangen",
+                            "%ls… %d min %02d s trascorsi"),
                          label, elapsed / 60, elapsed % 60);
         else
             _snwprintf_s(message, ARRAYSIZE(message), _TRUNCATE,
-                         T("%ls… quedan unos %d min %02d s en este paso", "%ls… about %d min %02d s left in this step"),
+                         T5("%ls… quedan unos %d min %02d s en este paso", "%ls… about %d min %02d s left in this step",
+                            "%ls… encore environ %d min %02d s pour cette étape",
+                            "%ls… noch etwa %d min %02d s für diesen Schritt",
+                            "%ls… circa %d min %02d s al termine di questa fase"),
                          label, remaining / 60, remaining % 60);
         status(message);
-    } else if (!wcsncmp(w, L"Extracting ", 11))
-        status(T("Copiando los archivos del juego desde tu ISO…", "Copying the game files from your ISO…"));
-    else if (!wcsncmp(w, L"Translating ", 12))
-        status(T("Traduciendo el código del juego a C (varios minutos)…", "Translating the game code to C (several minutes)…"));
-    else if (!wcsncmp(w, L"Game / Juego", 12))
-        status(T("Compilando el juego (puede tardar bastante)…", "Compiling the game (this can take a while)…"));
-    else if (!wcsncmp(w, L"Launcher / Lanzador", 19))
-        status(T("Compilando el lanzador…", "Compiling the launcher…"));
-    else if (!wcsncmp(w, L"Settings / Configurador", 23))
-        status(T("Compilando el configurador…", "Compiling the settings tool…"));
+    } else if (!wcsncmp(w, L"Extracting ", 11)) {
+        status(T5("Copiando los archivos del juego desde tu ISO…", "Copying the game files from your ISO…",
+                  "Copie des fichiers du jeu depuis votre ISO…",
+                  "Spieldateien werden aus deiner ISO kopiert…",
+                  "Copia dei file di gioco dalla tua ISO…"));
+        return g_lang != UI_EN;
+    } else if (!wcsncmp(w, L"Translating ", 12)) {
+        status(T5("Traduciendo el código del juego a C (varios minutos)…", "Translating the game code to C (several minutes)…",
+                  "Traduction du code du jeu en C (quelques minutes)…",
+                  "Spielcode wird in C übersetzt (dauert einige Minuten)…",
+                  "Traduzione del codice del gioco in C (alcuni minuti)…"));
+        return g_lang != UI_EN;
+    } else if (!wcsncmp(w, L"Game / Juego", 12)) {
+        status(T5("Compilando el juego (puede tardar bastante)…", "Compiling the game (this can take a while)…",
+                  "Compilation du jeu (cela peut prendre du temps)…",
+                  "Spiel wird kompiliert (kann eine Weile dauern)…",
+                  "Compilazione del gioco (potrebbe richiedere tempo)…"));
+        return TRUE;
+    } else if (!wcsncmp(w, L"Launcher / Lanzador", 19)) {
+        status(T5("Compilando el lanzador…", "Compiling the launcher…",
+                  "Compilation du lanceur…",
+                  "Launcher wird kompiliert…",
+                  "Compilazione dell’avviatore…"));
+        return TRUE;
+    } else if (!wcsncmp(w, L"Settings / Configurador", 23)) {
+        status(T5("Compilando el configurador…", "Compiling the settings tool…",
+                  "Compilation de l’outil de configuration…",
+                  "Konfigurationsprogramm wird kompiliert…",
+                  "Compilazione dello strumento di configurazione…"));
+        return TRUE;
+    }
+    return FALSE;
 }
 
 /* Run a hidden child process, show its output in the log, return its exit code (or -1).
@@ -240,8 +311,7 @@ static DWORD run(const wchar_t *cmdline, const wchar_t *cwd, wchar_t *capture, i
                 if (c == '\n' || n == sizeof line - 1) {
                     line[n] = 0; n = 0;
                     emit_line(line, wline, 16384);
-                    say(L"%s", wline);
-                    status_from_line(wline);
+                    if (!status_from_line(wline)) say(L"%s", wline);
                     if (capture) wcsncat_s(capture, capcap, wline, _TRUNCATE), wcsncat_s(capture, capcap, L"\n", _TRUNCATE);
                     if (c == '\n') continue;
                 }
@@ -253,7 +323,7 @@ static DWORD run(const wchar_t *cmdline, const wchar_t *cwd, wchar_t *capture, i
     if (n) {
         line[n] = 0;
         emit_line(line, wline, 16384);
-        say(L"%s", wline);
+        if (!status_from_line(wline)) say(L"%s", wline);
         if (capture) wcsncat_s(capture, capcap, wline, _TRUNCATE);
     }
     DWORD code = (DWORD)-1;
@@ -334,36 +404,51 @@ static HANDLE hold_if_microsoft(const wchar_t *path)
 
 static BOOL install_vs(wchar_t *vs, int cap)
 {
-    if (ask(T("Falta el compilador de Microsoft (Visual Studio 2022 Build Tools, la parte de C++).\n\n"
+    if (ask(T5("Falta el compilador de Microsoft (Visual Studio 2022 Build Tools, la parte de C++).\n\n"
               "El instalador lo descargará de Microsoft (varios GB) y lo instalará. Windows te pedirá permiso "
               "de administrador una vez. Puede tardar bastante.\n\n"
               "Al continuar aceptas la licencia de Microsoft:\n" VS_LICENSE "\n\n¿Continuar?",
               "Microsoft's compiler is missing (Visual Studio 2022 Build Tools, the C++ part).\n\n"
               "The installer will download it from Microsoft (several GB) and install it. Windows will ask for "
               "administrator permission once. It can take a while.\n\n"
-              "By continuing you accept Microsoft's license:\n" VS_LICENSE "\n\nContinue?"),
+              "By continuing you accept Microsoft's license:\n" VS_LICENSE "\n\nContinue?",
+               "Le compilateur Microsoft (composant C++ de Visual Studio 2022 Build Tools) est " "introuvable.\n\nL’installateur le téléchargera depuis Microsoft (plusieurs Go), puis l’installera. " "Windows vous demandera une fois l’autorisation d’administrateur. Cela peut prendre du temps.\n\nEn " "continuant, vous acceptez la licence de Microsoft :\n" VS_LICENSE "\n\nContinuer ?",
+               "Der Microsoft-Compiler fehlt (C++-Komponente der Visual Studio 2022 Build Tools).\n\nDas " "Installationsprogramm lädt ihn von Microsoft herunter (mehrere GB) und installiert ihn. Windows fragt " "einmal nach Administratorrechten. Das kann eine Weile dauern.\n\nWenn du fortfährst, akzeptierst du die " "Microsoft-Lizenz:\n" VS_LICENSE "\n\nFortfahren?",
+               "Manca il compilatore Microsoft (componente C++ di Visual Studio 2022 Build Tools).\n\nIl programma lo " "scaricherà da Microsoft (diversi GB) e lo installerà. Windows ti chiederà una volta i permessi di " "amministratore. Potrebbe volerci del tempo.\n\nProseguendo accetti la licenza Microsoft:\n" VS_LICENSE "\n\nContinuare?"),
             MB_YESNO | MB_ICONQUESTION) != IDYES)
         return FALSE;
 
-    status(T("Descargando el instalador de Microsoft…", "Downloading Microsoft's installer…"));
+    status(T5("Descargando el instalador de Microsoft…", "Downloading Microsoft's installer…",
+              "Téléchargement de l’installateur Microsoft…",
+              "Microsoft-Installationsprogramm wird heruntergeladen…",
+              "Download del programma di installazione Microsoft…"));
     wchar_t tmp[MAX_PATH], boot[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
     _snwprintf_s(boot, MAX_PATH, _TRUNCATE, L"%svs_BuildTools_obiwan_%lu_%lu.exe", tmp, GetCurrentProcessId(), GetTickCount());
     DeleteFileW(boot);
     HRESULT hr = URLDownloadToFileW(NULL, VS_URL, boot, 0, NULL);
     if (FAILED(hr) || !file_exists(boot)) {
-        say(T("No se ha podido descargar %s (error 0x%08X). ¿Hay Internet?", "Could not download %s (error 0x%08X). Is there Internet?"),
+        say(T5("No se ha podido descargar %s (error 0x%08X). ¿Hay Internet?", "Could not download %s (error 0x%08X). Is there Internet?",
+               "Impossible de télécharger %s (erreur 0x%08X). La connexion Internet fonctionne-t-elle ?",
+               "%s konnte nicht heruntergeladen werden (Fehler 0x%08X). Besteht eine Internetverbindung?",
+               "Impossibile scaricare %s (errore 0x%08X). La connessione Internet è attiva?"),
             VS_URL, (unsigned)hr);
         return FALSE;
     }
     HANDLE held = hold_if_microsoft(boot);   /* kept open until Microsoft's installer has finished */
     if (held == INVALID_HANDLE_VALUE) {
-        say(T("El archivo descargado no tiene la firma de Microsoft; no lo ejecuto.",
-              "The downloaded file is not signed by Microsoft; not running it."));
+        say(T5("El archivo descargado no tiene la firma de Microsoft; no lo ejecuto.",
+              "The downloaded file is not signed by Microsoft; not running it.",
+               "Le fichier téléchargé ne porte pas la signature de Microsoft. Il ne sera pas exécuté.",
+               "Die heruntergeladene Datei trägt keine Microsoft-Signatur. Sie wird nicht ausgeführt.",
+               "Il file scaricato è privo della firma Microsoft. Non verrà eseguito."));
         DeleteFileW(boot);
         return FALSE;
     }
-    say(T("Instalador de Microsoft descargado y con firma de Microsoft.", "Microsoft's installer downloaded and signed by Microsoft."));
+    say(T5("Instalador de Microsoft descargado y con firma de Microsoft.", "Microsoft's installer downloaded and signed by Microsoft.",
+           "Installateur Microsoft téléchargé, signature de Microsoft vérifiée.",
+           "Microsoft-Installationsprogramm heruntergeladen und Microsoft-Signatur geprüft.",
+           "Programma di installazione Microsoft scaricato, firma Microsoft verificata."));
 
     /* An existing Build Tools 2022 without the C++ parts is modified; otherwise install. */
     wchar_t existing[1024], params[2048];
@@ -375,8 +460,11 @@ static BOOL install_vs(wchar_t *vs, int cap)
         wcscpy_s(params, 2048, L"--add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.CMake.Project "
                                L"--includeRecommended --passive --wait --norestart");
 
-    status(T("Instalando el compilador de Microsoft (sale su propia ventana; puede tardar bastante)…",
-             "Installing Microsoft's compiler (it shows its own window; this can take a while)…"));
+    status(T5("Instalando el compilador de Microsoft (sale su propia ventana; puede tardar bastante)…",
+             "Installing Microsoft's compiler (it shows its own window; this can take a while)…",
+              "Installation du compilateur Microsoft (dans une autre fenêtre, cela peut prendre du temps)…",
+              "Microsoft-Compiler wird in einem eigenen Fenster installiert (kann eine Weile dauern)…",
+              "Installazione del compilatore Microsoft (in una finestra separata, potrebbe volerci del tempo)…"));
     SHELLEXECUTEINFOW se = { sizeof se };
     se.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
     se.lpVerb = L"runas";
@@ -384,8 +472,11 @@ static BOOL install_vs(wchar_t *vs, int cap)
     se.lpParameters = params;
     se.nShow = SW_SHOWNORMAL;
     if (!ShellExecuteExW(&se) || !se.hProcess) {
-        say(T("No se ha podido iniciar el instalador de Microsoft (¿has dicho que no al permiso de administrador?).",
-              "Could not start Microsoft's installer (did you decline the administrator prompt?)."));
+        say(T5("No se ha podido iniciar el instalador de Microsoft (¿has dicho que no al permiso de administrador?).",
+              "Could not start Microsoft's installer (did you decline the administrator prompt?).",
+               "Impossible de lancer l’installateur Microsoft. Avez-vous refusé la demande d’autorisation " "d’administrateur ?",
+               "Das Microsoft-Installationsprogramm konnte nicht gestartet werden. Hast du die Abfrage nach " "Administratorrechten abgelehnt?",
+               "Impossibile avviare il programma di installazione Microsoft. Hai negato i permessi di amministratore?"));
         CloseHandle(held);
         DeleteFileW(boot);
         return FALSE;
@@ -397,11 +488,20 @@ static BOOL install_vs(wchar_t *vs, int cap)
     CloseHandle(se.hProcess);
     CloseHandle(held);
     DeleteFileW(boot);
-    say(T("El instalador de Microsoft ha terminado (código %lu).", "Microsoft's installer finished (code %lu)."), code);
+    say(T5("El instalador de Microsoft ha terminado (código %lu).", "Microsoft's installer finished (code %lu).",
+           "L’installateur Microsoft a terminé (code %lu).",
+           "Das Microsoft-Installationsprogramm wurde beendet (Code %lu).",
+           "Il programma di installazione Microsoft ha terminato (codice %lu)."), code);
     if (code == 3010)
-        say(T("Microsoft recomienda reiniciar el PC más tarde; sigo.", "Microsoft recommends restarting the PC later; continuing."));
+        say(T5("Microsoft recomienda reiniciar el PC más tarde; sigo.", "Microsoft recommends restarting the PC later; continuing.",
+               "Microsoft recommande de redémarrer le PC plus tard. L’installation continue.",
+               "Microsoft empfiehlt, den PC später neu zu starten. Die Installation läuft weiter.",
+               "Microsoft consiglia di riavviare il PC più tardi. L’installazione prosegue."));
     if (!find_vs(vs, cap)) {
-        say(T("Aun así no se encuentra el compilador de C++ de Visual Studio 2022.", "Visual Studio 2022's C++ compiler still not found."));
+        say(T5("Aun así no se encuentra el compilador de C++ de Visual Studio 2022.", "Visual Studio 2022's C++ compiler still not found.",
+               "Le compilateur C++ de Visual Studio 2022 reste introuvable.",
+               "Der C++-Compiler von Visual Studio 2022 wurde weiterhin nicht gefunden.",
+               "Il compilatore C++ di Visual Studio 2022 risulta ancora mancante."));
         return FALSE;
     }
     return TRUE;
@@ -415,20 +515,34 @@ static BOOL unpack_payload(const wchar_t *dir)
     HGLOBAL g = r ? LoadResource(NULL, r) : NULL;
     const void *p = g ? LockResource(g) : NULL;
     DWORD sz = r ? SizeofResource(NULL, r) : 0;
-    if (!p || !sz) { say(L"payload missing"); return FALSE; }
+    if (!p || !sz) {
+        say(T5("Faltan los archivos incluidos en el instalador.", "The bundled installer files are missing.",
+               "Les fichiers intégrés à l’installateur sont absents.", "Die mitgelieferten Installationsdateien fehlen.",
+               "Mancano i file inclusi nel programma di installazione."));
+        return FALSE;
+    }
     wchar_t zip[1024], sys[MAX_PATH], cmd[4096];
     _snwprintf_s(zip, 1024, _TRUNCATE, L"%s\\_instalador.zip", dir);
     HANDLE f = CreateFileW(zip, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f == INVALID_HANDLE_VALUE) { say(T("No se puede escribir en %s", "Cannot write to %s"), dir); return FALSE; }
+    if (f == INVALID_HANDLE_VALUE) { say(T5("No se puede escribir en %s", "Cannot write to %s",
+                                            "Impossible d’écrire dans %s",
+                                            "Schreiben nach %s nicht möglich",
+                                            "Impossibile scrivere in %s"), dir); return FALSE; }
     DWORD w = 0;
     BOOL ok = WriteFile(f, p, sz, &w, NULL) && w == sz;
     CloseHandle(f);
-    if (!ok) { DeleteFileW(zip); say(T("No se puede escribir en %s", "Cannot write to %s"), dir); return FALSE; }
+    if (!ok) { DeleteFileW(zip); say(T5("No se puede escribir en %s", "Cannot write to %s",
+                                        "Impossible d’écrire dans %s",
+                                        "Schreiben nach %s nicht möglich",
+                                        "Impossibile scrivere in %s"), dir); return FALSE; }
     GetSystemDirectoryW(sys, MAX_PATH);
     _snwprintf_s(cmd, 4096, _TRUNCATE, L"\"%s\\tar.exe\" -xf \"%s\" -C \"%s\"", sys, zip, dir);
     DWORD code = run(cmd, dir, NULL, 0);
     DeleteFileW(zip);
-    if (code != 0) { say(T("Falló la descompresión (tar.exe, código %ld).", "Unpacking failed (tar.exe, code %ld)."), (long)code); return FALSE; }
+    if (code != 0) { say(T5("Falló la descompresión (tar.exe, código %ld).", "Unpacking failed (tar.exe, code %ld).",
+                            "Échec de l’extraction (tar.exe, code %ld).",
+                            "Entpacken fehlgeschlagen (tar.exe, Code %ld).",
+                            "Estrazione non riuscita (tar.exe, codice %ld)."), (long)code); return FALSE; }
     return TRUE;
 }
 
@@ -483,7 +597,10 @@ static void make_shortcuts(const wchar_t *dir, BOOL desktop)
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     known_folder(&FOLDERID_Programs, base, MAX_PATH);
     if (!base[0]) {
-        say(T("Windows no encuentra la carpeta del menú Inicio.", "Windows could not locate the Start menu folder."));
+        say(T5("Windows no encuentra la carpeta del menú Inicio.", "Windows could not locate the Start menu folder.",
+               "Windows ne trouve pas le dossier du menu Démarrer.",
+               "Windows konnte den Startmenüordner nicht finden.",
+               "Windows non ha trovato la cartella del menu Start."));
         CoUninitialize();
         return;
     }
@@ -494,7 +611,10 @@ static void make_shortcuts(const wchar_t *dir, BOOL desktop)
     _snwprintf_s(exe, 1024, _TRUNCATE, L"%s\\" GAME_EXE, dir);
     _snwprintf_s(lnk, 1024, _TRUNCATE, L"%s\\Obi-Wan.lnk", menu);
     if (!make_link(lnk, exe, dir, NULL))
-        say(T("No se pudo crear el acceso del menú Inicio.", "Could not create the Start menu shortcut."));
+        say(T5("No se pudo crear el acceso del menú Inicio.", "Could not create the Start menu shortcut.",
+               "Impossible de créer le raccourci du menu Démarrer.",
+               "Die Startmenü-Verknüpfung konnte nicht erstellt werden.",
+               "Impossibile creare il collegamento nel menu Start."));
     {
         const wchar_t *old[] = { L"Jugar Obi-Wan", L"Play Obi-Wan", L"Configurar Obi-Wan", L"Obi-Wan settings" };
         for (int i = 0; i < 4; i++) {
@@ -512,10 +632,13 @@ static void make_shortcuts(const wchar_t *dir, BOOL desktop)
         _snwprintf_s(exe, 1024, _TRUNCATE, L"%s\\" GAME_EXE, dir);
         _snwprintf_s(lnk, 1024, _TRUNCATE, L"%s\\%s.lnk", base, APP_NAME);
         if (!base[0] || !make_link(lnk, exe, dir, NULL))
-            say(T("No se ha podido crear el acceso directo del escritorio (¿«Acceso controlado a carpetas» activado?). "
+            say(T5("No se ha podido crear el acceso directo del escritorio (¿«Acceso controlado a carpetas» activado?). "
                   "Tienes el juego en el menú Inicio.",
                   "Could not create the desktop shortcut (is \"Controlled folder access\" on?). "
-                  "The game is in the Start menu."));
+                  "The game is in the Start menu.",
+                   "Impossible de créer le raccourci sur le Bureau. L’option « Accès contrôlé aux dossiers » est-elle activée " "? Le jeu est accessible depuis le menu Démarrer.",
+                   "Die Desktop-Verknüpfung konnte nicht erstellt werden. Ist „Überwachter Ordnerzugriff“ aktiviert? Das " "Spiel ist im Startmenü verfügbar.",
+                   "Impossibile creare il collegamento sul desktop. È attivo «Accesso controllato alle cartelle»? Trovi il " "gioco nel menu Start."));
     }
     CoUninitialize();
 }
@@ -588,13 +711,19 @@ static BOOL do_install(void)
     const wchar_t *dir = g_dir_path;
     wchar_t py[1024], cmd[4096], vs[1024], prev[64];
 
-    status(T("Preparando la carpeta…", "Preparing the folder…"));
+    status(T5("Preparando la carpeta…", "Preparing the folder…",
+              "Préparation du dossier…",
+              "Ordner wird vorbereitet…",
+              "Preparazione della cartella…"));
     DWORD r = make_dirs(dir);
     if (r) {
-        say(T("Windows no deja crear la carpeta %s (error %lu). Si tienes activado «Acceso controlado a carpetas», "
+        say(T5("Windows no deja crear la carpeta %s (error %lu). Si tienes activado «Acceso controlado a carpetas», "
               "Documentos, Escritorio, Imágenes… están protegidas: elige otra carpeta (la que sale por defecto vale).",
               "Windows does not allow creating the folder %s (error %lu). If \"Controlled folder access\" is on, "
-              "Documents, Desktop, Pictures… are protected: pick another folder (the default one works)."), dir, r);
+              "Documents, Desktop, Pictures… are protected: pick another folder (the default one works).",
+               "Windows ne permet pas de créer le dossier %s (erreur %lu). Si « Accès contrôlé aux dossiers » est activé, " "Documents, Bureau et Images sont protégés. Choisissez un autre dossier, par exemple celui proposé par " "défaut.",
+               "Windows kann den Ordner %s nicht erstellen (Fehler %lu). Bei aktiviertem „Überwachtem Ordnerzugriff“ sind " "Dokumente, Desktop und Bilder geschützt. Wähle einen anderen Ordner, zum Beispiel den vorgeschlagenen.",
+               "Windows non consente di creare la cartella %s (errore %lu). Se «Accesso controllato alle cartelle» è " "attivo, Documenti, Desktop e Immagini sono protetti. Scegli un’altra cartella, ad esempio quella " "predefinita."), dir, r);
         return FALSE;
     }
     read_marker(dir, prev, 64);
@@ -605,31 +734,55 @@ static BOOL do_install(void)
     _snwprintf_s(logp, 1024, _TRUNCATE, L"%s\\instalacion.log", dir);
     g_logfile = CreateFileW(logp, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     say(L"Instalar-Obi-Wan " APP_VERSION L" -> %s", dir);
-    say(T("Registro de la instalación: %s (si algo falla, adjúntalo en la issue).",
-          "Install log: %s (if something fails, attach it to the issue)."), logp);
+    say(T5("Registro de la instalación: %s (si algo falla, adjúntalo en la issue).",
+          "Install log: %s (if something fails, attach it to the issue).",
+           "Journal d’installation : %s (en cas de problème, joignez-le au ticket).",
+           "Installationsprotokoll: %s (hänge es bei Problemen an den Fehlerbericht an).",
+           "Registro di installazione: %s (in caso di problemi, allegalo alla segnalazione)."), logp);
 
     ULARGE_INTEGER freeb;
     if (GetDiskFreeSpaceExW(dir, &freeb, NULL, NULL) && freeb.QuadPart < NEED_BYTES) {
-        say(T("No hay espacio: hacen falta unos 4 GB libres en esa unidad y hay %.1f GB.",
-              "Not enough space: about 4 GB free are needed on that drive and there are %.1f GB."),
+        say(T5("No hay espacio: hacen falta unos 4 GB libres en esa unidad y hay %.1f GB.",
+              "Not enough space: about 4 GB free are needed on that drive and there are %.1f GB.",
+               "Espace insuffisant : il faut environ 4 Go libres sur ce lecteur et il reste %.1f Go.",
+               "Zu wenig Speicherplatz: Auf diesem Laufwerk werden etwa 4 GB benötigt. Frei sind %.1f GB.",
+               "Spazio insufficiente: servono circa 4 GB liberi sull’unità e ne sono disponibili %.1f GB."),
             freeb.QuadPart / 1073741824.0);
         return FALSE;
     }
 
-    status(T("Copiando los archivos del instalador…", "Copying the installer files…"));
+    status(T5("Copiando los archivos del instalador…", "Copying the installer files…",
+              "Copie des fichiers d’installation…",
+              "Installationsdateien werden kopiert…",
+              "Copia dei file di installazione…"));
     if (!unpack_payload(dir)) return FALSE;
     _snwprintf_s(py, 1024, _TRUNCATE, L"%s\\python\\python.exe", dir);
-    if (!file_exists(py)) { say(L"python\\python.exe missing after unpacking"); return FALSE; }
-
-    status(T("Comprobando tu ISO…", "Checking your ISO…"));
-    _snwprintf_s(cmd, 4096, _TRUNCATE, L"\"%s\" -B tools\\instalar_obiwan.py --comprobar-iso --iso \"%s\"", py, g_iso_path);
-    if (run(cmd, dir, NULL, 0) != 0) {
-        say(T("Esa ISO no sirve. De momento solo funciona Star Wars: Obi-Wan (USA).",
-              "That ISO can't be used. For now only Star Wars: Obi-Wan (USA) works."));
+    if (!file_exists(py)) {
+        say(T5("Falta %s después de descomprimir.", "%s is missing after unpacking.",
+               "%s est absent après l’extraction.", "%s fehlt nach dem Entpacken.",
+               "%s manca dopo l’estrazione."), L"python\\python.exe");
         return FALSE;
     }
 
-    status(T("Buscando el compilador de Microsoft…", "Looking for Microsoft's compiler…"));
+    status(T5("Comprobando tu ISO…", "Checking your ISO…",
+              "Vérification de votre ISO…",
+              "Deine ISO wird geprüft…",
+              "Verifica della tua ISO…"));
+    _snwprintf_s(cmd, 4096, _TRUNCATE, L"\"%s\" -B tools\\instalar_obiwan.py --idioma %s --comprobar-iso --iso \"%s\"",
+                 py, k_language_codes[g_lang], g_iso_path);
+    if (run(cmd, dir, NULL, 0) != 0) {
+        say(T5("Esa ISO no sirve. De momento solo funciona Star Wars: Obi-Wan (USA).",
+              "That ISO can't be used. For now only Star Wars: Obi-Wan (USA) works.",
+               "Cette ISO est incompatible. Pour l’instant, seule l’édition américaine de Star Wars: Obi-Wan fonctionne.",
+               "Diese ISO ist inkompatibel. Derzeit funktioniert nur Star Wars: Obi-Wan (USA).",
+               "Questa ISO è incompatibile. Per ora funziona solo Star Wars: Obi-Wan (USA)."));
+        return FALSE;
+    }
+
+    status(T5("Buscando el compilador de Microsoft…", "Looking for Microsoft's compiler…",
+              "Recherche du compilateur Microsoft…",
+              "Microsoft-Compiler wird gesucht…",
+              "Ricerca del compilatore Microsoft…"));
     if (find_vs(vs, 1024))
         say(L"Visual Studio: %s", vs);
     else if (!install_vs(vs, 1024))
@@ -637,26 +790,42 @@ static BOOL do_install(void)
 
     /* A different version installed before: translate the game code again with the new tools. */
     BOOL regen = prev[0] && wcscmp(prev, APP_VERSION) != 0;
-    _snwprintf_s(cmd, 4096, _TRUNCATE, L"\"%s\" -B tools\\instalar_obiwan.py --iso \"%s\"%s", py, g_iso_path,
+    _snwprintf_s(cmd, 4096, _TRUNCATE, L"\"%s\" -B tools\\instalar_obiwan.py --idioma %s --progreso-instalador --iso \"%s\"%s",
+                 py, k_language_codes[g_lang], g_iso_path,
                  regen ? L" --regenerar" : L"");
-    status(T("Preparando el juego (esto tarda: copia, traduce y compila)…", "Preparing the game (this takes a while: copy, translate, compile)…"));
+    status(T5("Preparando el juego (esto tarda: copia, traduce y compila)…", "Preparing the game (this takes a while: copy, translate, compile)…",
+              "Préparation du jeu (copie, traduction et compilation)…",
+              "Spiel wird vorbereitet (Kopieren, Übersetzen und Kompilieren)…",
+              "Preparazione del gioco (copia, traduzione e compilazione)…"));
     DWORD code = run(cmd, dir, NULL, 0);
     if (code != 0) {
-        say(T("Ha fallado la preparación del juego (código %ld). Si abres una issue en GitHub, adjunta %s",
-              "Preparing the game failed (code %ld). If you open an issue on GitHub, attach %s"), (long)code, logp);
+        say(T5("Ha fallado la preparación del juego (código %ld). Si abres una issue en GitHub, adjunta %s",
+              "Preparing the game failed (code %ld). If you open an issue on GitHub, attach %s",
+               "La préparation du jeu a échoué (code %ld). Si vous ouvrez un ticket sur GitHub, joignez %s",
+               "Die Spielvorbereitung ist fehlgeschlagen (Code %ld). Hänge bei einem GitHub-Issue %s an.",
+               "Preparazione del gioco non riuscita (codice %ld). Se apri una segnalazione su GitHub, allega %s."), (long)code, logp);
         return FALSE;
     }
     wchar_t game[1024];
     _snwprintf_s(game, 1024, _TRUNCATE, L"%s\\" GAME_EXE, dir);
-    if (!file_exists(game)) { say(GAME_EXE L" missing"); return FALSE; }
+    if (!file_exists(game)) {
+        say(T5("Falta %s.", "%s is missing.", "%s est absent.", "%s fehlt.", "%s manca."), GAME_EXE);
+        return FALSE;
+    }
 
-    status(T("Creando accesos directos…", "Creating shortcuts…"));
+    status(T5("Creando accesos directos…", "Creating shortcuts…",
+              "Création des raccourcis…",
+              "Verknüpfungen werden erstellt…",
+              "Creazione dei collegamenti…"));
     wchar_t self[1024], un[1024];
     GetModuleFileNameW(NULL, self, 1024);
     _snwprintf_s(un, 1024, _TRUNCATE, L"%s\\" UNINST_EXE, dir);
     if (_wcsicmp(self, un) != 0 && !CopyFileW(self, un, FALSE)) {
-        say(T("No se pudo actualizar el desinstalador (error %lu).",
-              "Could not update the uninstaller (error %lu)."), GetLastError());
+        say(T5("No se pudo actualizar el desinstalador (error %lu).",
+              "Could not update the uninstaller (error %lu).",
+               "Impossible de mettre à jour le programme de désinstallation (erreur %lu).",
+               "Das Deinstallationsprogramm konnte nicht aktualisiert werden (Fehler %lu).",
+               "Impossibile aggiornare il programma di disinstallazione (errore %lu)."), GetLastError());
         return FALSE;
     }
     write_marker(dir, APP_VERSION);
@@ -685,16 +854,22 @@ static int uninstall(void)
     if (slash) *slash = 0;
     _snwprintf_s(marker, 1024, _TRUNCATE, L"%s\\" MARKER, dir);
     if (!file_exists(marker)) {
-        MessageBoxW(NULL, T("Esta carpeta no parece una instalación de Obi-Wan.",
-                            "This folder does not look like an Obi-Wan install."), APP_NAME, MB_ICONERROR);
+        MessageBoxW(NULL, T5("Esta carpeta no parece una instalación de Obi-Wan.",
+                            "This folder does not look like an Obi-Wan install.",
+                             "Ce dossier ne semble pas contenir une installation d’Obi-Wan.",
+                             "Dieser Ordner scheint keine Obi-Wan-Installation zu enthalten.",
+                             "Questa cartella non sembra contenere un’installazione di Obi-Wan."), APP_NAME, MB_ICONERROR);
         return 1;
     }
     wchar_t q[2048];
     _snwprintf_s(q, 2048, _TRUNCATE,
-                 T("Se retirará el juego de «Aplicaciones instaladas» y se quitarán sus accesos directos de\n%s\n\n"
+                 T5("Se retirará el juego de «Aplicaciones instaladas» y se quitarán sus accesos directos de\n%s\n\n"
                    "La carpeta conservará partidas, ajustes, perfiles y datos extraídos de tu ISO.\n\n¿Desinstalar?",
                    "This removes the game from Installed apps and removes its shortcuts for\n%s\n\n"
-                   "The folder will retain saves, settings, profiles and files extracted from your ISO.\n\nUninstall?"),
+                   "The folder will retain saves, settings, profiles and files extracted from your ISO.\n\nUninstall?",
+                    "Le jeu sera retiré des « Applications installées » et ses raccourcis seront supprimés pour\n%s\n\nLe " "dossier conservera les sauvegardes, les paramètres, les profils et les fichiers extraits de votre " "ISO.\n\nDésinstaller ?",
+                    "Das Spiel wird aus „Installierte Apps“ entfernt. Seine Verknüpfungen für folgenden Ordner werden " "gelöscht:\n%s\n\nSpielstände, Einstellungen, Profile und aus deiner ISO extrahierte Dateien bleiben im " "Ordner.\n\nDeinstallieren?",
+                    "Il gioco verrà rimosso da «App installate» e verranno rimossi i collegamenti a\n%s\n\nNella cartella " "resteranno salvataggi, impostazioni, profili e file estratti dalla tua ISO.\n\nDisinstallare?"),
                  dir);
     if (MessageBoxW(NULL, q, APP_NAME, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return 0;
 
@@ -749,13 +924,19 @@ static int uninstall(void)
             }
         }
         if (failed) {
-            MessageBoxW(NULL, T("Quedan ejecutables en uso. Cierra Obi-Wan y vuelve a desinstalar.",
-                                "Some executables are still in use. Close Obi-Wan and uninstall again."),
+            MessageBoxW(NULL, T5("Quedan ejecutables en uso. Cierra Obi-Wan y vuelve a desinstalar.",
+                                "Some executables are still in use. Close Obi-Wan and uninstall again.",
+                                 "Des exécutables sont encore ouverts. Fermez Obi-Wan et relancez la désinstallation.",
+                                 "Einige Programmdateien sind noch in Verwendung. Schließe Obi-Wan und starte die Deinstallation erneut.",
+                                 "Alcuni eseguibili sono ancora in uso. Chiudi Obi-Wan e riprova a disinstallare."),
                         APP_NAME, MB_ICONWARNING);
             return 1;
         }
     }
-    MessageBoxW(NULL, T("Obi-Wan se ha desinstalado.", "Obi-Wan has been uninstalled."), APP_NAME, MB_ICONINFORMATION);
+    MessageBoxW(NULL, T5("Obi-Wan se ha desinstalado.", "Obi-Wan has been uninstalled.",
+                         "Obi-Wan a été désinstallé.",
+                         "Obi-Wan wurde deinstalliert.",
+                         "Obi-Wan è stato disinstallato."), APP_NAME, MB_ICONINFORMATION);
 
     return 0;
 }
@@ -786,10 +967,17 @@ static void pick_iso(HWND h)
     GetWindowTextW(g_iso, file, 1024);
     OPENFILENAMEW of = { sizeof of };
     of.hwndOwner = h;
-    of.lpstrFilter = L"Xbox ISO (*.iso)\0*.iso\0*.*\0*.*\0";
+    of.lpstrFilter = T5("ISO de Xbox (*.iso)\0*.iso\0Todos los archivos\0*.*\0",
+                        "Xbox ISO (*.iso)\0*.iso\0All files\0*.*\0",
+                        "ISO Xbox (*.iso)\0*.iso\0Tous les fichiers\0*.*\0",
+                        "Xbox-ISO (*.iso)\0*.iso\0Alle Dateien\0*.*\0",
+                        "ISO Xbox (*.iso)\0*.iso\0Tutti i file\0*.*\0");
     of.lpstrFile = file;
     of.nMaxFile = 1024;
-    of.lpstrTitle = T("Elige tu ISO de Star Wars: Obi-Wan (USA)", "Pick your Star Wars: Obi-Wan (USA) ISO");
+    of.lpstrTitle = T5("Elige tu ISO de Star Wars: Obi-Wan (USA)", "Pick your Star Wars: Obi-Wan (USA) ISO",
+                       "Choisissez votre ISO de Star Wars: Obi-Wan (USA)",
+                       "Wähle deine ISO von Star Wars: Obi-Wan (USA)",
+                       "Scegli la tua ISO di Star Wars: Obi-Wan (USA)");
     of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (GetOpenFileNameW(&of)) SetWindowTextW(g_iso, file);
 }
@@ -801,7 +989,10 @@ static void pick_dir(HWND h)
     DWORD opt = 0;
     IFileOpenDialog_GetOptions(d, &opt);
     IFileOpenDialog_SetOptions(d, opt | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-    IFileOpenDialog_SetTitle(d, T("¿Dónde lo instalo?", "Where should it be installed?"));
+    IFileOpenDialog_SetTitle(d, T5("¿Dónde lo instalo?", "Where should it be installed?",
+                                   "Où installer le jeu ?",
+                                   "Wo soll das Spiel installiert werden?",
+                                   "Dove vuoi installare il gioco?"));
     if (SUCCEEDED(IFileOpenDialog_Show(d, h))) {
         IShellItem *it = NULL;
         if (SUCCEEDED(IFileOpenDialog_GetResult(d, &it))) {
@@ -830,17 +1021,26 @@ static void start_install(HWND h)
     while (n && (g_dir_path[n - 1] == L'\\' || g_dir_path[n - 1] == L' ')) g_dir_path[--n] = 0;
     g_want_desktop = SendMessageW(g_desktop, BM_GETCHECK, 0, 0) == BST_CHECKED;
     if (!file_exists(g_iso_path)) {
-        MessageBoxW(h, T("Elige primero tu ISO de Star Wars: Obi-Wan (USA).", "First pick your Star Wars: Obi-Wan (USA) ISO."),
+        MessageBoxW(h, T5("Elige primero tu ISO de Star Wars: Obi-Wan (USA).", "First pick your Star Wars: Obi-Wan (USA) ISO.",
+                          "Choisissez d’abord votre ISO de Star Wars: Obi-Wan (USA).",
+                          "Wähle zuerst deine ISO von Star Wars: Obi-Wan (USA).",
+                          "Scegli prima la tua ISO di Star Wars: Obi-Wan (USA)."),
                     APP_NAME, MB_ICONWARNING);
         return;
     }
     if (n < 4 || g_dir_path[1] != L':') {
-        MessageBoxW(h, T("Elige una carpeta de instalación completa (por ejemplo C:\\Juegos\\" FOLDER_NAME L").",
-                         "Pick a full install folder (for example C:\\Games\\" FOLDER_NAME L")."), APP_NAME, MB_ICONWARNING);
+        MessageBoxW(h, T5("Elige una carpeta de instalación completa (por ejemplo C:\\Juegos\\" FOLDER_NAME L").",
+                         "Pick a full install folder (for example C:\\Games\\" FOLDER_NAME L").",
+                          "Choisissez un chemin d’installation complet (par exemple C:\\Jeux\\" FOLDER_NAME ").",
+                          "Wähle einen vollständigen Installationspfad (zum Beispiel C:\\Spiele\\" FOLDER_NAME ").",
+                          "Scegli un percorso di installazione completo (ad esempio C:\\Giochi\\" FOLDER_NAME ")."), APP_NAME, MB_ICONWARNING);
         return;
     }
     if (wcschr(g_dir_path, L'%')) {
-        MessageBoxW(h, T("La carpeta de instalación no puede llevar el signo %.", "The install folder can't contain the % sign."),
+        MessageBoxW(h, T5("La carpeta de instalación no puede llevar el signo %.", "The install folder cannot contain a percent sign (%).",
+                          "Le dossier d’installation ne peut pas contenir le signe de pourcentage (%).",
+                          "Der Installationsordner darf kein Prozentzeichen (%) enthalten.",
+                          "La cartella di installazione non può contenere il segno di percentuale (%)."),
                     APP_NAME, MB_ICONWARNING);
         return;
     }
@@ -850,19 +1050,25 @@ static void start_install(HWND h)
     if (dir_exists(g_dir_path) && !dir_empty(g_dir_path) && !file_exists(mk)) {
         wchar_t m[2400];
         _snwprintf_s(m, 2400, _TRUNCATE,
-                     T("La carpeta\n%s\nya contiene archivos ajenos a la instalación. "
+                     T5("La carpeta\n%s\nya contiene archivos ajenos a la instalación. "
                        "Elige una carpeta nueva, vacía o con una instalación anterior, por ejemplo\n%s\\" FOLDER_NAME,
                        "The folder\n%s\nalready contains unrelated files. "
-                       "Choose a new, empty or previously installed folder, for example\n%s\\" FOLDER_NAME),
+                       "Choose a new, empty or previously installed folder, for example\n%s\\" FOLDER_NAME,
+                        "Le dossier\n%s\ncontient déjà des fichiers étrangers à cette installation. Choisissez un dossier neuf, " "vide ou contenant une installation précédente, par exemple\n%s\\" FOLDER_NAME,
+                        "Der Ordner\n%s\nenthält bereits fremde Dateien. Wähle einen neuen oder leeren Ordner oder einen Ordner " "mit einer früheren Installation, zum Beispiel\n%s\\" FOLDER_NAME,
+                        "La cartella\n%s\ncontiene già file estranei all’installazione. Scegli una cartella nuova, vuota o con " "un’installazione precedente, ad esempio\n%s\\" FOLDER_NAME),
                      g_dir_path, g_dir_path);
         MessageBoxW(h, m, APP_NAME, MB_ICONWARNING);
         return;
     }
     if (!is_ascii(g_dir_path) &&
-        MessageBoxW(h, T("La carpeta tiene tildes, eñes u otros caracteres especiales y la compilación podría fallar. "
+        MessageBoxW(h, T5("La carpeta tiene tildes, eñes u otros caracteres especiales y la compilación podría fallar. "
                          "Mejor algo como C:\\Juegos\\" FOLDER_NAME L". ¿Seguir de todas formas?",
                          "The folder has accents or other special characters and compiling might fail. "
-                         "Better something like C:\\Games\\" FOLDER_NAME L". Continue anyway?"),
+                         "Better something like C:\\Games\\" FOLDER_NAME L". Continue anyway?",
+                          "Le chemin contient des accents ou d’autres caractères spéciaux. La compilation pourrait échouer. Préférez " "un chemin comme C:\\Jeux\\" FOLDER_NAME ". Continuer quand même ?",
+                          "Der Pfad enthält Akzente oder andere Sonderzeichen. Die Kompilierung könnte fehlschlagen. Verwende " "möglichst einen Pfad wie C:\\Spiele\\" FOLDER_NAME ". Trotzdem fortfahren?",
+                          "Il percorso contiene accenti o altri caratteri speciali. La compilazione potrebbe non riuscire. Usa un " "percorso come C:\\Giochi\\" FOLDER_NAME ". Continuare comunque?"),
                     APP_NAME, MB_YESNO | MB_ICONWARNING) != IDYES)
         return;
     set_enabled(FALSE);
@@ -886,38 +1092,68 @@ static void default_dir(wchar_t *out, int cap)
     wchar_t base[MAX_PATH];
     known_folder(&FOLDERID_UserProgramFiles, base, MAX_PATH);
     if (base[0] && is_ascii(base)) _snwprintf_s(out, cap, _TRUNCATE, L"%s\\%s", base, FOLDER_NAME);
-    else _snwprintf_s(out, cap, _TRUNCATE, L"C:\\%s\\%s", T("Juegos", "Games"), FOLDER_NAME);
+    else _snwprintf_s(out, cap, _TRUNCATE, L"C:\\%s\\%s", T5("Juegos", "Games",
+                                                             "Jeux",
+                                                             "Spiele",
+                                                             "Giochi"), FOLDER_NAME);
 }
 
 static void create_controls(void)
 {
     add(L"STATIC", APP_NAME, 0, 16, 12, 590, 30, 0, g_title_font);
-    add(L"STATIC", T("Prepara el juego a partir de tu propia ISO de Star Wars: Obi-Wan (USA). Este instalador no incluye "
+    add(L"STATIC", T5("Prepara el juego a partir de tu propia ISO de Star Wars: Obi-Wan (USA). Este instalador no incluye "
                      "el juego: lo copia de tu ISO y lo compila en tu PC. Si falta el compilador de Microsoft lo descarga "
                      "(hace falta Internet). Necesitas unos 4 GB libres y tarda un rato.",
                      "Prepares the game from your own Star Wars: Obi-Wan (USA) ISO. This installer does not include the "
                      "game: it copies it from your ISO and compiles it on your PC. If Microsoft's compiler is missing it "
-                     "downloads it (Internet needed). You need about 4 GB free and it takes a while."),
+                     "downloads it (Internet needed). You need about 4 GB free and it takes a while.",
+                      "Prépare le jeu à partir de votre ISO de Star Wars: Obi-Wan (USA). Le jeu est copié depuis votre ISO et " "compilé sur votre PC. Si le compilateur Microsoft manque, il sera téléchargé (Internet requis). Prévoyez " "environ 4 Go libres et un peu de temps.",
+                      "Richtet das Spiel aus deiner ISO von Star Wars: Obi-Wan (USA) ein. Es wird aus der ISO kopiert und auf " "deinem PC kompiliert. Fehlt der Microsoft-Compiler, wird er heruntergeladen (Internet nötig). Du brauchst " "etwa 4 GB freien Speicher und etwas Zeit.",
+                      "Prepara il gioco a partire dalla tua ISO di Star Wars: Obi-Wan (USA). Il gioco viene copiato dalla ISO e " "compilato sul PC. Se manca il compilatore Microsoft, verrà scaricato (serve Internet). Occorrono circa 4 " "GB liberi e un po’ di tempo."),
         0, 16, 46, 590, 66, 0, g_font);
-    add(L"STATIC", T("Tu ISO de Star Wars: Obi-Wan (USA):", "Your Star Wars: Obi-Wan (USA) ISO:"), 0, 16, 120, 590, 18, 0, g_font);
+    add(L"STATIC", T5("Tu ISO de Star Wars: Obi-Wan (USA):", "Your Star Wars: Obi-Wan (USA) ISO:",
+                      "Votre ISO de Star Wars: Obi-Wan (USA) :",
+                      "Deine ISO von Star Wars: Obi-Wan (USA):",
+                      "La tua ISO di Star Wars: Obi-Wan (USA):"), 0, 16, 120, 590, 18, 0, g_font);
     g_iso = add(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 16, 140, 480, 26, ID_ISO, g_font);
-    g_isobtn = add(L"BUTTON", T("Buscar…", "Browse…"), BS_PUSHBUTTON | WS_TABSTOP, 504, 139, 102, 28, ID_ISO_BTN, g_font);
-    add(L"STATIC", T("Carpeta de instalación:", "Install folder:"), 0, 16, 176, 590, 18, 0, g_font);
+    g_isobtn = add(L"BUTTON", T5("Buscar…", "Browse…",
+                                 "Parcourir…",
+                                 "Durchsuchen…",
+                                 "Sfoglia…"), BS_PUSHBUTTON | WS_TABSTOP, 504, 139, 102, 28, ID_ISO_BTN, g_font);
+    add(L"STATIC", T5("Carpeta de instalación:", "Install folder:",
+                      "Dossier d’installation :",
+                      "Installationsordner:",
+                      "Cartella di installazione:"), 0, 16, 176, 590, 18, 0, g_font);
     wchar_t d[1024];
     default_dir(d, 1024);
     g_dir = add(L"EDIT", d, ES_AUTOHSCROLL | WS_TABSTOP, 16, 196, 480, 26, ID_DIR, g_font);
-    g_dirbtn = add(L"BUTTON", T("Cambiar…", "Change…"), BS_PUSHBUTTON | WS_TABSTOP, 504, 195, 102, 28, ID_DIR_BTN, g_font);
-    g_desktop = add(L"BUTTON", T("Crear acceso directo en el escritorio", "Create a desktop shortcut"),
+    g_dirbtn = add(L"BUTTON", T5("Cambiar…", "Change…",
+                                 "Modifier…",
+                                 "Ändern…",
+                                 "Cambia…"), BS_PUSHBUTTON | WS_TABSTOP, 504, 195, 102, 28, ID_DIR_BTN, g_font);
+    g_desktop = add(L"BUTTON", T5("Crear acceso directo en el escritorio", "Create a desktop shortcut",
+                                  "Créer un raccourci sur le Bureau",
+                                  "Desktop-Verknüpfung erstellen",
+                                  "Crea collegamento sul desktop"),
                     BS_AUTOCHECKBOX | WS_TABSTOP, 16, 232, 590, 22, ID_DESKTOP, g_font);
     SendMessageW(g_desktop, BM_SETCHECK, BST_CHECKED, 0);
-    g_status = add(L"STATIC", T("Elige tu ISO y pulsa Instalar.", "Pick your ISO and press Install."), SS_ENDELLIPSIS,
+    g_status = add(L"STATIC", T5("Elige tu ISO y pulsa Instalar.", "Pick your ISO and press Install.",
+                                 "Choisissez votre ISO et cliquez sur Installer.",
+                                 "Wähle deine ISO und klicke auf Installieren.",
+                                 "Scegli la tua ISO e premi Installa."), SS_ENDELLIPSIS,
                    16, 264, 590, 20, ID_STATUS, g_font);
     g_progress = add(PROGRESS_CLASSW, L"", PBS_MARQUEE, 16, 288, 590, 14, ID_PROGRESS, g_font);
     g_log = add(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_HSCROLL | ES_AUTOHSCROLL,
                 16, 310, 590, 200, ID_LOG, g_mono_font);
     SendMessageW(g_log, EM_SETLIMITTEXT, 0, 0);
-    g_go = add(L"BUTTON", T("Instalar", "Install"), BS_DEFPUSHBUTTON | WS_TABSTOP, 396, 522, 102, 30, ID_GO, g_font);
-    g_close = add(L"BUTTON", T("Cerrar", "Close"), BS_PUSHBUTTON | WS_TABSTOP, 504, 522, 102, 30, ID_CLOSE, g_font);
+    g_go = add(L"BUTTON", T5("Instalar", "Install",
+                             "Installer",
+                             "Installieren",
+                             "Installa"), BS_DEFPUSHBUTTON | WS_TABSTOP, 396, 522, 102, 30, ID_GO, g_font);
+    g_close = add(L"BUTTON", T5("Cerrar", "Close",
+                                "Fermer",
+                                "Schließen",
+                                "Chiudi"), BS_PUSHBUTTON | WS_TABSTOP, 504, 522, 102, 30, ID_CLOSE, g_font);
 }
 
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
@@ -970,21 +1206,39 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             SetWindowLongPtrW(g_progress, GWL_STYLE, GetWindowLongPtrW(g_progress, GWL_STYLE) & ~PBS_MARQUEE);
             SendMessageW(g_progress, PBM_SETRANGE32, 0, 100);
             SendMessageW(g_progress, PBM_SETPOS, 100, 0);
-            SetWindowTextW(g_status, T("¡Listo! Ya puedes jugar.", "Done! You can play now."));
-            SetWindowTextW(g_go, T("Jugar", "Play"));
+            SetWindowTextW(g_status, T5("¡Listo! Ya puedes jugar.", "Done! You can play now.",
+                                        "C’est prêt ! Vous pouvez jouer.",
+                                        "Fertig! Du kannst jetzt spielen.",
+                                        "Pronto! Ora puoi giocare."));
+            SetWindowTextW(g_go, T5("Jugar", "Play",
+                                    "Jouer",
+                                    "Spielen",
+                                    "Gioca"));
             EnableWindow(g_go, TRUE);
-            MessageBoxW(h, T("Instalación terminada. Abre el juego con el acceso directo «" APP_NAME L"» o con el botón Jugar.",
-                             "Installation finished. Start the game with the \"" APP_NAME L"\" shortcut or the Play button."),
+            MessageBoxW(h, T5("Instalación terminada. Abre el juego con el acceso directo «" APP_NAME L"» o con el botón Jugar.",
+                             "Installation finished. Start the game with the \"" APP_NAME L"\" shortcut or the Play button.",
+                              "Installation terminée. Lancez le jeu avec le raccourci « " APP_NAME " » ou le bouton Jouer.",
+                              "Installation abgeschlossen. Starte das Spiel über die Verknüpfung „" APP_NAME "“ oder die Schaltfläche Spielen.",
+                              "Installazione completata. Avvia il gioco con il collegamento «" APP_NAME "» o con il pulsante Gioca."),
                         APP_NAME, MB_ICONINFORMATION);
         } else {
-            SetWindowTextW(g_status, T("No se ha podido terminar. Mira el registro de abajo.", "Could not finish. See the log below."));
+            SetWindowTextW(g_status, T5("No se ha podido terminar. Mira el registro de abajo.", "Could not finish. See the log below.",
+                                        "Impossible de terminer. Consultez le journal ci-dessous.",
+                                        "Die Installation konnte nicht abgeschlossen werden. Siehe Protokoll unten.",
+                                        "Impossibile completare l’installazione. Consulta il registro qui sotto."));
             set_enabled(TRUE);
-            SetWindowTextW(g_go, T("Reintentar", "Retry"));
+            SetWindowTextW(g_go, T5("Reintentar", "Retry",
+                                    "Réessayer",
+                                    "Erneut versuchen",
+                                    "Riprova"));
         }
         return 0;
     case WM_CLOSE:
-        if (g_busy && MessageBoxW(h, T("La instalación no ha terminado. ¿Cancelarla y cerrar?",
-                                       "The installation has not finished. Cancel it and close?"),
+        if (g_busy && MessageBoxW(h, T5("La instalación no ha terminado. ¿Cancelarla y cerrar?",
+                                       "The installation has not finished. Cancel it and close?",
+                                        "L’installation est encore en cours. L’annuler et fermer ?",
+                                        "Die Installation läuft noch. Abbrechen und schließen?",
+                                        "L’installazione è ancora in corso. Annullarla e chiudere?"),
                                   APP_NAME, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
             return 0;
         if (g_job) TerminateJobObject(g_job, 1);
@@ -1000,7 +1254,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 {
     (void)prev;
-    g_es = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_SPANISH;
+    g_lang = windows_ui_language();
     if (wcsstr(cmdline, L"/desinstalar")) return uninstall();
     /* Test hooks. /comprobar-firma <file>: exit 0 if signed by Microsoft (checked with the file locked, as
        install_vs does). /comprobar-firma-y-abrir <file>: the same, then runs it (no admin) while still locked
@@ -1076,7 +1330,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRect(&r, style, FALSE);
     wchar_t title[128];
-    _snwprintf_s(title, 128, _TRUNCATE, L"%s - %s %s", T("Instalar", "Install"), APP_NAME, APP_VERSION);
+    _snwprintf_s(title, 128, _TRUNCATE, L"%s - %s %s", T5("Instalar", "Install",
+                                                          "Installer",
+                                                          "Installieren",
+                                                          "Installa"), APP_NAME, APP_VERSION);
     HWND h = CreateWindowExW(0, wc.lpszClassName, title, style, CW_USEDEFAULT, CW_USEDEFAULT,
                              r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL);
     ShowWindow(h, show);

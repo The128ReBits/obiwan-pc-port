@@ -15,7 +15,13 @@
  * the virtual call is not made) and prints a [SHADOWS] line when the counts
  * change or every 120 flips: r_maxshadows, objects, objects with the flag,
  * casters drawn, and the first drawn and flagged-but-not-drawn objects with
- * their vtable and position. */
+ * their vtable and position.
+ *
+ * Blob shadows: the wrapper of 0x233350 (the builder that projects
+ * blobshadow.tbm under one object, passed as the first stack argument)
+ * counts calls and distinct owners per flip, so the line also tells whether
+ * NPCs get the cheap blob shadow instead of a projected one. The list walk stops at 1 << 20 nodes
+ * (the title only stops at next == 0; levels have more than 4096 nodes). */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,14 +30,20 @@
 void obiwan_caster_orig(void);
 void sub_00062AB0(void);
 void obiwan_ShadowTraceFlip(void);
+void obiwan_blob_orig(void);
+void sub_00233350(void);
 
 #define SHADOW_LIST_HEAD 0x00491DFCu
 #define SHADOW_MAXCVAR   0x004F1D64u
 #define SHADOW_KEEP      8
+#define SHADOW_WALK_MAX  (1u << 20)
+#define BLOB_KEEP        64
 
 static int s_trace = -1;
 static unsigned s_drawn;
 static uint32_t s_drawn_obj[SHADOW_KEEP];
+static unsigned s_blob_calls, s_blob_objs;
+static uint32_t s_blob_obj[BLOB_KEEP];
 
 static int shadow_trace_on(void)
 {
@@ -55,6 +67,22 @@ void sub_00062AB0(void)
         s_drawn++;
     }
     obiwan_caster_orig();
+}
+
+void sub_00233350(void)
+{
+    if (shadow_trace_on()) {
+        uint32_t obj = MEM32(g_esp + 4u); /* the owner; ecx is the blob object */
+        unsigned i;
+        s_blob_calls++;
+        for (i = 0; i < s_blob_objs && i < BLOB_KEEP; i++)
+            if (s_blob_obj[i] == obj) break;
+        if (i == s_blob_objs || i == BLOB_KEEP) {
+            if (s_blob_objs < BLOB_KEEP) s_blob_obj[s_blob_objs] = obj;
+            s_blob_objs++;
+        }
+    }
+    obiwan_blob_orig();
 }
 
 static int was_drawn(uint32_t obj, unsigned drawn)
@@ -82,17 +110,19 @@ static void obj_pos(uint32_t obj, float xyz[3])
 
 void obiwan_ShadowTraceFlip(void)
 {
-    static unsigned flips, lines, last_total, last_flag, last_drawn;
+    static unsigned flips, lines, last_total, last_flag, last_drawn, last_blob;
     unsigned total = 0, flagged = 0, drawn = s_drawn, shown = 0;
+    unsigned blob_calls = s_blob_calls, blob_objs = s_blob_objs;
     uint32_t node, maxs;
     char miss[512];
     size_t used = 0;
     if (!shadow_trace_on()) return;
     s_drawn = 0;
+    s_blob_calls = s_blob_objs = 0;
     flips++;
     node = MEM32(SHADOW_LIST_HEAD);
     miss[0] = 0;
-    while (guest_ptr(node) && total < 4096u) {
+    while (guest_ptr(node) && total < SHADOW_WALK_MAX) {
         uint32_t next = MEM32(node + 8u);
         total++;
         if (MEM32(node + 0x54u) & 0x400000u) {
@@ -108,8 +138,9 @@ void obiwan_ShadowTraceFlip(void)
         node = next;
     }
     if (lines >= 400) return;
-    if (total == last_total && flagged == last_flag && drawn == last_drawn && flips % 120u) return;
-    last_total = total; last_flag = flagged; last_drawn = drawn;
+    if (total == last_total && flagged == last_flag && drawn == last_drawn && blob_objs == last_blob &&
+        flips % 120u) return;
+    last_total = total; last_flag = flagged; last_drawn = drawn; last_blob = blob_objs;
     maxs = MEM32(SHADOW_MAXCVAR);
     {
         char got[160];

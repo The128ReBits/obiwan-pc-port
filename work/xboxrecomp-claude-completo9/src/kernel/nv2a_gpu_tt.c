@@ -111,15 +111,16 @@ static void gpu_stall_frame(unsigned frame)
     long wait = xbox_GpuWaitCount();
     double ms = 1000.0 / frequency.QuadPart;
     if (previous && (now - previous) * ms >= 100.0)
-        fprintf(stderr, "  [GPUSTALL] frame %u %.2f ms walk_inclusive %.2f shader_total %.2f compile %.2f (%u calls) map %.2f present_and_cap %.2f title_gpu_waits %ld\n",
+        fprintf(stderr, "  [GPUSTALL] frame %u %.2f ms walk_inclusive %.2f shader_total %.2f compile %.2f (%u calls) map %.2f vertex_wait %.2f present_and_cap %.2f title_gpu_waits %ld\n",
                 frame, (now - previous) * ms, (walk - previous_walk) * ms,
                 s_stall_shader_ticks * ms, s_stall_compile_ticks * ms, s_stall_shader_misses,
-                g_stall_map_ticks * ms, (present - previous_present) * ms, wait - previous_wait);
+                g_stall_map_ticks * ms, g_stall_vertex_wait_ticks * ms,
+                (present - previous_present) * ms, wait - previous_wait);
     previous = now;
     previous_walk = walk;
     previous_present = present;
     previous_wait = wait;
-    g_stall_map_ticks = s_stall_shader_ticks = s_stall_compile_ticks = 0;
+    g_stall_map_ticks = g_stall_vertex_wait_ticks = s_stall_shader_ticks = s_stall_compile_ticks = 0;
     s_stall_shader_misses = 0;
 }
 

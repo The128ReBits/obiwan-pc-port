@@ -151,6 +151,7 @@ static int g_aniso = -1, g_mips = -1;
 static long g_gfx_seen = 1;
 static volatile long long g_perf_present_ticks;   /* (1.9.3) time in Present, for [PERF] */
 static long long g_stall_map_ticks;
+static long long g_stall_vertex_wait_ticks;
 
 static HRESULT gpu_map(ID3D11Resource *res, D3D11_MAP mode, UINT flags, D3D11_MAPPED_SUBRESOURCE *mapping)
 {
@@ -2790,7 +2791,30 @@ static volatile LONG g_vx_gen, g_vx_next, g_vx_busy;
 static volatile uint32_t g_vx_total;
 static HANDLE g_vx_wake[VX_MAX];
 static volatile LONG g_vx_sleeping[VX_MAX];
-static void gpu_vx_work(void)
+static int g_vx_chunk_wait;
+static HANDLE g_vx_done;
+DECLSPEC_ALIGN(8) static volatile LONG64 g_vx_claim;
+
+/* A delayed worker must not be required to acknowledge a job if its
+ * chunks are already done. Put the generation and next chunk in one
+ * atomic claim so a worker waking late cannot use a later job's arrays. */
+static void gpu_vx_work_chunks(LONG generation, int worker)
+{
+    for (;;) {
+        LONG64 claim = InterlockedCompareExchange64(&g_vx_claim, 0, 0);
+        uint32_t lo = (uint32_t)claim, total, hi;
+        if ((uint32_t)((uint64_t)claim >> 32) != (uint32_t)generation) return;
+        total = g_vx_total;
+        if (lo >= total) return;
+        hi = total - lo < VX_CHUNK ? total : lo + VX_CHUNK;
+        if (InterlockedCompareExchange64(&g_vx_claim, claim + (hi - lo), claim) != claim)
+            continue;
+        gpu_xform_range(lo, hi);
+        if (InterlockedDecrement(&g_vx_busy) == 0 && worker) SetEvent(g_vx_done);
+    }
+}
+
+static void gpu_vx_work_legacy(void)
 {
     for (;;) {
         LONG c = InterlockedIncrement(&g_vx_next) - 1;
@@ -2817,8 +2841,12 @@ static DWORD WINAPI gpu_vx_thread(LPVOID arg)
             spins = 0;
         }
         seen = g_vx_gen;
-        gpu_vx_work();
-        InterlockedDecrement(&g_vx_busy);
+        if (g_vx_chunk_wait) {
+            gpu_vx_work_chunks(seen, 1);
+        } else {
+            gpu_vx_work_legacy();
+            InterlockedDecrement(&g_vx_busy);
+        }
     }
     return 0;
 }
@@ -2833,6 +2861,10 @@ static void gpu_vx_init(void)
     g_vx_n = cpus > 4 ? 4 : cpus;           /* leave room for the title's other threads */
     if (cpus >= 2 && g_vx_n > cpus - 1) g_vx_n = cpus - 1;
     if (e) { g_vx_n = atoi(e); if (g_vx_n < 0) g_vx_n = 0; if (g_vx_n > VX_MAX) g_vx_n = VX_MAX; }
+    if (g_vx_n && xbox_RecompFix("VERTEX_CHUNK_WAIT")) {
+        g_vx_done = CreateEventW(NULL, FALSE, FALSE, NULL);
+        g_vx_chunk_wait = g_vx_done != NULL;
+    }
     for (i = 0; i < g_vx_n; i++) {
         HANDLE h;
         g_vx_wake[i] = CreateEventA(NULL, FALSE, FALSE, NULL);
@@ -2871,15 +2903,36 @@ static int gpu_transform_all(uint32_t nverts)
         gpu_xform_range(0, nverts);
         return 1;
     }
-    g_vx_total = nverts;
-    g_vx_next = 0;
-    g_vx_busy = g_vx_n;
-    MemoryBarrier();
-    InterlockedIncrement(&g_vx_gen);
+    LONG generation;
+    if (g_vx_chunk_wait) {
+        generation = (LONG)((uint32_t)g_vx_gen + 1u);
+        LONG64 token = (LONG64)((uint64_t)(uint32_t)generation << 32);
+        /* Invalidate the exhausted old token before publishing a possibly
+         * larger total. A late old worker may still be about to claim. */
+        InterlockedExchange64(&g_vx_claim, token | UINT32_MAX);
+        g_vx_total = nverts;
+        g_vx_busy = (LONG)((nverts - 1u) / VX_CHUNK + 1u);
+        InterlockedExchange64(&g_vx_claim, token);
+        InterlockedExchange(&g_vx_gen, generation);
+    } else {
+        g_vx_total = nverts;
+        g_vx_next = 0;
+        g_vx_busy = g_vx_n;
+        MemoryBarrier();
+        generation = InterlockedIncrement(&g_vx_gen);
+    }
     for (i = 0; i < g_vx_n; i++)
         if (g_vx_sleeping[i]) SetEvent(g_vx_wake[i]);
-    gpu_vx_work();
-    while (g_vx_busy > 0) YieldProcessor();
+    if (g_vx_chunk_wait) gpu_vx_work_chunks(generation, 0);
+    else gpu_vx_work_legacy();
+    if (g_vx_busy > 0) {
+        long long start = tt_stall_clock();
+        while (g_vx_busy > 0) {
+            if (g_vx_chunk_wait) WaitForSingleObject(g_vx_done, INFINITE);
+            else YieldProcessor();
+        }
+        if (start) g_stall_vertex_wait_ticks += tt_stall_clock() - start;
+    }
     return 1;
 }
 

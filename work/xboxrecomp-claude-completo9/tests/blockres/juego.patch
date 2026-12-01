@@ -1,0 +1,248 @@
+diff --git a/src/submit_gpu.c b/src/submit_gpu.c
+index 0fdbe00..dafc299 100644
+--- a/src/submit_gpu.c
++++ b/src/submit_gpu.c
+@@ -220,11 +220,169 @@ static void vbt_report(LARGE_INTEGER now)
+     s_vbt.vb_time = s_vbt.br_vb_time = s_vbt.br_other_time = s_vbt.br_peak = 0;
+     s_vbt.first = now;
+ }
++
++enum { BR_DIAG = 1, BR_LASTUSE = 2 };
++enum { BR_UNKNOWN, BR_EXECUTED, BR_PENDING }; /* xbox_BlockResLastUse */
++enum { BR_VB, BR_IB, BR_TEXTURE, BR_SURFACE, BR_OTHER, BR_TYPES };
++int xbox_BlockResLastUse(uint32_t at, uint32_t bytes);
++int xbox_BlockResPushIdle(uint32_t user, uint32_t submitted);
++
++/* A patched game also links against an older MSVC engine, conservatively. */
++#ifdef _MSC_VER
++int obiwan_BlockResUnavailable(uint32_t a, uint32_t b)
++{
++    (void)a; (void)b;
++    return 0;
++}
++#pragma comment(linker, "/alternatename:xbox_BlockResLastUse=obiwan_BlockResUnavailable")
++#pragma comment(linker, "/alternatename:xbox_BlockResPushIdle=obiwan_BlockResUnavailable")
++#endif
++
++typedef struct {
++    uint32_t resource, offset, size, block_esp;
++} BlockResLock;
++static RECOMP_TLS const BlockResLock *s_blockres_lock;
++
++static int blockres_options(void)
++{
++    static RECOMP_TLS int config = -1;
++    if (config < 0) {
++        const char *diag = getenv("RECOMP_BLOCKRES_DIAG");
++        const char *lastuse = getenv("RECOMP_BLOCKRES_LASTUSE");
++        config = ((diag && diag[0] == '1' && !diag[1]) ? BR_DIAG : 0) |
++                 ((lastuse && lastuse[0] == '1' && !lastuse[1]) ? BR_LASTUSE : 0);
++    }
++    return config;
++}
++
++static int blockres_header_valid(uint32_t res)
++{
++    return res >= 0x00010000u && res <= 0x04000000u - 0x18u;
++}
++
++static unsigned blockres_type(uint32_t common)
++{
++    switch (common & 0x70000u) {
++    case 0x00000u: return BR_VB;
++    case 0x10000u: return BR_IB;
++    case 0x40000u: return BR_TEXTURE;
++    case 0x50000u: return BR_SURFACE;
++    default: return BR_OTHER;
++    }
++}
++
++static int blockres_busy(uint32_t res, uint32_t common, unsigned type)
++{
++    if (common & 0x780000u) return 1;
++    if (type == BR_SURFACE) {
++        uint32_t parent = MEM32(res + 0x14u);
++        return blockres_header_valid(parent) && (MEM32(parent) & 0x780000u);
++    }
++    return 0;
++}
++
++static int blockres_vb_state(uint32_t res)
++{
++    const BlockResLock *lock = s_blockres_lock;
++    if (!lock || lock->resource != res || lock->block_esp != g_esp ||
++        MEM32(g_esp) != 0x0036B208u || !lock->size) return BR_UNKNOWN;
++    /* GetData (0x36CCF0) sets the contiguous alias bit. SizeToLock refers to
++     * the requested interval. VB creation allocates a 12-byte header with
++     * Common/Data/Lock and never saves the allocation size there. */
++    uint32_t data = MEM32(res + 4u) | 0x80000000u;
++    if (data <= 0x80000000u || data >= 0x84000000u ||
++        lock->offset >= 0x84000000u - data ||
++        lock->size > 0x84000000u - data - lock->offset) return BR_UNKNOWN;
++    return xbox_BlockResLastUse(data + lock->offset, lock->size);
++}
++
++static int blockres_push_idle(void)
++{
++    uint32_t device = MEM32(0x00379C30u);
++    if (device < 0x00010000u || device > 0x04000000u - 0x2308u ||
++        MEM32(0x00379C60u) || (MEM8(device + 0xCu) & 4u)) return 0;
++    uint32_t cursor = MEM32(device);
++    uint32_t submitted = MEM32(device + 0x18u);
++    /* The original VB lock can append NV097_INVALIDATE_VERTEX_CACHE before
++     * entering this wrapper. Accept a short suffix only if every word belongs
++     * to complete invalidations, starting at an idle decoder's packet boundary. */
++    uint32_t extra = cursor - submitted;
++    if (submitted < 0x80000000u || cursor > 0x84000000u ||
++        extra > 128u || (extra & 7u) ||
++        !xbox_BlockResPushIdle(MEM32(device + 0x2304u), submitted)) return 0;
++    for (uint32_t at = submitted; at != cursor; at += 8u)
++        if (MEM32(at) != 0x00041710u || MEM32(at + 4u) != 0) return 0;
++    return 1;
++}
++
++typedef struct {
++    unsigned calls, busy, executed, pending, unknown, avoidable, skipped;
++    LONGLONG ticks;
++} BlockResCount;
++static RECOMP_TLS BlockResCount s_blockres_count[BR_TYPES];
++static RECOMP_TLS LARGE_INTEGER s_blockres_first, s_blockres_frequency;
++
++static void blockres_record(unsigned type, int busy, int state, int avoidable, int skipped,
++                            LARGE_INTEGER before, LARGE_INTEGER after, LONGLONG ticks)
++{
++    BlockResCount *count = &s_blockres_count[type];
++    ++count->calls;
++    count->busy += busy;
++    count->executed += busy && state == BR_EXECUTED;
++    count->pending += busy && state == BR_PENDING;
++    count->unknown += busy && state == BR_UNKNOWN;
++    count->avoidable += avoidable;
++    count->skipped += skipped;
++    count->ticks += ticks;
++
++    if (!s_blockres_frequency.QuadPart) QueryPerformanceFrequency(&s_blockres_frequency);
++    if (!s_blockres_first.QuadPart) s_blockres_first = before;
++    LONGLONG window = after.QuadPart - s_blockres_first.QuadPart;
++    if (window < s_blockres_frequency.QuadPart) return;
++
++    const double ms = 1000.0 / (double)s_blockres_frequency.QuadPart;
++    char groups[BR_TYPES][96];
++    BlockResCount total = { 0 };
++    for (unsigned i = 0; i < BR_TYPES; ++i) {
++        const BlockResCount *row = &s_blockres_count[i];
++        snprintf(groups[i], sizeof(groups[i]), "%u/%u/%u/%.2f/%u", row->calls, row->busy,
++                 row->calls - row->busy, row->ticks * ms, row->avoidable);
++        total.calls += row->calls;
++        total.busy += row->busy;
++        total.executed += row->executed;
++        total.pending += row->pending;
++        total.unknown += row->unknown;
++        total.avoidable += row->avoidable;
++        total.skipped += row->skipped;
++        total.ticks += row->ticks;
++        s_blockres_count[i] = (BlockResCount){0};
++    }
++    fprintf(stderr, "  [BLOCKRES] tid %lu ventana_ms %.0f llamadas %u ocupadas %u libres %u original_ms %.2f"
++                    " ultima_ejecutada %u pendiente %u desconocida %u evitables %u omitidas %u"
++                    " | llamadas/ocupadas/libres/original_ms/evitables VB %s IB %s TEX %s SURF %s OTRO %s\n",
++            (unsigned long)GetCurrentThreadId(), window * ms, total.calls, total.busy,
++            total.calls - total.busy, total.ticks * ms, total.executed, total.pending,
++            total.unknown, total.avoidable, total.skipped,
++            groups[BR_VB], groups[BR_IB], groups[BR_TEXTURE], groups[BR_SURFACE], groups[BR_OTHER]);
++    s_blockres_first = after;
++}
+ #endif
+
+ void sub_0036B1D0(void)
+ {
+ #ifdef _WIN32
++    BlockResLock lock;
++    const BlockResLock *previous = NULL;
++    int with_range = blockres_options() && (MEM32(g_esp + 20u) & 0xA0u) == 0;
++    if (with_range) {
++        /* stdcall entry: VB, OffsetToLock, SizeToLock, ppbData, Flags.
++         * The generated lock saves two registers before pushing res and the
++         * return address for BlockOnResource. Keep ppbData in the original. */
++        lock = (BlockResLock){ MEM32(g_esp + 4u), MEM32(g_esp + 8u),
++                               MEM32(g_esp + 12u), g_esp - 16u };
++        previous = s_blockres_lock;
++        s_blockres_lock = &lock;
++    }
+     if (vbt_on()) {
+         LARGE_INTEGER before, after;
+         int block = (MEM32(g_esp + 20u) & 0xA0u) == 0;
+@@ -236,30 +394,61 @@ void sub_0036B1D0(void)
+         if (block) s_vbt.vb_block++; else s_vbt.vb_free++;
+         s_vbt.vb_time += after.QuadPart - before.QuadPart;
+         vbt_report(after);
+-        return;
++    } else {
++        obiwan_vblock_orig();
+     }
+-#endif
++    if (with_range) s_blockres_lock = previous;
++#else
+     obiwan_vblock_orig();
++#endif
+ }
+
+ void sub_003708B0(void)
+ {
+     obiwan_note_lock(0x3708B0u);
+ #ifdef _WIN32
+-    if (vbt_on()) {
+-        LARGE_INTEGER before, after;
+-        LONGLONG d;
+-        QueryPerformanceCounter(&before);
++    int options = blockres_options();
++    int timing = vbt_on();
++    int diag = options & BR_DIAG;
++    int busy = 0, state = BR_UNKNOWN, avoidable = 0, skip = 0;
++    unsigned type = BR_OTHER;
++    uint32_t res = 0;
++    if (options) {
++        res = MEM32(g_esp + 4u);
++        if (blockres_header_valid(res)) {
++            uint32_t common = MEM32(res);
++            type = blockres_type(common);
++            busy = blockres_busy(res, common, type);
++            if (busy && type == BR_VB) {
++                state = blockres_vb_state(res);
++                avoidable = state == BR_EXECUTED && blockres_push_idle();
++                skip = avoidable && (options & BR_LASTUSE);
++            }
++        }
++    }
++    LARGE_INTEGER before, after;
++    if (timing || diag) QueryPerformanceCounter(&before);
++    if (skip) {
++        /* Preserve the original busy-VB path's Lock write and stdcall ret 4.
++         * The generated outer lock still writes ppbData and performs ret 20. */
++        MEM32(res + 8u) = 0;
++        g_esp += 8u;
++    } else {
+         obiwan_blockres_orig();
++    }
++    if (timing || diag) {
+         QueryPerformanceCounter(&after);
+-        d = after.QuadPart - before.QuadPart;
+-        if (s_vbt.in_vb) { s_vbt.br_vb++; s_vbt.br_vb_time += d; }
+-        else { s_vbt.br_other++; s_vbt.br_other_time += d; }
+-        if (d > s_vbt.br_peak) s_vbt.br_peak = d;
+-        return;
++        LONGLONG d = after.QuadPart - before.QuadPart;
++        if (timing) {
++            if (s_vbt.in_vb) { s_vbt.br_vb++; s_vbt.br_vb_time += d; }
++            else { s_vbt.br_other++; s_vbt.br_other_time += d; }
++            if (d > s_vbt.br_peak) s_vbt.br_peak = d;
++        }
++        if (diag) blockres_record(type, busy, state, avoidable, skip, before, after, skip ? 0 : d);
+     }
+-#endif
++#else
+     obiwan_blockres_orig();
++#endif
+ }
+
+ void sub_003711E0(void)

@@ -2583,6 +2583,143 @@ static void nv2a_pb_exec_inline_(const uint32_t *w, uint32_t n)
     s_gpu.inline_count += n;
 }
 static int s_mhist_on = -1;
+
+/* BLOCKRES tracker. One producer (the TT executor), one or more observers.
+ * Publish a draw's page stamps before it reads guest vertices and complete the
+ * sequence only after the renderer has consumed them. Its D3D11 batches own
+ * their uploaded bytes by then, even if the host draw is still batched. */
+#define BLOCKRES_PAGE_SHIFT 12u
+#define BLOCKRES_WINDOW_PAGES (XBOX_CONTIG_SIZE >> BLOCKRES_PAGE_SHIFT)
+enum { BLOCKRES_VERTEX, BLOCKRES_INDEX_PAYLOAD };
+enum { BLOCKRES_UNKNOWN, BLOCKRES_EXECUTED, BLOCKRES_PENDING };
+static volatile LONG64 s_blockres_last[2][2 * BLOCKRES_WINDOW_PAGES];
+static volatile LONG64 s_blockres_started, s_blockres_executed;
+static uint64_t s_blockres_draw;
+
+static int blockres_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *diag = getenv("RECOMP_BLOCKRES_DIAG");
+        const char *lastuse = getenv("RECOMP_BLOCKRES_LASTUSE");
+        enabled = (diag && strcmp(diag, "1") == 0) ||
+                  (lastuse && strcmp(lastuse, "1") == 0);
+    }
+    return enabled;
+}
+
+static void blockres_begin_draw(void)
+{
+    if (blockres_enabled())
+        s_blockres_draw = (uint64_t)InterlockedIncrement64(&s_blockres_started);
+}
+
+static void blockres_finish_draw(void)
+{
+    if (s_blockres_draw) {
+        InterlockedExchange64(&s_blockres_executed, (LONG64)s_blockres_draw);
+        s_blockres_draw = 0;
+    }
+}
+
+static uint64_t blockres_load(volatile LONG64 *value)
+{
+    return (uint64_t)InterlockedCompareExchange64(value, 0, 0);
+}
+
+static int blockres_pages(uint64_t at, uint64_t bytes, uint32_t *first, uint32_t *last)
+{
+    uint64_t base = at >= XBOX_CONTIG_BASE ? XBOX_CONTIG_BASE : 0;
+    uint32_t bank = base ? BLOCKRES_WINDOW_PAGES : 0;
+    uint64_t offset = at - base;
+    if (!bytes || offset >= XBOX_CONTIG_SIZE || bytes > XBOX_CONTIG_SIZE - offset ||
+        !tt_guest_span_valid(at, (size_t)bytes)) return 0;
+    *first = bank + (uint32_t)(offset >> BLOCKRES_PAGE_SHIFT);
+    *last = bank + (uint32_t)((offset + bytes - 1) >> BLOCKRES_PAGE_SHIFT);
+    return 1;
+}
+
+static void blockres_mark(unsigned source, uint64_t at, uint64_t bytes)
+{
+    uint32_t first, last;
+    if (!blockres_pages(at, bytes, &first, &last)) return;
+    for (uint32_t p = first; p <= last; ++p) {
+        volatile LONG64 *stamp = &s_blockres_last[source][p];
+        if ((uint64_t)*stamp != s_blockres_draw)
+            InterlockedExchange64(stamp, (LONG64)s_blockres_draw);
+    }
+}
+
+static void blockres_note_index_words(const uint32_t *words, uint32_t count)
+{
+    if (s_blockres_draw) {
+        /* The guest IB has already been copied by the XDK. Only the live
+         * packet's address is available here, and scalar parameters have
+         * no pointer. Keep these pages separate from vertex array pages. */
+        uintptr_t at = (uintptr_t)words - (uintptr_t)xbox_GetMemoryOffset();
+        blockres_mark(BLOCKRES_INDEX_PAYLOAD, at, (uint64_t)count * sizeof(*words));
+    }
+}
+
+static void blockres_note_vertex_ranges(void)
+{
+    uint32_t lo = UINT32_MAX, hi = 0;
+    for (uint32_t i = 0; i < s_gpu.idx_count; ++i) {
+        uint32_t index = s_gpu.idx[i];
+        if (index < lo) lo = index;
+        if (index > hi) hi = index;
+    }
+    for (unsigned i = 0; i < NV_VERTEX_ATTRS; ++i) {
+        const VertexAttr *attr = &s_gpu.attr[i];
+        unsigned bytes = vertex_attribute_bytes(attr);
+        if (!attr->offset || !attr->size || !attr->stride || !bytes) continue;
+        /* Include stride gaps. The raw D3D11 path can copy a whole span. */
+        blockres_mark(BLOCKRES_VERTEX, (uint64_t)attr->offset + (uint64_t)lo * attr->stride,
+                      (uint64_t)(hi - lo) * attr->stride + bytes);
+    }
+}
+
+static int blockres_read_state(unsigned source, uint32_t at, uint32_t bytes)
+{
+    uint32_t first, last;
+    int unknown = 0;
+    if (!blockres_pages(at, bytes, &first, &last)) return BLOCKRES_UNKNOWN;
+    uint64_t executed = blockres_load(&s_blockres_executed);
+    for (uint32_t p = first; p <= last; ++p) {
+        uint64_t stamp = blockres_load(&s_blockres_last[source][p]);
+        if (stamp > executed) return BLOCKRES_PENDING;
+        if (!stamp) unknown = 1;
+    }
+    return unknown ? BLOCKRES_UNKNOWN : BLOCKRES_EXECUTED;
+}
+
+int xbox_BlockResLastUse(uint32_t at, uint32_t bytes)
+{
+    return blockres_read_state(BLOCKRES_VERTEX, at, bytes);
+}
+
+int xbox_BlockResPushIdle(uint32_t user, uint32_t submitted)
+{
+    extern volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset);
+    extern int nv2a_pb_dma_walk(void);
+    extern uint32_t nv2a_pb_seg_pend_bytes(uint32_t va);
+    volatile uint32_t *put = xbox_Nv2aRegPtr(0x800040u);
+    volatile uint32_t *get = xbox_Nv2aRegPtr(0x800044u);
+    uint32_t phys = submitted - XBOX_CONTIG_BASE;
+    if (phys >= XBOX_CONTIG_SIZE || (phys & 3u) || !put || !get ||
+        (uintptr_t)xbox_GetMemoryOffset() + user + 0x40u != (uintptr_t)put ||
+        *put != phys || *get != phys) return 0;
+    /* GET can reach PUT between BEGIN and END or at a split packet. The
+     * segment decoder publishes GET after saving its partial packet state.
+     * The DMA decoder does not expose that state, so leave it to the XDK. */
+    MemoryBarrier();
+    uint64_t started = blockres_load(&s_blockres_started);
+    return started && started == blockres_load(&s_blockres_executed) &&
+           !nv2a_pb_dma_walk() && !nv2a_pb_seg_pend_bytes(submitted) &&
+           *get == phys && *put == phys;
+}
+/* End BLOCKRES tracker. */
+
 /* (1.9.5) A recorded method run (nv2a_pb_scan.c): word i of it is the
  * method's i-th (the same method each time when it does not increment); at
  * is where this piece starts in the run (a run can wrap the ring). */
@@ -2603,6 +2740,7 @@ void nv2a_pb_exec_block(uint32_t hdr, const uint32_t *w, uint32_t n, uint32_t at
         if (s_gpu.prim) {
             uint32_t k = s_gpu.idx_count, room = k <= NV_MAX_INDICES ? (NV_MAX_INDICES - k) / 2 : 0, m = n < room ? n : room;
             uint32_t *d = &s_gpu.idx[k];
+            blockres_note_index_words(w, m);
             for (i = 0; i < m; i++) { d[2 * i] = w[i] & 0xFFFFu; d[2 * i + 1] = w[i] >> 16; }
             s_gpu.idx_count = k + 2 * m;
         }
@@ -2699,6 +2837,7 @@ int tt_pb_exec_stream(uint32_t method, const uint32_t *words, uint32_t count, in
         if (s_gpu.prim) {
             uint32_t room = NV_MAX_INDICES - s_gpu.idx_count;
             uint32_t n = count < room ? count : room;
+            blockres_note_index_words(words, n);
             rt_copy(s_gpu.idx + s_gpu.idx_count, words, (size_t)n * sizeof(*words));
             s_gpu.idx_count += n;
         }
@@ -2856,6 +2995,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 
     case NV097_SET_BEGIN_END:
         if (param) {
+            blockres_begin_draw();
             sw3d_zeta_sync();
             s_gpu.prim = param;
             s_gpu.idx_count = 0;
@@ -2877,11 +3017,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             } else if (s_gpu.inline_count) {
                 draw_inline_array();
             } else {
+                if (s_blockres_draw && s_gpu.idx_count) blockres_note_vertex_ranges();
                 draw_primitive();
             }
             s_gpu.prim = 0;
             s_gpu.inline_count = 0;
             s_gpu.imm_count = 0;
+            blockres_finish_draw();
         }
         break;
 

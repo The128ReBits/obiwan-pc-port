@@ -437,20 +437,35 @@ static void ft_frame(void)
 void nv2a_gpu_tt_present(void)
 {
     uint32_t done = s_gpu.drawn_offset ? s_gpu.drawn_offset : s_gpu.color_offset;
+    uint32_t base = dma_resolve(done), pitch = s_gpu.pitch & 0xFFFFu;
+    static int prefer_color_draw = -1;
+    int from_color_draw = 0;
     cap_on_flip();
     g_nv2a_flips++;
     unsigned frame = g_present_n;
     { extern void xbox_MaxShadowsOnFlip(void); xbox_MaxShadowsOnFlip(); }   /* (Claude completo-8) RECOMP_MAXSHADOWS */
     { extern void xbox_FpsClampOnFlip(void); xbox_FpsClampOnFlip(); }   /* (Claude completo-9) RECOMP_FPSCLAMP */
-    if (s_gpu.pitch && done)
-        gpu_present(dma_resolve(done), s_gpu.pitch & 0xFFFF);
+    if (prefer_color_draw < 0) prefer_color_draw = xbox_RecompFix("PRESENT_COLOR_DRAW");
+    if (prefer_color_draw) {
+        gpu_mb_flush(); /* Reports the last merged draw only once it has been submitted. */
+        if (g_present_draw_pitch) {
+            base = g_present_draw_base;
+            pitch = g_present_draw_pitch;
+            from_color_draw = 1;
+        }
+    }
+    /* A flip without colour geometry can still be a CPU-written movie or loading screen. */
+    g_present_draw_base = g_present_draw_pitch = 0;
+    if (from_color_draw || (done && s_gpu.pitch))
+        gpu_present(base, pitch);
     {   /* (Claude completo-8) RECOMP_FLIP_LOG=1 (a measure, off by default):
          * one line per flip -- draws since the last one, the surface drawn,
          * the one now bound, and whether a frame reached the window. */
         static int fl = -1; static uint32_t d0;
         if (fl < 0) fl = getenv("RECOMP_FLIP_LOG") != NULL;
-        if (fl) fprintf(stderr, "  [FLIPLOG] present %u draws %u done %08X color %08X shown %d\n",
-                        frame, s_gpu.draws - d0, done, s_gpu.color_offset, g_present_n != frame);
+        if (fl) fprintf(stderr, "  [FLIPLOG] present %u draws %u done %08X color %08X shown %d base %08X pitch %u rgb_draw %d\n",
+                        frame, s_gpu.draws - d0, done, s_gpu.color_offset, g_present_n != frame,
+                        base, pitch, from_color_draw);
         d0 = s_gpu.draws;
     }
     if (g_present_n == frame) return;

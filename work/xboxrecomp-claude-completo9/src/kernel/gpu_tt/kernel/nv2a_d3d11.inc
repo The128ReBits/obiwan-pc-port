@@ -1720,6 +1720,10 @@ static UINT gpu_upload(ID3D11Buffer **buf, UINT *cap, UINT *pos, UINT bind, cons
 /* The colour and zeta targets the title has bound, made current. */
 static GSurf *g_cur_rt, *g_cur_ds;
 
+/* Keep the address and pitch from the draw that wrote the visible channels.
+ * The pending flip can already have a different render target and pitch bound. */
+static uint32_t g_present_draw_base, g_present_draw_pitch;
+
 static void gsurf_mark_written(GSurf *s)
 {
     s->rw = ++g_wr_clock;
@@ -1730,7 +1734,13 @@ static void gsurf_mark_written(GSurf *s)
  * texture binder uses this order to select overlapping colour/depth views. */
 static void gpu_record_draw_writes(void)
 {
-    if (s_3d.color_mask) gsurf_mark_written(g_cur_rt);
+    if (s_3d.color_mask) {
+        gsurf_mark_written(g_cur_rt);
+        if (s_3d.color_mask & 0x00010101u) {
+            g_present_draw_base = g_cur_rt->base;
+            g_present_draw_pitch = s_gpu.pitch & 0xFFFFu;
+        }
+    }
     if (!g_cur_ds) return;
     if (s_3d.depth_test && s_3d.depth_mask) {
         g_cur_ds->depth_scale = gpu_depth_scale();

@@ -32,6 +32,15 @@ void obiwan_GpuCpuLocked_none(uint32_t common, uint32_t data, uint32_t why)
 #ifdef _MSC_VER
 #pragma comment(linker, "/alternatename:xbox_GpuCpuLocked=obiwan_GpuCpuLocked_none")
 #endif
+
+static int obiwan_try_kickoff(uint32_t device, uint32_t target, uint32_t user)
+{
+    uint32_t mmio = MEM32(MEM32(0x379C30u) + 0x2308u);
+    if (!xbox_ObiWanSubmitPushbuffer(mmio + 0x100410u, user + 0x40u, target & 0x03FFFFFFu))
+        return 0;
+    MEM32(device + 0x18u) = target;
+    return 1;
+}
 #endif
 
 /* The standalone PFB flush orders writes to already published commands.
@@ -63,9 +72,7 @@ void sub_00370460(void)
         uint32_t target = (MEM8(device + 0xCu) & 4u) ?
                            MEM32(device + 0x400u) : MEM32(device);
         uint32_t user = MEM32(device + 0x2304u);
-        uint32_t mmio = MEM32(MEM32(0x379C30u) + 0x2308u);
-        if (xbox_ObiWanSubmitPushbuffer(mmio + 0x100410u, user + 0x40u, target & 0x03FFFFFFu)) {
-            MEM32(device + 0x18u) = target;
+        if (obiwan_try_kickoff(device, target, user)) {
             g_edx = device;
             g_eax = user;
             g_esp += 4;
@@ -222,12 +229,20 @@ static void vbt_report(LARGE_INTEGER now)
     s_vbt.first = now;
 }
 
-enum { BR_DIAG = 1, BR_LASTUSE = 2 };
+enum { BR_DIAG = 1, BR_LASTUSE = 2, BR_SNAPSHOT = 4 };
 enum { BR_UNKNOWN, BR_EXECUTED, BR_PENDING }; /* xbox_BlockResLastUse */
 enum { BR_VB, BR_IB, BR_TEXTURE, BR_SURFACE, BR_OTHER, BR_TYPES };
 int xbox_BlockResLastUse(uint32_t at, uint32_t bytes);
 int xbox_BlockResPushIdle(uint32_t user, uint32_t submitted);
 uint32_t xbox_ContiguousBlockSize(uint32_t va);
+/* Keep these result codes in step with the TT engine's BlockResSnapshot API. */
+enum {
+    BRS_MODE, BRS_OK, BRS_DEVICE, BRS_RANGE, BRS_PENDING, BRS_THREAD,
+    BRS_CURSOR, BRS_SEGMENT, BRS_NO_DRAW, BRS_POOL, BRS_KICK, BRS_COUNT
+};
+int xbox_BlockResSnapshot(uint32_t at, uint32_t bytes, uint32_t user,
+                          uint32_t first, uint32_t limit, uint32_t submitted, uint32_t target,
+                          uint32_t device, int (*kick)(uint32_t, uint32_t), uint32_t *peak);
 
 /* A patched game also links against an older MSVC engine, conservatively. */
 #ifdef _MSC_VER
@@ -239,6 +254,15 @@ int obiwan_BlockResUnavailable(uint32_t a, uint32_t b)
 #pragma comment(linker, "/alternatename:xbox_BlockResLastUse=obiwan_BlockResUnavailable")
 #pragma comment(linker, "/alternatename:xbox_BlockResPushIdle=obiwan_BlockResUnavailable")
 #pragma comment(linker, "/alternatename:xbox_ContiguousBlockSize=obiwan_BlockResUnavailable")
+int obiwan_BlockResSnapshot_none(uint32_t at, uint32_t bytes, uint32_t user,
+                                 uint32_t first, uint32_t limit, uint32_t submitted, uint32_t target,
+                                 uint32_t device, int (*kick)(uint32_t, uint32_t), uint32_t *peak)
+{
+    (void)at; (void)bytes; (void)user; (void)first; (void)limit; (void)submitted; (void)target;
+    (void)device; (void)kick; (void)peak;
+    return BRS_MODE;
+}
+#pragma comment(linker, "/alternatename:xbox_BlockResSnapshot=obiwan_BlockResSnapshot_none")
 #endif
 
 typedef struct {
@@ -252,8 +276,10 @@ static int blockres_options(void)
     if (config < 0) {
         const char *diag = getenv("RECOMP_BLOCKRES_DIAG");
         const char *lastuse = getenv("RECOMP_BLOCKRES_LASTUSE");
+        const char *snapshot = getenv("RECOMP_BLOCKRES_SNAPSHOT");
         config = ((diag && diag[0] == '1' && !diag[1]) ? BR_DIAG : 0) |
-                 ((lastuse && lastuse[0] == '1' && !lastuse[1]) ? BR_LASTUSE : 0);
+                 ((lastuse && lastuse[0] == '1' && !lastuse[1]) ? BR_LASTUSE : 0) |
+                 ((snapshot && snapshot[0] == '1' && !snapshot[1]) ? BR_SNAPSHOT : 0);
     }
     return config;
 }
@@ -288,7 +314,7 @@ static int blockres_busy(uint32_t res, uint32_t common, unsigned type)
 enum { BRU_NOLOCK, BRU_RES, BRU_ESP, BRU_RET, BRU_SIZE0, BRU_RANGE, BRU_STAMP, BRU_IDLE, BRU_N };
 static RECOMP_TLS unsigned s_blockres_why[BRU_N];
 
-static int blockres_vb_state(uint32_t res)
+static int blockres_vb_state(uint32_t res, uint32_t *at, uint32_t *bytes)
 {
     const BlockResLock *lock = s_blockres_lock;
     int why = !lock ? BRU_NOLOCK : lock->resource != res ? BRU_RES :
@@ -309,14 +335,42 @@ static int blockres_vb_state(uint32_t res)
         if (!size || size > 0x40000u) { ++s_blockres_why[BRU_SIZE0]; return BR_UNKNOWN; }
     }
     if (size > 0x84000000u - data - lock->offset) { ++s_blockres_why[BRU_RANGE]; return BR_UNKNOWN; }
-    int state = xbox_BlockResLastUse(data + lock->offset, size);
+    *at = data + lock->offset;
+    *bytes = size;
+    int state = xbox_BlockResLastUse(*at, size);
     if (state == BR_UNKNOWN) ++s_blockres_why[BRU_STAMP];
     return state;
 }
 
+static RECOMP_TLS unsigned s_snapshot_result[BRS_COUNT];
+static RECOMP_TLS uint64_t s_snapshot_bytes;
+static RECOMP_TLS uint32_t s_snapshot_peak;
+
+static int blockres_kick(uint32_t device, uint32_t target)
+{
+    return obiwan_try_kickoff(device, target, MEM32(device + 0x2304u));
+}
+
+static int blockres_try_snapshot(uint32_t at, uint32_t bytes, int state, uint32_t *peak)
+{
+    if (state == BR_PENDING) return BRS_PENDING;
+    if (!bytes || bytes > 0x40000u ||
+        (s_blockres_lock->size && bytes > xbox_ContiguousBlockSize(at))) return BRS_RANGE;
+    uint32_t device = MEM32(0x00379C30u);
+    if (device < 0x00010000u || device > 0x04000000u - 0x230Cu ||
+        MEM32(0x00379C60u) || (MEM8(device + 0xCu) & 4u)) return BRS_DEVICE;
+    /* MakeSpace (0x3706A0) uses +0x10 as the JUMP target and +0x14 as
+     * the end of the ring. KickOff uses +0x18 as the last submitted cursor. */
+    uint32_t first = MEM32(device + 0x10u), limit = MEM32(device + 0x14u);
+    if (limit <= first || limit - first > xbox_ContiguousBlockSize(first)) return BRS_RANGE;
+    return xbox_BlockResSnapshot(at, bytes, MEM32(device + 0x2304u), first, limit,
+                                 MEM32(device + 0x18u), MEM32(device), device,
+                                 blockres_kick, peak);
+}
+
 /* (Claude) Why the push was not idle: device/flags, unsubmitted bytes in
  * the game's buffer, engine PUT/GET or draws, a non-invalidate suffix. */
-enum { BRP_DEV, BRP_EXTRA, BRP_ENGINE, BRP_SUFFIX, BRP_N };
+enum { BRP_DEV, BRP_EXTRA, BRP_ENGINE, BRP_SUFFIX, BRP_WRAP, BRP_N };
 static RECOMP_TLS unsigned s_push_why[BRP_N];
 static RECOMP_TLS uint64_t s_push_extra_sum;
 
@@ -327,11 +381,12 @@ static int blockres_push_idle(void)
         MEM32(0x00379C60u) || (MEM8(device + 0xCu) & 4u)) { ++s_push_why[BRP_DEV]; return 0; }
     uint32_t cursor = MEM32(device);
     uint32_t submitted = MEM32(device + 0x18u);
-    if (cursor - submitted > 128u) { ++s_push_why[BRP_EXTRA]; s_push_extra_sum += cursor - submitted; }
+    uint32_t extra = cursor - submitted;
+    if (cursor < submitted) ++s_push_why[BRP_WRAP];
+    else if (extra > 128u) { ++s_push_why[BRP_EXTRA]; s_push_extra_sum += extra; }
     /* The original VB lock can append NV097_INVALIDATE_VERTEX_CACHE before
      * entering this wrapper. Accept a short suffix only if every word belongs
      * to complete invalidations, starting at an idle decoder's packet boundary. */
-    uint32_t extra = cursor - submitted;
     if (submitted < 0x80000000u || cursor > 0x84000000u ||
         extra > 128u || (extra & 7u) ||
         !xbox_BlockResPushIdle(MEM32(device + 0x2304u), submitted)) {
@@ -392,13 +447,25 @@ static void blockres_record(unsigned type, int busy, int state, int avoidable, i
             total.calls - total.busy, total.ticks * ms, total.executed, total.pending,
             total.unknown, total.avoidable, total.skipped,
             groups[BR_VB], groups[BR_IB], groups[BR_TEXTURE], groups[BR_SURFACE], groups[BR_OTHER]);
-    fprintf(stderr, "  [BLOCKRES] desconocida_por sin_lock %u recurso %u esp %u ret %u size0 %u rango %u sello %u | ocupadas_con_push_inactivo %u | push_no_inactivo dev %u sin_enviar %u (media %llu B) motor %u sufijo %u\n",
+    fprintf(stderr, "  [BLOCKRES] desconocida_por sin_lock %u recurso %u esp %u ret %u size0 %u rango %u sello %u | ocupadas_con_push_inactivo %u | push_no_inactivo dev %u sin_enviar %u (media %llu B) motor %u sufijo %u vueltas %u\n",
             s_blockres_why[BRU_NOLOCK], s_blockres_why[BRU_RES], s_blockres_why[BRU_ESP],
             s_blockres_why[BRU_RET], s_blockres_why[BRU_SIZE0], s_blockres_why[BRU_RANGE],
             s_blockres_why[BRU_STAMP], s_blockres_why[BRU_IDLE],
             s_push_why[BRP_DEV], s_push_why[BRP_EXTRA],
             (unsigned long long)(s_push_why[BRP_EXTRA] ? s_push_extra_sum / s_push_why[BRP_EXTRA] : 0),
-            s_push_why[BRP_ENGINE], s_push_why[BRP_SUFFIX]);
+            s_push_why[BRP_ENGINE], s_push_why[BRP_SUFFIX], s_push_why[BRP_WRAP]);
+    if (blockres_options() & BR_SNAPSHOT) {
+        fprintf(stderr, "  [BLOCKRES] snapshot aceptadas %u rechazadas modo %u dispositivo %u rango %u"
+                        " pendiente %u ejecutor %u cursor %u segmento %u sin_draw %u pool %u envio %u"
+                        " | copia_B_s %.0f pico_pool_B %u\n",
+                s_snapshot_result[BRS_OK], s_snapshot_result[BRS_MODE], s_snapshot_result[BRS_DEVICE],
+                s_snapshot_result[BRS_RANGE], s_snapshot_result[BRS_PENDING], s_snapshot_result[BRS_THREAD],
+                s_snapshot_result[BRS_CURSOR], s_snapshot_result[BRS_SEGMENT], s_snapshot_result[BRS_NO_DRAW],
+                s_snapshot_result[BRS_POOL], s_snapshot_result[BRS_KICK],
+                1000.0 * s_snapshot_bytes / (window * ms), s_snapshot_peak);
+        memset(s_snapshot_result, 0, sizeof(s_snapshot_result));
+        s_snapshot_bytes = 0;
+    }
     memset(s_blockres_why, 0, sizeof(s_blockres_why));
     memset(s_push_why, 0, sizeof(s_push_why));
     s_push_extra_sum = 0;
@@ -450,7 +517,7 @@ void sub_003708B0(void)
     int diag = options & BR_DIAG;
     int busy = 0, state = BR_UNKNOWN, avoidable = 0, skip = 0;
     unsigned type = BR_OTHER;
-    uint32_t res = 0;
+    uint32_t res = 0, at = 0, bytes = 0;
     if (options) {
         res = MEM32(g_esp + 4u);
         if (blockres_header_valid(res)) {
@@ -458,16 +525,32 @@ void sub_003708B0(void)
             type = blockres_type(common);
             busy = blockres_busy(res, common, type);
             if (busy && type == BR_VB) {
-                state = blockres_vb_state(res);
-                int idle = (diag || state == BR_EXECUTED) && blockres_push_idle();
+                state = blockres_vb_state(res, &at, &bytes);
+                int idle = (diag || ((options & BR_LASTUSE) && state == BR_EXECUTED)) &&
+                           blockres_push_idle();
                 if (diag && idle) ++s_blockres_why[BRU_IDLE];
                 avoidable = state == BR_EXECUTED && idle;
                 skip = avoidable && (options & BR_LASTUSE);
             }
         }
     }
-    LARGE_INTEGER before, after;
+    LARGE_INTEGER before, original_before, after;
     if (timing || diag) QueryPerformanceCounter(&before);
+    if (timing || diag) original_before = before;
+    if (!skip && busy && type == BR_VB && (options & BR_SNAPSHOT)) {
+        uint32_t peak = 0;
+        int result = blockres_try_snapshot(at, bytes, state, &peak);
+        skip = result == BRS_OK;
+        if (diag) {
+            ++s_snapshot_result[result];
+            if (skip) {
+                s_snapshot_bytes += bytes;
+                s_snapshot_peak = peak;
+            } else {
+                QueryPerformanceCounter(&original_before);
+            }
+        }
+    }
     if (skip) {
         /* Preserve the original busy-VB path's Lock write and stdcall ret 4.
          * The generated outer lock still writes ppbData and performs ret 20. */
@@ -484,7 +567,8 @@ void sub_003708B0(void)
             else { s_vbt.br_other++; s_vbt.br_other_time += d; }
             if (d > s_vbt.br_peak) s_vbt.br_peak = d;
         }
-        if (diag) blockres_record(type, busy, state, avoidable, skip, before, after, skip ? 0 : d);
+        if (diag) blockres_record(type, busy, state, avoidable, skip, before, after,
+                                  skip ? 0 : after.QuadPart - original_before.QuadPart);
     }
 #else
     obiwan_blockres_orig();

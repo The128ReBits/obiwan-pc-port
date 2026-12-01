@@ -16,6 +16,7 @@ if errorlevel 1 exit /b 1
 set "RECOMP_VBLOCK_TIMING=1"
 set "RECOMP_BLOCKRES_DIAG="
 set "RECOMP_BLOCKRES_LASTUSE="
+set "RECOMP_BLOCKRES_SNAPSHOT="
 ".build\blockres.exe" off
 if errorlevel 1 exit /b 1
 set "RECOMP_BLOCKRES_DIAG=1"
@@ -27,4 +28,8 @@ set "RECOMP_BLOCKRES_LASTUSE=1"
 if errorlevel 1 exit /b 1
 set "RECOMP_BLOCKRES_DIAG=1"
 ".build\blockres.exe" both
+if errorlevel 1 exit /b 1
+set "RECOMP_BLOCKRES_LASTUSE="
+set "RECOMP_BLOCKRES_SNAPSHOT=1"
+".build\blockres.exe" snapshot
 exit /b %errorlevel%

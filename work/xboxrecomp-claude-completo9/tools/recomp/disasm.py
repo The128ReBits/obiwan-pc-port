@@ -49,6 +49,7 @@ COND_JUMPS = frozenset({
     "jbe", "ja", "jnae", "jna", "js", "jns", "jp", "jnp",
     "jl", "jge", "jle", "jg", "jcxz", "jecxz",
 }) | LOOP_JUMPS
+BRANCHES = COND_JUMPS | {"jmp"}
 
 
 @dataclass
@@ -89,7 +90,7 @@ class Instruction:
 
     @property
     def is_branch(self):
-        return self.is_jump or self.is_cond_jump
+        return self.mnemonic in BRANCHES
 
     @property
     def is_terminator(self):
@@ -217,22 +218,26 @@ def _init_reg_names(cs):
             _reg_names[i] = name
 
 
-def _parse_operand(cs, cs_op, insn_obj):
+def _reg_name(cs, reg):
+    name = _reg_names.get(reg)
+    return name if name is not None else cs.reg_name(reg)
+
+
+def _parse_operand(cs_op):
     """Convert a Capstone operand to our Operand dataclass."""
     if cs_op.type == CS_OP_IMM:
         return Operand(type="imm", imm=cs_op.imm & 0xFFFFFFFF)
     elif cs_op.type == CS_OP_MEM:
-        base = _reg_names.get(cs_op.mem.base) if cs_op.mem.base else None
-        index = _reg_names.get(cs_op.mem.index) if cs_op.mem.index else None
+        mem = cs_op.mem
+        disp = mem.disp
         return Operand(
             type="mem",
-            mem_base=base,
-            mem_index=index,
-            mem_scale=cs_op.mem.scale,
-            mem_disp=cs_op.mem.disp & 0xFFFFFFFF if cs_op.mem.disp >= 0 else cs_op.mem.disp,
+            mem_base=_reg_names.get(mem.base) if mem.base else None,
+            mem_index=_reg_names.get(mem.index) if mem.index else None,
+            mem_scale=mem.scale,
+            mem_disp=disp & 0xFFFFFFFF if disp >= 0 else disp,
             mem_size=cs_op.size,
-            mem_seg=(_reg_names.get(cs_op.mem.segment)
-                     if getattr(cs_op.mem, "segment", 0) else None),
+            mem_seg=_reg_names.get(getattr(mem, "segment", 0)),
         )
     else:
         # Register operand
@@ -264,28 +269,25 @@ class Disassembler:
             ops = []
         try:
             _, written = cs_insn.regs_access()
-            insn.regs_written = [
-                _reg_names.get(reg, self._cs.reg_name(reg))
-                for reg in written
-                if _reg_names.get(reg, self._cs.reg_name(reg))
-            ]
+            insn.regs_written = [name for reg in written
+                                 if (name := _reg_name(self._cs, reg))]
         except Exception:
             insn.regs_written = []
         for cs_op in ops:
-            op = _parse_operand(self._cs, cs_op, cs_insn)
+            op = _parse_operand(cs_op)
             insn.operands.append(op)
 
-            if cs_op.type == CS_OP_IMM:
-                val = cs_op.imm & 0xFFFFFFFF
+            if op.type == "imm":
+                val = op.imm
                 insn.imm_values.append(val)
                 if insn.is_call:
                     insn.call_target = val
                 elif insn.is_branch:
                     insn.jump_target = val
-            elif cs_op.type == CS_OP_MEM:
+            elif op.type == "mem":
                 if (cs_op.mem.base == 0 and cs_op.mem.index == 0
-                        and cs_op.mem.disp != 0):
-                    insn.memory_refs.append(cs_op.mem.disp & 0xFFFFFFFF)
+                        and op.mem_disp != 0):
+                    insn.memory_refs.append(op.mem_disp & 0xFFFFFFFF)
 
         return insn
 

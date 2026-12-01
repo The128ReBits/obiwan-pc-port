@@ -863,6 +863,7 @@ class DisasmEngine:
         call_ends = {insn.end_address for insn in decoded if insn.is_call}
         branch_targets = {insn.jump_target for insn in decoded if insn.is_branch}
         branch_targets.update(arms)
+        invalid_groups = {CS_GRP_INT, CS_GRP_IRET, CS_GRP_PRIVILEGE}
         end = lower
         exits = backward = False
         for insn in decoded:
@@ -875,24 +876,29 @@ class DisasmEngine:
                     and insn.address not in branch_targets):
                 exits = True
                 continue
-            if (set(insn.groups) & {CS_GRP_INT, CS_GRP_IRET, CS_GRP_PRIVILEGE}
-                    or insn.mnemonic.split()[-1] in (
+            if (not invalid_groups.isdisjoint(insn.groups)
+                    or insn.mnemonic.rsplit(None, 1)[-1] in (
                         "ud2", "ud0", "ud1", "retf", "in", "out",
                         "insb", "insw", "insd", "outsb", "outsw", "outsd")):
                 return False
             if insn.is_ret or insn.address in indirect_tails:
                 exits = True
                 continue
-            edges = []
-            if insn.is_branch:
-                edges = ([insn.jump_target] if insn.jump_target is not None
-                         else tables.get(insn.address, []))
-                if not edges:
+            if not insn.is_branch:
+                # Ordinary fallthrough must land inside this body. It cannot
+                # be a tail or a backward edge.
+                if end not in starts:
                     return False
-            if not insn.is_jump:
-                edges = [*edges, insn.end_address]
+                continue
+            edges = ([insn.jump_target] if insn.jump_target is not None
+                     else tables.get(insn.address))
+            if not edges:
+                return False
+            if not insn.is_jump and end not in starts and end not in edges:
+                edges = [*edges, end]
             for edge in edges:
                 if edge in starts:
+                    backward |= edge <= insn.address
                     continue
                 if ((edge in tail_targets or edge in additional_tails)
                         and (edge == insn.jump_target or insn.address in tables)):
@@ -907,7 +913,6 @@ class DisasmEngine:
                     exits = True
                     continue
                 return False
-            backward |= any(edge in starts and edge <= insn.address for edge in edges)
         if require_entry_frame:
             saved = {insn.op_str for insn in decoded if insn.mnemonic == "push"}
             restored = {insn.op_str for insn in decoded if insn.mnemonic == "pop"}

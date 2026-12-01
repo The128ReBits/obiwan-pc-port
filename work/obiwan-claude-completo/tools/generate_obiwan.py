@@ -9,7 +9,7 @@ WORK=ROOT/'build/obiwan-analysis'
 GEN=ROOT/'src/recomp/gen'
 
 # Rounded estimates for the USA disc on the release test machine.
-STAGE_ESTIMATES = {'parse': 1, 'disasm': 420, 'identify': 10, 'abi': 7, 'generate': 330}
+STAGE_ESTIMATES = {'parse': 1, 'disasm': 255, 'identify': 10, 'abi': 7, 'generate': 330}
 
 
 def install_progress(stage, start, estimate):

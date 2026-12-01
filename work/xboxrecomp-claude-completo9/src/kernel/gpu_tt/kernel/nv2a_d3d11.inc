@@ -290,7 +290,30 @@ static uint64_t g_wr_clock;
 extern volatile uint32_t g_pb_runs;
 #define GSURF_MAX 48
 static GSurf g_surf[GSURF_MAX];
+static uint64_t g_surf_by_base[256];
 static uint64_t g_clock;
+
+_Static_assert(GSURF_MAX <= 64, "render target index needs one bit per slot");
+
+/* Sparse buckets avoid scanning all render targets when binding ordinary
+ * textures. A bucket can contain several views and colliding base addresses. */
+static uint64_t *gsurf_bucket(uint32_t base)
+{
+    uint32_t hash = (base ^ (base >> 16)) * 0x9E3779B1u;
+    return &g_surf_by_base[hash >> 24];
+}
+
+static GSurf *gsurf_next(uint64_t *slots)
+{
+#ifdef _MSC_VER
+    unsigned long i;
+    _BitScanForward64(&i, *slots);
+#else
+    unsigned i = (unsigned)__builtin_ctzll(*slots);
+#endif
+    *slots &= *slots - 1;
+    return &g_surf[i];
+}
 
 /* (Claude completo-9, Codex tarea 11) RECOMP_FIX_GPU_SURFACE_BOUNDS. SA_05 and L05_7 died with
  * 0xC0000005 at host 0x84010000 -- the first byte after the contiguous view -- inside a system
@@ -394,6 +417,7 @@ static void gpu_copy_scaled(ID3D11ShaderResourceView *srv, uint32_t uw, uint32_t
 
 static void gsurf_free(GSurf *s)
 {
+    if (s->tex) *gsurf_bucket(s->base) &= ~(UINT64_C(1) << (s - g_surf));
     if (s->rtv) ID3D11RenderTargetView_Release(s->rtv);
     if (s->dsv) ID3D11DepthStencilView_Release(s->dsv);
     if (s->mtex) {
@@ -575,10 +599,12 @@ static void gsurf_ms_drop(GSurf *s)
 
 static GSurf *gsurf_find(uint32_t base, int depth)
 {
-    int i;
-    for (i = 0; i < GSURF_MAX; i++)
-        if (g_surf[i].tex && g_surf[i].base == base && (depth < 0 || (int)g_surf[i].is_depth == depth))
-            return &g_surf[i];
+    uint64_t slots = *gsurf_bucket(base);
+    while (slots) {
+        GSurf *s = gsurf_next(&slots);
+        if (s->base == base && (depth < 0 || (int)s->is_depth == depth))
+            return s;
+    }
     return NULL;
 }
 
@@ -770,6 +796,7 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth)
         }
         ID3D11Texture2D_Release(keep);
     }
+    *gsurf_bucket(base) |= UINT64_C(1) << (s - g_surf);
     if (cache_entry) *cache_entry = s;
     return s;
 
@@ -2139,7 +2166,6 @@ static GSurf *gpu_surface_for_texture(const Texture *t, int *is_depth)
      * A8R8G8B8: the shadow's silhouette). The one drawn into last is what
      * memory holds. */
     GSurf *s = NULL;
-    int i;
     /* Which was last WRITTEN, not last bound: a pass that binds this memory
      * as its zeta with depth writes off (or as a colour target it then only
      * clears the depth of) leaves what the memory holds alone. Choosing by
@@ -2147,9 +2173,10 @@ static GSurf *gpu_surface_for_texture(const Texture *t, int *is_depth)
      * out as broken wedges and stripes much of the time. */
     static int old = -1;
     if (old < 0) old = getenv("RECOMP_SURF_OLDWR") ? 1 : 0;
-    for (i = 0; i < GSURF_MAX; i++)
-        if (g_surf[i].tex && g_surf[i].base == off) {
-            GSurf *c = &g_surf[i];
+    uint64_t slots = *gsurf_bucket(off);
+    while (slots) {
+        GSurf *c = gsurf_next(&slots);
+        if (c->base == off) {
             /* the main depth buffer (640x480) and the shadow pass's zeta
              * (256x256) share one address: a texture of the one's size reads
              * that one, whichever was written last */
@@ -2157,11 +2184,15 @@ static GSurf *gpu_surface_for_texture(const Texture *t, int *is_depth)
             if (!s) s = c;
             else if (old ? c->wr > s->wr : (cm != sm ? cm : (c->rw > s->rw || (c->rw == s->rw && c->wr > s->wr)))) s = c;
         }
+    }
     if (!s) return NULL;
     if (gpu_cached_option(8)) {   /* testing: where the old choice (by binding) differs */
         GSurf *o = NULL;
-        for (i = 0; i < GSURF_MAX; i++)
-            if (g_surf[i].tex && g_surf[i].base == off && (!o || g_surf[i].wr > o->wr)) o = &g_surf[i];
+        slots = *gsurf_bucket(off);
+        while (slots) {
+            GSurf *c = gsurf_next(&slots);
+            if (c->base == off && (!o || c->wr > o->wr)) o = c;
+        }
         if (o != s) {
             static uint32_t bases[16], cnt[16]; int q;
             for (q = 0; q < 16 && bases[q] && bases[q] != off; q++) {}

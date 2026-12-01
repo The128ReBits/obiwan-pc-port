@@ -31,7 +31,7 @@ endif()
 # generated partitions contain overlapping entry points.
 set(_wrapped_symbols
   sub_0002F7A0 sub_00118540 sub_00036750 sub_0007F550
-  LoadProfileSavegame sub_00370460 sub_00062AB0)
+  LoadProfileSavegame sub_00370460 sub_00062AB0 sub_0036B1D0)
 list(JOIN _wrapped_symbols "|" _wrapped_pattern)
 foreach(_g IN LISTS GENERATED)
   file(STRINGS "${_g}" _wrapped_body REGEX "^void (${_wrapped_pattern})\\(void\\)$")
@@ -82,6 +82,7 @@ function(obiwan_force_include_gen _sub _hdr _what)
 endfunction()
 obiwan_force_include_gen(LoadProfileSavegame "${CMAKE_CURRENT_SOURCE_DIR}/src/desbloqueo_gen.h" "profile savegame load")
 obiwan_force_include_gen(sub_00370460 "${CMAKE_CURRENT_SOURCE_DIR}/src/submit_gpu_gen.h" "NV2A pushbuffer submission")
+obiwan_force_include_gen(sub_0036B1D0 "${CMAKE_CURRENT_SOURCE_DIR}/src/submit_gpu_gen.h" "D3D vertex buffer lock")
 obiwan_force_include_gen(sub_00062AB0 "${CMAKE_CURRENT_SOURCE_DIR}/src/sombras_gen.h" "shadow caster draw")
 if(MSVC AND DEFINED ENV{OBIWAN_BUILD_PYTHON} AND NOT "$ENV{RECOMP_FIX_BUILD_SPLIT}" STREQUAL "0")
   set(_chunk "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen/recomp_0048.c")

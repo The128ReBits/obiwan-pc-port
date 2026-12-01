@@ -27,4 +27,9 @@ void obiwan_lock2d_orig(void);
 #define OBIWAN_LOCK2D_void obiwan_lock2d_orig(void)
 #define OBIWAN_LOCK2D_ (sub_003711E0)()
 #define sub_003711E0(arg) OBIWAN_LOCK2D_##arg
+void sub_0036B1D0(void);
+void obiwan_vblock_orig(void);
+#define OBIWAN_VBLOCK_void obiwan_vblock_orig(void)
+#define OBIWAN_VBLOCK_ (sub_0036B1D0)()
+#define sub_0036B1D0(arg) OBIWAN_VBLOCK_##arg
 #endif

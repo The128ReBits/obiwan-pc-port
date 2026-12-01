@@ -56,11 +56,11 @@ texturas y superficies. Todos los cambios de esta sección pasaron pruebas aisla
 
 | Nivel | Síntoma | Qué se sabe | Qué falta |
 |---|---|---|---|
-| **Jin'ha `L02_1a` (bloqueante)** | al avanzar, la escena 3D queda azul o negra con el HUD visible [R] | 446 volcados negros y 14 azules de 1200. Se corrigieron el orden entre vistas equivalentes (`defeeff`) y la selección por el último dibujo con escritura RGB (`0b3676e`). También se conserva el color al ampliar un target (`a5423a2`). | repetir el tramo de Daniel con la misma cámara y el nuevo motor. Comparar `PRESENT_COLOR_DRAW=0` y `GROW_SURFACE_COLOR=0` en pasadas separadas. |
+| **Jin'ha `L02_1a` (bloqueante)** | al avanzar, la escena 3D queda azul o negra con el HUD visible [R] | 446 volcados negros y 14 azules de 1200 en la tanda histórica. En el vídeo del 1 de diciembre, 1.392 de 5.581 fotogramas tienen el centro negro y HUD visible. El nuevo código usa la dirección de pantalla del XDK si la vista recibió RGB en ese intercambio. También corrige copias entre vistas y tiras de efectos panorámicos. | Comprobado con superficies sintéticas. Queda el tramo de Daniel con la misma cámara y `RECOMP_RENDER_TRACE` para identificar la ruta de cada ráfaga. |
 | Escape `L02_4` | parpadeo ocasional | las 180 capturas anteriores comprueban los triángulos rojos. La selección de color y la conservación del target con MSAA pasaron pruebas aisladas. | repetir con la misma cámara y MSAA. Comparar `GROW_SURFACE_COLOR=0` y revisar órdenes en frames contiguos. Referencias en `barrier-flicker-fxaa/msaa/off`. |
 | Jin'ha `L02_1a` | losa translúcida vertical en el agua [R] | sale con y sin `FF_GPU`; parece el reflejo de un tronco | probar `RECOMP_FIX_CUBE_REFLECT=0` o comparar con la Xbox |
 | Jin'ha `L02_1a` | bloques pálidos sin textura y fps de 115 a 55–75 [R] | solo con `FF_GPU=1` y simulación a 1000; con los valores del jugador, 120 fps estables | ver si la simulación a 1000 basta para causarlos |
-| Sombras | solo la de Obi-Wan con el valor por defecto (`sombras_personajes` = 1) | es lo que hace la consola: el juego registra `r_maxshadows` = 1 y solo la sombra más cercana a la cámara se dibuja (`xbox_MaxShadowsOnFlip`, `kernel_bridge.c`); el ajuste llega a 16 | decidir si el port sube el valor por defecto y probar el coste |
+| Sombras | Daniel sigue viendo solo la de Obi-Wan con el ajuste a 16 | el log confirma que el límite llegó a la cvar. El juego exige `CastShadows` y un modelo antes de contar al personaje. Se corrigen extensión del mapa, selección de profundidad y conservación del stencil al caer a una muestra. | Medir mapas muestreados y verificar visualmente los personajes en el nivel. |
 | Jin'ha `L02_1a` | cascada verde o pixelada (Obi Comp #7) | material en `release-visual-jinha`, `waterfall-capture-a` | mismo ángulo; ver si falla la textura, el shader o la composición |
 | Theed `L01_1` | escena blanca o azul hacia los 20 s (pruebas de panorámica) | capturas en `release-visual-theed` a 4K | repetir el recorrido original |
 | Naboo `L03_6a` | borde duro del agua frente a la escalera | la ruta del cubemap se ejecuta | F12 en ese punto |
@@ -83,6 +83,10 @@ texturas y superficies. Todos los cambios de esta sección pasaron pruebas aisla
 - La espera ocurre en `003708B0`, que mira si el recurso está activo. Si lo está, espera en `00370913` la marca más
   reciente del dispositivo; si no, en `00370925` la marca del propio recurso. Bloquear vértices (`0036B1D0`) entra en
   esa ruta según los flags.
+- Ahora hay un camino corto para las marcas satisfechas con la misma aritmética modular. Los lotes pueden
+  continuar tras órdenes vacías y conservan sus vértices y constantes. Se quitaron 16 MiB de tabla auxiliar
+  para el anillo habitual y su copia temporal. Los ensayos de C y Direct3D comprueban resultados y orden.
+  Queda pendiente medir los FPS del menú y del combate en una partida.
 - Idea segura: copiar vértices e índices **al publicar** y registrar dependencias por recurso. Hay que respetar
   semáforos, lecturas, invalidación de caché, la vuelta del búfer y el orden de la cola. Adelantar `GET` o dar por
   hecha una marca sin esa garantía corrompe la imagen.

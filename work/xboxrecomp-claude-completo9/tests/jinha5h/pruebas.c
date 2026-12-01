@@ -51,6 +51,7 @@ volatile uint32_t g_nv2a_last_swap;
 const char *recomp_cgetenv(const char *name)
 {
     if (!strcmp(name, "RECOMP_STAGE_PROBE")) return test_stage_option;
+    if (!strcmp(name, "RECOMP_GSURF_KEEP_EPOCH")) return getenv(name);
     if (test_stage_option && !strcmp(name, "RECOMP_SURF_SYNC_RUN")) return "1";
     return NULL;
 }
@@ -367,6 +368,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "aliadas")) test_aliases();
     else if (!strcmp(argv[1], "orden")) test_order();
     else if (!strcmp(argv[1], "presion")) test_pressure();
+    else if (!strcmp(argv[1], "presion_epoch")) test_pressure_keep_epoch();
     else if (!strcmp(argv[1], "sonda")) test_stage_probe((unsigned)atoi(argv[4]));
     else CHECK(0);
     if (!test_stage_option)

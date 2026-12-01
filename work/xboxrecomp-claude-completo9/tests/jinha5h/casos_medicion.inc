@@ -168,3 +168,42 @@ static void test_pressure(void)
             upload_marker & 0xFFFFFFu);
     }
 }
+
+/* (Claude) The same pressure with RECOMP_GSURF_KEEP_EPOCH=1 (set by
+ * probar_presion.cmd for this case): the world drawn this frame survives
+ * 1 + casters + effects > GSURF_MAX, the extra targets are still made, and
+ * the next epoch falls back to plain LRU. */
+static void test_pressure_keep_epoch(void)
+{
+    static const unsigned caster_counts[] = {1, 4, 16};
+    const char *e = getenv("RECOMP_GSURF_KEEP_EPOCH");
+    CHECK(e && e[0] == '1');
+    g_rsx = g_rsy = 2.0f;
+    for (unsigned c = 0; c < ARRAYSIZE(caster_counts); ++c) {
+        unsigned casters = caster_counts[c], effects;
+        reset_surfaces();
+        color_state(SCREEN, WIDTH, HEIGHT, PITCH, 1);
+        GSurf *world = clear_rgb(BLACK);
+        draw_geometry(world, GREEN, NULL);
+        uint64_t world_id = world->allocation_id;
+        CHECK(world->rgb_frame == g_rgb_epoch);
+        for (unsigned draw = 0; draw < casters * 3; ++draw) {
+            GSurf *zeta = gsurf_get(dma_resolve(0x800000 + (draw % casters) * 0x40000), 256, 256, 1, 1);
+            CHECK(zeta && zeta->is_depth);
+            gsurf_mark_written(zeta);
+        }
+        for (effects = 0; effects < GSURF_MAX + 8; ++effects)
+            CHECK(gsurf_get(dma_resolve(0x1000000 + effects * 0x10000), 128, 128, 0, 1));
+        CHECK(world->allocation_id == world_id && world->tex);
+        CHECK(gsurf_find(dma_resolve(SCREEN), 0) == world);
+        CHECK(texture_pixel(world->tex, 640, 480) == GREEN);
+        CHECK(texture_pixel(world->tex, 128, 128) == GREEN);
+        /* Next frame: the world is no longer current, plain LRU may take it. */
+        ++g_rgb_epoch;
+        for (unsigned more = 0; more < GSURF_MAX; ++more)
+            CHECK(gsurf_get(dma_resolve(0x2000000 + more * 0x10000), 128, 128, 0, 1));
+        CHECK(world->allocation_id != world_id || !world->tex || world->base != dma_resolve(SCREEN));
+        printf("PASS d-epoch: %u casters, %u effect targets -> %u distinct, world kept (center %06X), "
+               "LRU again next epoch\n", casters, effects, 1 + casters + effects, GREEN);
+    }
+}

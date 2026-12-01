@@ -763,6 +763,30 @@ static GSurf *gsurf_find_target(uint32_t base, uint32_t w, uint32_t h, uint32_t 
             (candidate->tex && (*victim)->tex && candidate->used < (*victim)->used))
             *victim = candidate;
     }
+    /* (Claude, Jin'ha 5 h) RECOMP_GSURF_KEEP_EPOCH=1, a candidate, off by
+     * default. Codex's offline test d (tests/jinha5h) shows plain LRU
+     * evicting the colour target the world was drawn to in this very frame
+     * when a frame asks for a 49th distinct surface (shadow zetas + effect
+     * targets); the recreated view comes back from guest RAM, black at the
+     * centre. With this on, the victim skips colour surfaces written in the
+     * current epoch, unless every slot holds one (then plain LRU, as now). */
+    if (*victim && (*victim)->tex && !(*victim)->is_depth && (*victim)->rgb_frame == g_rgb_epoch) {
+        static int keep_epoch = -1;
+        if (keep_epoch < 0) {
+            const char *e = getenv("RECOMP_GSURF_KEEP_EPOCH");
+            keep_epoch = e && e[0] == '1';
+            if (keep_epoch) fprintf(stderr, "[FIX] RECOMP_GSURF_KEEP_EPOCH on (candidate, Jin'ha)\n");
+        }
+        if (keep_epoch) {
+            GSurf *alt = NULL;
+            for (int i = 0; i < GSURF_MAX; i++) {
+                GSurf *c = &g_surf[i];
+                if (!c->tex || (!c->is_depth && c->rgb_frame == g_rgb_epoch)) continue;
+                if (!alt || c->used < alt->used) alt = c;
+            }
+            if (alt) *victim = alt;
+        }
+    }
     return NULL;
 }
 

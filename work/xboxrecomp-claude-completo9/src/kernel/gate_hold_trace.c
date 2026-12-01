@@ -19,7 +19,9 @@
  * the first frames and look for the ones every sample repeats. dbghelp is
  * not thread-safe; RECOMP_PROF=1 also uses it from its own thread, so prefer
  * running the two measures separately. */
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #include <dbghelp.h>
 #include <stdint.h>

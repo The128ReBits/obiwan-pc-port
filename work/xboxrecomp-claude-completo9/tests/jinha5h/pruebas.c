@@ -52,6 +52,7 @@ const char *recomp_cgetenv(const char *name)
 {
     if (!strcmp(name, "RECOMP_STAGE_PROBE")) return test_stage_option;
     if (!strcmp(name, "RECOMP_GSURF_KEEP_EPOCH")) return getenv(name);
+    if (!strcmp(name, "RECOMP_SYNC_KEEP_DRAWN") || !strcmp(name, "RECOMP_SYNC_NEED_LOCK")) return getenv(name);
     if (test_stage_option && !strcmp(name, "RECOMP_SURF_SYNC_RUN")) return "1";
     return NULL;
 }

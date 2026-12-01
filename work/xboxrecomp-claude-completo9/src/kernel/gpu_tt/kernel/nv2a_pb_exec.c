@@ -521,7 +521,7 @@ enum {
 };
 enum { BLOCKRES_UNKNOWN, BLOCKRES_EXECUTED, BLOCKRES_PENDING };
 typedef struct {
-    uint32_t at, bytes, last_end, pool_offset;
+    uint32_t at, bytes, last_end, pool_offset, from;
     uint64_t pool_end;
 } BlockResSnapshot;
 static SRWLOCK s_snapshot_lock = SRWLOCK_INIT;
@@ -531,7 +531,7 @@ static uint32_t s_snapshot_next_put, s_snapshot_first, s_snapshot_limit;
 static unsigned s_snapshot_head, s_snapshot_count;
 static int s_snapshot_open, s_snapshot_reading, s_snapshot_wrap;
 static uint64_t s_snapshot_read, s_snapshot_write;
-static uint32_t s_snapshot_highwater;
+static uint32_t s_snapshot_highwater, s_snapshot_stale;
 static BlockResSnapshot s_snapshots[BR_SNAPSHOT_SLOTS];
 __declspec(align(16)) static uint8_t s_snapshot_pool[BR_SNAPSHOT_POOL];
 int xbox_BlockResLastUse(uint32_t at, uint32_t bytes);
@@ -562,11 +562,44 @@ static void blockres_snapshot_begin(void)
     ReleaseSRWLockExclusive(&s_snapshot_lock);
 }
 
+static void blockres_snapshot_drop_stale(void);
+
 static void blockres_snapshot_end_enter(void)
 {
     if (!blockres_snapshot_enabled()) return;
     AcquireSRWLockExclusive(&s_snapshot_lock);
+    if (s_snapshot_count) blockres_snapshot_drop_stale();
     s_snapshot_reading = s_snapshot_count != 0;
+}
+
+/* (Claude, Jin'ha 5 h) Ring distance from a to b in the pushbuffer that held
+ * the snapshots (offsets from XBOX_CONTIG_BASE, like GET). */
+static uint32_t blockres_snapshot_dist(uint32_t a, uint32_t b)
+{
+    uint32_t size = s_snapshot_limit - s_snapshot_first;
+    return b >= a ? b - a : size - (a - b);
+}
+
+/* (Claude, Jin'ha 5 h) Safety net: the snapshots chain without gaps, so while
+ * the oldest one is live GET sits between the previous copy's last END and its
+ * own. GET anywhere else means the executor skipped that END (segment
+ * dropped, reset): release the copy instead of feeding old vertices forever. */
+static void blockres_snapshot_drop_stale(void)
+{
+    while (s_snapshot_count) {
+        const BlockResSnapshot *oldest = &s_snapshots[s_snapshot_head];
+        uint32_t get = *s_snapshot_get;
+        if (blockres_snapshot_dist(oldest->from, get) <= blockres_snapshot_dist(oldest->from, oldest->last_end))
+            break;
+        s_snapshot_read = oldest->pool_end;
+        s_snapshot_head = (s_snapshot_head + 1u) % BR_SNAPSHOT_SLOTS;
+        s_snapshot_stale++;
+        if (s_snapshot_stale <= 4u)
+            fprintf(stderr, "  [BLOCKRES] snapshot %08X+%u released: GET %08X left its window %08X..%08X\n",
+                    oldest->at, oldest->bytes, get, oldest->from, oldest->last_end);
+        if (!--s_snapshot_count)
+            s_snapshot_read = s_snapshot_write = 0;
+    }
 }
 
 static void blockres_snapshot_end_leave(void)
@@ -670,7 +703,11 @@ static int blockres_snapshot_submit(uint32_t at, uint32_t bytes, uint32_t first,
     if (!kick(device, target)) return BR_SNAP_KICK;
     memcpy(s_snapshot_pool + pool_offset, mem + at, bytes);
     unsigned slot = (s_snapshot_head + s_snapshot_count) % BR_SNAPSHOT_SLOTS;
-    s_snapshots[slot] = (BlockResSnapshot){at, bytes, last_end, pool_offset, end};
+    /* GET's window while this copy is the oldest: from the previous copy's
+     * last END (or the cursor, when none is live) up to its own. */
+    uint32_t from = s_snapshot_count
+        ? s_snapshots[(s_snapshot_head + s_snapshot_count - 1u) % BR_SNAPSHOT_SLOTS].last_end : prior;
+    s_snapshots[slot] = (BlockResSnapshot){at, bytes, last_end, pool_offset, from, end};
     ++s_snapshot_count;
     s_snapshot_write = end;
     s_snapshot_next_put = target;

@@ -1044,7 +1044,10 @@ static void gsurf_sync_from_mem(GSurf *s)
             int drawn = s->rw != s->sync_rw;
             int drawn_now = drawn && s->rgb_frame == g_rgb_epoch && s->rgb_write >= s->sync_rw;
             int locked = gsurf_cpu_locked(s);
-            int keep = (keep_drawn > 0 && drawn_now) || (need_lock > 0 && !locked);
+            /* NEED_LOCK only guards pixels the GPU drew since the last sync: a surface
+             * it never drew on (a movie or loading screen the CPU paints) has
+             * nothing to lose, so the CPU's picture goes up even without a lock. */
+            int keep = (keep_drawn > 0 && drawn_now) || (need_lock > 0 && !locked && drawn);
             if (trace) {
                 static unsigned lines;
                 if (lines++ < 400)
@@ -1058,7 +1061,7 @@ static void gsurf_sync_from_mem(GSurf *s)
                 g_slow_sync_n++;
             }
             if (gpu_diag_timers()) { QueryPerformanceCounter(&q1); g_slow_sync_t += q1.QuadPart - q0.QuadPart; }
-            if (keep && need_lock > 0 && !locked) return;   /* wait for a lock; recheck next frame */
+            if (keep && need_lock > 0 && !locked && drawn) return;   /* wait for a lock; recheck next frame */
             s->mem_sum = sum;
             s->lock_seq = g_cpu_lock_seq;
             if (keep) { s->sync_rw = s->rw; return; }

@@ -16,7 +16,8 @@ if errorlevel 1 exit /b 1
 set "RECOMP_VBLOCK_TIMING=1"
 set "RECOMP_BLOCKRES_DIAG="
 set "RECOMP_BLOCKRES_LASTUSE="
-set "RECOMP_BLOCKRES_SNAPSHOT="
+rem (Claude, Jin'ha 5 h) the snapshot is on by default: the old modes turn it off
+set "RECOMP_BLOCKRES_SNAPSHOT=0"
 ".build\blockres.exe" off
 if errorlevel 1 exit /b 1
 set "RECOMP_BLOCKRES_DIAG=1"

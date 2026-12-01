@@ -17,17 +17,27 @@ static PFN_tt_D3DCompile s_d3dcompile;
 typedef HRESULT (WINAPI *PFN_tt_D3DCreateBlob)(SIZE_T, ID3DBlob **);
 static PFN_tt_D3DCreateBlob s_d3dcreateblob;
 static const char *s_d3dcompiler_name = "";
-static long long s_stall_shader_ticks, s_stall_compile_ticks;
-static unsigned s_stall_shader_misses;
+#ifdef _MSC_VER
+#define TT_SHADER_TLS __declspec(thread)
+#else
+#define TT_SHADER_TLS __thread
+#endif
+/* The render thread reports its own elapsed time. The background compiler
+ * can complete while the renderer takes and clears a frame's counters. */
+static TT_SHADER_TLS long long s_stall_shader_ticks, s_stall_compile_ticks;
+static TT_SHADER_TLS unsigned s_stall_shader_misses;
+#undef TT_SHADER_TLS
 
 static int tt_stall_trace_on(void)
 {
-    static int enabled = -1;
-    if (enabled < 0) {
+    static volatile LONG enabled = -1;
+    LONG mode = enabled;
+    if (mode < 0) {
         const char *value = getenv("RECOMP_FIX_GPU_STALL_TRACE");
-        enabled = value && value[0] == '1';
+        mode = value && value[0] == '1';
+        InterlockedCompareExchange(&enabled, mode, -1);
     }
-    return enabled;
+    return mode;
 }
 
 static long long tt_stall_clock(void)
@@ -37,14 +47,12 @@ static long long tt_stall_clock(void)
     return tick.QuadPart;
 }
 
-static int d3dcompiler_load(void)
+static BOOL CALLBACK d3dcompiler_initialize(PINIT_ONCE once, PVOID param, PVOID *context)
 {
-    static int tried;
     static const char *const dlls[] = { "d3dcompiler_47.dll", "d3dcompiler_46.dll", "d3dcompiler_45.dll",
                                         "d3dcompiler_44.dll", "d3dcompiler_43.dll" };
     int i;
-    if (tried) return s_d3dcompile != NULL;
-    tried = 1;
+    (void)once; (void)param; (void)context;
     for (i = 0; i < 5 && !s_d3dcompile; i++) {
         HMODULE m = LoadLibraryA(dlls[i]);
         if (m) {
@@ -56,7 +64,13 @@ static int d3dcompiler_load(void)
     if (!s_d3dcompile)
         fprintf(stderr, "  [D3D11] no HLSL compiler (d3dcompiler_47.dll or _43.dll); using the software renderer. "
                         "Installing the DirectX End-User Runtime gives one.\n");
-    return s_d3dcompile != NULL;
+    return TRUE;
+}
+
+static int d3dcompiler_load(void)
+{
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    return InitOnceExecuteOnce(&once, d3dcompiler_initialize, NULL, NULL) && s_d3dcompile != NULL;
 }
 
 /* (1.8) The compiled shaders are kept on disk (shadercache\ beside the game):
@@ -89,48 +103,52 @@ static int tt_sc_writable_dir(const wchar_t *dir)
     return 1;
 }
 
-static int tt_sc_path(unsigned long long key, wchar_t *out, size_t cap)
+static wchar_t s_shader_cache_dir[MAX_PATH + 16];
+static int s_shader_cache_ready;
+
+static BOOL CALLBACK tt_sc_initialize(PINIT_ONCE once, PVOID param, PVOID *context)
 {
-    static wchar_t dir[MAX_PATH + 16];
-    static int state;   /* 0 not tried, 1 ready, -1 off */
-    if (!state) {
-        const char *e = getenv("RECOMP_SHADER_CACHE");
-        const char *fix = getenv("RECOMP_FIX_SHADER_CACHE_PATH");
-        int fallback = !fix || fix[0] != '0';
-        DWORD n;
-        wchar_t *sl;
-        state = -1;
-        if (e && e[0] == '0') return 0;
-        if ((n = GetModuleFileNameW(NULL, dir, MAX_PATH)) > 0 && n < MAX_PATH) {
-            sl = wcsrchr(dir, L'\\');
-            if (sl) {
-                wcscpy(sl + 1, L"shadercache");
-                if (fallback) {
-                    if (tt_sc_writable_dir(dir)) state = 1;
-                } else {
-                    CreateDirectoryW(dir, NULL);
-                    if (GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES) state = 1;
-                }
-            }
-        }
-        if (state < 0 && fallback) {
-            const wchar_t *local = _wgetenv(L"LOCALAPPDATA");
-            if (local && *local && wcslen(local) + 32 < sizeof dir / sizeof dir[0]) {
-                wcscpy(dir, local);
-                wcscat(dir, L"\\ObiWanRecomp-dev");
+    const char *e = getenv("RECOMP_SHADER_CACHE");
+    const char *fix = getenv("RECOMP_FIX_SHADER_CACHE_PATH");
+    int fallback = !fix || fix[0] != '0';
+    wchar_t *dir = s_shader_cache_dir, *sl;
+    DWORD n;
+    (void)once; (void)param; (void)context;
+    if (e && e[0] == '0') return TRUE;
+    if ((n = GetModuleFileNameW(NULL, dir, MAX_PATH)) > 0 && n < MAX_PATH) {
+        sl = wcsrchr(dir, L'\\');
+        if (sl) {
+            wcscpy(sl + 1, L"shadercache");
+            if (fallback) s_shader_cache_ready = tt_sc_writable_dir(dir);
+            else {
                 CreateDirectoryW(dir, NULL);
-                wcscat(dir, L"\\shadercache");
-                if (tt_sc_writable_dir(dir)) state = 1;
+                s_shader_cache_ready = GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES;
             }
-        }
-        e = getenv("RECOMP_SHADER_CACHE_LOG");
-        if (e && e[0] == '1') {
-            if (state > 0) fprintf(stderr, "  [SHADERCACHE] directory %ls\n", dir);
-            else fprintf(stderr, "  [SHADERCACHE] no writable cache directory\n");
         }
     }
-    if (state < 0) return 0;
-    _snwprintf(out, cap, L"%ls\\%016llx.dxbc", dir, key);
+    if (!s_shader_cache_ready && fallback) {
+        const wchar_t *local = _wgetenv(L"LOCALAPPDATA");
+        if (local && *local && wcslen(local) + 32 < ARRAYSIZE(s_shader_cache_dir)) {
+            wcscpy(dir, local);
+            wcscat(dir, L"\\ObiWanRecomp-dev");
+            CreateDirectoryW(dir, NULL);
+            wcscat(dir, L"\\shadercache");
+            s_shader_cache_ready = tt_sc_writable_dir(dir);
+        }
+    }
+    e = getenv("RECOMP_SHADER_CACHE_LOG");
+    if (e && e[0] == '1') {
+        if (s_shader_cache_ready) fprintf(stderr, "  [SHADERCACHE] directory %ls\n", dir);
+        else fprintf(stderr, "  [SHADERCACHE] no writable cache directory\n");
+    }
+    return TRUE;
+}
+
+static int tt_sc_path(unsigned long long key, wchar_t *out, size_t cap)
+{
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    if (!InitOnceExecuteOnce(&once, tt_sc_initialize, NULL, NULL) || !s_shader_cache_ready) return 0;
+    _snwprintf(out, cap, L"%ls\\%016llx.dxbc", s_shader_cache_dir, key);
     out[cap - 1] = 0;
     return 1;
 }
@@ -139,7 +157,8 @@ static HRESULT tt_D3DCompile(LPCVOID src, SIZE_T n, LPCSTR name, const D3D_SHADE
 {
     unsigned long long key = 14695981039346656037ull;
     wchar_t path[MAX_PATH + 64];
-    static int log_cache = -1;
+    static volatile LONG log_mode = -1;
+    LONG log_cache = log_mode;
     LARGE_INTEGER start = {0};
     int cached;
     HRESULT hr;
@@ -148,6 +167,7 @@ static HRESULT tt_D3DCompile(LPCVOID src, SIZE_T n, LPCSTR name, const D3D_SHADE
     if (log_cache < 0) {
         const char *setting = getenv("RECOMP_SHADER_CACHE_LOG");
         log_cache = setting && setting[0] == '1';
+        InterlockedCompareExchange(&log_mode, log_cache, -1);
     }
     if (log_cache) QueryPerformanceCounter(&start);
     key = tt_sc_mix(key, defs && defs->Name ? "tt-sc2" : "tt-sc1", 6);

@@ -763,8 +763,8 @@ static GSurf *gsurf_find_target(uint32_t base, uint32_t w, uint32_t h, uint32_t 
             (candidate->tex && (*victim)->tex && candidate->used < (*victim)->used))
             *victim = candidate;
     }
-    /* (Claude, Jin'ha 5 h) RECOMP_GSURF_KEEP_EPOCH=1, a candidate, off by
-     * default. Codex's offline test d (tests/jinha5h) shows plain LRU
+    /* (Claude, Jin'ha 5 h) RECOMP_GSURF_KEEP_EPOCH, on by default (=0 off);
+     * Codex's offline test d (tests/jinha5h) shows plain LRU
      * evicting the colour target the world was drawn to in this very frame
      * when a frame asks for a 49th distinct surface (shadow zetas + effect
      * targets); the recreated view comes back from guest RAM, black at the
@@ -774,8 +774,8 @@ static GSurf *gsurf_find_target(uint32_t base, uint32_t w, uint32_t h, uint32_t 
         static int keep_epoch = -1;
         if (keep_epoch < 0) {
             const char *e = getenv("RECOMP_GSURF_KEEP_EPOCH");
-            keep_epoch = e && e[0] == '1';
-            if (keep_epoch) fprintf(stderr, "[FIX] RECOMP_GSURF_KEEP_EPOCH on (candidate, Jin'ha)\n");
+            keep_epoch = !(e && e[0] == '0');   /* on by default since 2026-12-01; =0 turns it off */
+            if (keep_epoch) fprintf(stderr, "[FIX] RECOMP_GSURF_KEEP_EPOCH on (default, Jin'ha)\n");
         }
         if (keep_epoch) {
             GSurf *alt = NULL;
@@ -1021,10 +1021,10 @@ static void gsurf_sync_from_mem(GSurf *s)
             const char *e = getenv("RECOMP_SURF_SYNC_TRACE");
             trace = e && *e && *e != '0';
         }
-        if (keep_drawn < 0) {   /* opt-in candidate: RecompFix switches default on */
+        if (keep_drawn < 0) {   /* on by default; RECOMP_SYNC_KEEP_DRAWN=0 turns it off */
             const char *e = getenv("RECOMP_SYNC_KEEP_DRAWN");
-            keep_drawn = e && e[0] == '1';
-            if (keep_drawn) fprintf(stderr, "[FIX] RECOMP_SYNC_KEEP_DRAWN on (candidate, Jin'ha)\n");
+            keep_drawn = !(e && e[0] == '0');   /* on by default since 2026-12-01; =0 turns it off */
+            if (keep_drawn) fprintf(stderr, "[FIX] RECOMP_SYNC_KEEP_DRAWN on (default, Jin'ha)\n");
         }
         if (need_lock < 0) {    /* opt-in candidate, Obi Comp's dirty epoch */
             const char *e = getenv("RECOMP_SYNC_NEED_LOCK");
@@ -1038,7 +1038,7 @@ static void gsurf_sync_from_mem(GSurf *s)
              * copy may hold pixels drawn since the last sync -- this frame's RGB
              * world -- which the upload replaces with the guest's stale bytes.
              * RECOMP_SURF_SYNC_TRACE=1 names each such upload. The candidate
-             * RECOMP_SYNC_KEEP_DRAWN=1 (off by default) keeps RGB drawn in the current flip
+             * RECOMP_SYNC_KEEP_DRAWN (on by default, =0 off) keeps RGB drawn in the current flip
              * (CPU pictures -- movies, loading screens -- reach the surface at
              * the first bind of a flip, before the GPU draws on it). */
             int drawn = s->rw != s->sync_rw;

@@ -279,7 +279,8 @@ static int blockres_options(void)
         const char *snapshot = getenv("RECOMP_BLOCKRES_SNAPSHOT");
         config = ((diag && diag[0] == '1' && !diag[1]) ? BR_DIAG : 0) |
                  ((lastuse && lastuse[0] == '1' && !lastuse[1]) ? BR_LASTUSE : 0) |
-                 ((snapshot && snapshot[0] == '1' && !snapshot[1]) ? BR_SNAPSHOT : 0);
+                 /* (Claude, Jin'ha 5 h) snapshot on by default; RECOMP_BLOCKRES_SNAPSHOT=0 turns it off */
+                 ((snapshot && snapshot[0] == '0' && !snapshot[1]) ? 0 : BR_SNAPSHOT);
     }
     return config;
 }

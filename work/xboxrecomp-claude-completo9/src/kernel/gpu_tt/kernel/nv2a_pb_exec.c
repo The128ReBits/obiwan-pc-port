@@ -545,7 +545,9 @@ static int blockres_snapshot_enabled(void)
     static int enabled = -1;
     if (enabled < 0) {
         const char *e = getenv("RECOMP_BLOCKRES_SNAPSHOT");
-        enabled = e && strcmp(e, "1") == 0 && xbox_RecompFix("PB_GET_LIVE");
+        /* (Claude, Jin'ha 5 h) On by default: menu p50 6.0-6.5 -> 4.7 ms in window 5.
+         * RECOMP_BLOCKRES_SNAPSHOT=0 turns it off. */
+        enabled = !(e && strcmp(e, "0") == 0) && xbox_RecompFix("PB_GET_LIVE");
         if (enabled) s_snapshot_wrap = xbox_RecompFix("PB_WRAP");
     }
     return enabled;
@@ -2872,7 +2874,7 @@ static int blockres_enabled(void)
         const char *snapshot = getenv("RECOMP_BLOCKRES_SNAPSHOT");
         enabled = (diag && strcmp(diag, "1") == 0) ||
                   (lastuse && strcmp(lastuse, "1") == 0) ||
-                  (snapshot && strcmp(snapshot, "1") == 0);
+                  !(snapshot && strcmp(snapshot, "0") == 0);   /* snapshot is on by default */
     }
     return enabled;
 }

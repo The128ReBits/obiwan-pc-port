@@ -1026,10 +1026,10 @@ static void gsurf_sync_from_mem(GSurf *s)
             keep_drawn = !(e && e[0] == '0');   /* on by default since 2026-12-01; =0 turns it off */
             if (keep_drawn) fprintf(stderr, "[FIX] RECOMP_SYNC_KEEP_DRAWN on (default, Jin'ha)\n");
         }
-        if (need_lock < 0) {    /* opt-in candidate, Obi Comp's dirty epoch */
+        if (need_lock < 0) {    /* Obi Comp's dirty epoch; on by default, RECOMP_SYNC_NEED_LOCK=0 turns it off */
             const char *e = getenv("RECOMP_SYNC_NEED_LOCK");
-            need_lock = e && e[0] == '1';
-            if (need_lock) fprintf(stderr, "[FIX] RECOMP_SYNC_NEED_LOCK on (candidate, Jin'ha)\n");
+            need_lock = !(e && e[0] == '0');   /* on by default since 2026-12-01 (Jin'ha flicker, E2) */
+            if (need_lock) fprintf(stderr, "[FIX] RECOMP_SYNC_NEED_LOCK on (default, Jin'ha)\n");
         }
         if (gpu_diag_timers()) QueryPerformanceCounter(&q0);
         sum = gpu_mem_sum(s->base, s->pitch * s->h);

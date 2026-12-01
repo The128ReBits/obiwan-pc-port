@@ -20,6 +20,15 @@ int xbox_ObiWanSubmitPushbuffer(uint32_t flush, uint32_t put_register, uint32_t 
 int xbox_ObiWanFlushCpuWrites(uint32_t flush, uint32_t *requested);
 int xbox_RecompFix(const char *name);
 void xbox_GpuCpuLocked(uint32_t common, uint32_t data, uint32_t why);
+/* An engine without the lock ring (an older xboxrecomp checkout) still links:
+ * MSVC takes this empty stub when the engine does not define the name. */
+void obiwan_GpuCpuLocked_none(uint32_t common, uint32_t data, uint32_t why)
+{
+    (void)common; (void)data; (void)why;
+}
+#ifdef _MSC_VER
+#pragma comment(linker, "/alternatename:xbox_GpuCpuLocked=obiwan_GpuCpuLocked_none")
+#endif
 #endif
 
 /* The standalone PFB flush orders writes to already published commands.

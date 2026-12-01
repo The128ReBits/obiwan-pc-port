@@ -434,6 +434,32 @@ static void ft_frame(void)
     if ((now.QuadPart - ft_win_t.QuadPart) * ft_ms >= 10000.0) ft_summary(now);
 }
 
+static uint32_t g_scanout_offset;
+
+/* The XDK's 0x300/0x304 handler sends this address to PCRTC_START.
+ * Consume it at the next FLIP_STALL, independently of the swap interval. */
+void nv2a_gpu_tt_scanout(uint32_t offset)
+{
+    offset &= 0x7FFFFFFFu;
+    g_scanout_offset = offset >= 0x1000u && offset < XBOX_CONTIG_SIZE && !(offset & 3u) ? offset : 0;
+}
+
+static GSurf *gsurf_scanout_view(uint32_t base)
+{
+    GSurf *chosen = NULL;
+    uint64_t slots = *gsurf_bucket(base);
+    while (slots) {
+        GSurf *s = gsurf_next(&slots);
+        /* Present samples a 640x480 guest picture. An offscreen view, an
+         * alpha-only write or the previous flip's RGB cannot establish it. */
+        if (s->is_depth || s->base != base || s->w < 640 || s->h < 480 ||
+            s->rgb_frame != g_rgb_epoch || !s->rgb_write || !s->rgb_pitch)
+            continue;
+        if (!chosen || s->rgb_write > chosen->rgb_write) chosen = s;
+    }
+    return chosen;
+}
+
 /* The frame the title just finished, to the window (from TT's FLIP_STALL). */
 void nv2a_gpu_tt_present(void)
 {
@@ -441,8 +467,12 @@ void nv2a_gpu_tt_present(void)
     uint32_t base = dma_resolve(done), pitch = s_gpu.pitch & 0xFFFFu;
     static int prefer_color_draw = -1;
     static int prefer_exact_view = -1;
+    static int prefer_scanout = -1;
     int from_color_draw = 0;
+    int from_scanout = 0;
     GSurf *view = NULL;
+    uint32_t scanout = g_scanout_offset;
+    g_scanout_offset = 0;
     cap_on_flip();
     g_nv2a_flips++;
     unsigned frame = g_present_n;
@@ -450,8 +480,18 @@ void nv2a_gpu_tt_present(void)
     { extern void xbox_FpsClampOnFlip(void); xbox_FpsClampOnFlip(); }   /* (Claude completo-9) RECOMP_FPSCLAMP */
     if (prefer_color_draw < 0) prefer_color_draw = xbox_RecompFix("PRESENT_COLOR_DRAW");
     if (prefer_exact_view < 0) prefer_exact_view = xbox_RecompFix("PRESENT_EXACT_VIEW");
-    if (prefer_color_draw) {
-        gpu_mb_flush(); /* Reports the last merged draw only once it has been submitted. */
+    if (prefer_scanout < 0) prefer_scanout = xbox_RecompFix("PRESENT_SCANOUT");
+    if (prefer_color_draw || (prefer_scanout && scanout))
+        gpu_mb_flush(); /* Report the merged RGB writes after submission. */
+    if (prefer_scanout && scanout) {
+        view = gsurf_scanout_view(dma_resolve(scanout));
+        if (view) {
+            base = view->base;
+            pitch = view->rgb_pitch;
+            from_scanout = 1;
+        }
+    }
+    if (prefer_color_draw && !from_scanout) {
         if (g_present_draw_pitch) {
             base = g_present_draw_base;
             pitch = g_present_draw_pitch;
@@ -464,16 +504,18 @@ void nv2a_gpu_tt_present(void)
     /* A flip without colour geometry can still be a CPU-written movie or loading screen. */
     g_present_draw_base = g_present_draw_pitch = 0;
     g_present_draw_surface = NULL;
-    if (from_color_draw || (done && s_gpu.pitch))
+    gpu_render_trace_present(base, view, scanout);
+    ++g_rgb_epoch;
+    if (from_scanout || from_color_draw || (done && s_gpu.pitch))
         gpu_present(base, pitch, view);
     {   /* (Claude completo-8) RECOMP_FLIP_LOG=1 (a measure, off by default):
          * one line per flip -- draws since the last one, the surface drawn,
          * the one now bound, and whether a frame reached the window. */
         static int fl = -1; static uint32_t d0;
         if (fl < 0) fl = getenv("RECOMP_FLIP_LOG") != NULL;
-        if (fl) fprintf(stderr, "  [FLIPLOG] present %u draws %u done %08X color %08X shown %d base %08X pitch %u rgb_draw %d\n",
+        if (fl) fprintf(stderr, "  [FLIPLOG] present %u draws %u done %08X color %08X shown %d base %08X pitch %u rgb_draw %d scanout %08X used %d\n",
                         frame, s_gpu.draws - d0, done, s_gpu.color_offset, g_present_n != frame,
-                        base, pitch, from_color_draw);
+                        base, pitch, from_color_draw, scanout, from_scanout);
         d0 = s_gpu.draws;
     }
     if (g_present_n == frame) return;

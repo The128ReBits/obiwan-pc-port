@@ -3883,6 +3883,7 @@ static void flip_hold_report(void)
 #if defined(_WIN32)
 int nv2a_gpu_tt_active(void);
 void nv2a_gpu_tt_note(uint32_t subch, uint32_t method, uint32_t param);
+void nv2a_gpu_tt_scanout(uint32_t offset);
 void nv2a_gpu_tt_present(void);
 void tt_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 void tt_pb_exec_report(void);
@@ -3890,6 +3891,7 @@ int tt_pb_exec_stream(uint32_t method, const uint32_t *words, uint32_t count, in
 #else
 #define nv2a_gpu_tt_active() 0
 #define nv2a_gpu_tt_note(s, m, p) ((void)0)
+#define nv2a_gpu_tt_scanout(offset) ((void)0)
 #define nv2a_gpu_tt_present() ((void)0)
 #define tt_pb_exec_method(s, m, p) ((void)0)
 #define tt_pb_exec_report() ((void)0)
@@ -3931,8 +3933,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             if (p)
                 va = p;
         }
-        if (va)
+        if (va) {
+            if (nv2a_gpu_tt_active())
+                nv2a_gpu_tt_note(subch, method, param);
             *(volatile uint32_t *)(mem + va) = param;
+        }
         return;
     }
     if (!s_method_inited) {
@@ -4224,8 +4229,14 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * matters here (nv2a_flip_hold.h); the rest stays a no-op, except
          * the one a title registered as its GPU-wait method: the console's
          * interrupt handler sets an event for it that the title sleeps on. */
+        /* In hardware-rendered mode the live clear state belongs to TT.
+         * The mirrored method registers here are updated in both backends. */
         if (param)
-            xbox_D3dSoftwareMethod(param, s_gpu.zstencil_clear, s_gpu.clear_color);
+            xbox_D3dSoftwareMethod(param, s_reg[0x1D8Cu / 4u], s_reg[0x1D90u / 4u]);
+        /* Obi-Wan's XDK puts the physical scanout address in the scratch
+         * register before the immediate (300) or queued (304) display NOP. */
+        if (subch == 0 && (param == 0x300u || param == 0x304u))
+            nv2a_gpu_tt_scanout(s_reg[0x1D8Cu / 4u]);
         /* Claude completo-4: the last swap's word, kept with or without
          * flip pacing, so the RECOMP_FRAMETIME measure can say which
          * interval the title asked for (bits 5-7) and IMMEDIATE (bit 8). */

@@ -2250,8 +2250,8 @@ int xbox_RecompFix(const char *name)
 /* (Claude completo-8) RECOMP_FIX_MAXSHADOWS: an improvement, not what the console does.
  * The title registers the cvar r_maxshadows with the value 1 (sub_00046C80 called at
  * 0x0035D2C0, cvar object at 0x004F1D4C, its int at +0x18 = 0x004F1D64). The one reader,
- * sub_00227150, takes max(r_maxshadows, 1) and keeps that many casters, the ones nearest
- * to the camera: with 1 that is the player, which is why nobody else has a shadow.
+ * sub_00227150, takes max(r_maxshadows, 1) and keeps that many eligible casters nearest
+ * to the camera. The list still requires the object's CastShadows flag and a model.
  * RECOMP_MAXSHADOWS=N (2..16) asks for N; the cvar is written only while it still holds
  * the title's 1 and the object's vtable is the cvar one (0x003BEA3C). Off by default:
  * RECOMP_FIX_MAXSHADOWS=0, or no RECOMP_MAXSHADOWS, leaves the console's 1. */

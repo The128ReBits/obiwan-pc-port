@@ -2391,8 +2391,6 @@ static int blit_method(uint32_t subch, uint32_t method, uint32_t param)
                         s_blit.fmt, s_blit.pitch, s_blit.src, s_blit.dst, s_blit.in, s_blit.out, param);
         }
         if (!w || !h || !sp || !dp || !s_blit.fmt) return 1;
-        if (gpu_on() && gpu_blit(sb, db, ix, iy, ox, oy, w, h, dp, bpp)) return 1;
-        sw3d_zeta_sync_base(sb);
         /* Validate both complete guest rectangles before copying any rows.
          * Calculate the final row and byte range without 32-bit wraparound. */
         uint32_t row_bytes = w * bpp;
@@ -2405,9 +2403,13 @@ static int blit_method(uint32_t subch, uint32_t method, uint32_t param)
             !tt_guest_span_valid(from, (size_t)read_bytes) ||
             !tt_guest_span_valid(to, (size_t)write_bytes)) return 1;
         if (surface_write_refused((uint32_t)to, (uint32_t)write_bytes, "blit")) return 1;
-        for (r = 0; r < h; r++)
-            memmove(mem + (size_t)to + (size_t)r * dp,
-                    mem + (size_t)from + (size_t)r * sp, row_bytes);
+        if (gpu_on() && gpu_blit(sb, db, ix, iy, ox, oy, w, h, sp, dp, bpp)) return 1;
+        sw3d_zeta_sync_base(sb);
+        for (r = 0; r < h; r++) {
+            uint32_t row = sp == dp && to > from && to - from < read_bytes ? h - 1 - r : r;
+            memmove(mem + (size_t)to + (size_t)row * dp,
+                    mem + (size_t)from + (size_t)row * sp, row_bytes);
+        }
         gpu_note_write((uint32_t)to, (uint32_t)write_bytes);
         return 1;
     }
@@ -2460,12 +2462,13 @@ static int pb_note_change1(uint32_t subch, uint32_t method, uint32_t param)
     int chg = 0;
     /* (Claude completo-9) Classify immutable method semantics once. Keep
      * unaligned/out-of-range methods on the original decoder. */
-    static int walk = -1, merge_offsets;
+    static int walk = -1, merge_offsets, merge_noops;
     static uint8_t kind[0x800], group[0x800];
     if (walk < 0) {
         uint32_t m;
         walk = xbox_RecompFix("WALK_CLASSIFY");
         merge_offsets = xbox_RecompFix("MERGE_VERTEX_OFFSETS");
+        merge_noops = xbox_RecompFix("PB_BATCH_NOOPS");
         for (m = 0; m < 0x2000; m += 4) {
             unsigned k = 0;
             if (m >= 0x0B80 && m < 0x0C00) k = 3;
@@ -2483,6 +2486,11 @@ static int pb_note_change1(uint32_t subch, uint32_t method, uint32_t param)
         }
     }
     if (subch != 0) { s_chg |= CHG_STATE | CHG_ACTION; GRP_SET(GRP_OTHER); return 1; }
+    /* A zero NOP has no callback. The XDK writes 0x1710 when locking a
+     * vertex buffer, but our merged draw already owns a copy of the input
+     * and the next draw reads it again. The semaphore and idle wait below
+     * still terminate the batch. */
+    if (merge_noops && !param && (method == 0x0100 || method == 0x1710)) return 0;
     if (walk && method < 0x2000 && !(method & 3)) {
         switch (kind[method / 4]) {
         case 1: return 0;

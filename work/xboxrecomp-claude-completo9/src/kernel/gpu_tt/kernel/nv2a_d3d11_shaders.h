@@ -367,6 +367,11 @@ static const char s_hlsl_src[] =
  * plain one the title samples as a texture */
 "Texture2DMS<float> txms : register(t7);\n"
 "float ps_zres(PV i) : SV_Depth { return txms.Load(int2(i.pos.xy), 0); }\n"
+"Texture2DMS<uint2> txst : register(t8);\n"
+"uint ps_sres(PV i) : SV_StencilRef { return txst.Load(int2(i.pos.xy), 0).g; }\n"
+"void ps_sres_bit(PV i) {\n"
+"  if (!(txst.Load(int2(i.pos.xy), 0).g & (uint)clear_color.x)) discard;\n"
+"}\n"
 /* (co-op markers) the depth at up to four points of the frame's zeta surface, one per pixel of a 4x1 target: what
  * the title drew in front of a hero's head there (xbox_zprobe_req, gpu_zprobe) */
 "cbuffer ZPC : register(b4) { float4 zp_pt[2]; };\n"

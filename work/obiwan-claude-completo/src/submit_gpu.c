@@ -6,6 +6,10 @@ void obiwan_kickoff_orig(void);
 void sub_00370460(void);
 void obiwan_fence_orig(void);
 void sub_003705B0(void);
+void obiwan_blockres_orig(void);
+void sub_003708B0(void);
+void obiwan_lock2d_orig(void);
+void sub_003711E0(void);
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -15,6 +19,7 @@ void sub_003705B0(void);
 int xbox_ObiWanSubmitPushbuffer(uint32_t flush, uint32_t put_register, uint32_t put);
 int xbox_ObiWanFlushCpuWrites(uint32_t flush, uint32_t *requested);
 int xbox_RecompFix(const char *name);
+void xbox_GpuCpuLocked(uint32_t common, uint32_t data, uint32_t why);
 #endif
 
 /* The standalone PFB flush orders writes to already published commands.
@@ -139,4 +144,35 @@ void sub_003705B0(void)
 #else
     obiwan_fence_orig();
 #endif
+}
+
+/* (Claude, Jin'ha 5 h) The CPU's hands on a surface, as Obi Comp's runtime
+ * reads them (goodthanksdev/XboxXBE-Recomp, d3d8.cpp MarkDirty): D3D's
+ * BlockOnResource 0x3708B0 (stdcall, the resource) runs before every lock that
+ * may write, and Lock2DSurface 0x3711E0 (stdcall, the resource first) also
+ * with D3DLOCK_NOOVERWRITE, which skips the block. Each names the surface or
+ * texture data the CPU may now write; the GPU backend only reloads a render
+ * target from guest memory after that with RECOMP_SYNC_NEED_LOCK=1. Vertex
+ * and index buffers are not recorded here. */
+static void obiwan_note_lock(uint32_t why)
+{
+#ifdef _WIN32
+    uint32_t res = MEM32(g_esp + 4u);
+    if (res >= 0x00010000u && res <= 0x04000000u - 0x18u)
+        xbox_GpuCpuLocked(MEM32(res), MEM32(res + 4u), why);
+#else
+    (void)why;
+#endif
+}
+
+void sub_003708B0(void)
+{
+    obiwan_note_lock(0x3708B0u);
+    obiwan_blockres_orig();
+}
+
+void sub_003711E0(void)
+{
+    obiwan_note_lock(0x3711E0u);
+    obiwan_lock2d_orig();
 }

@@ -17,4 +17,14 @@ void obiwan_fence_orig(void);
 #define OBIWAN_FENCE_void obiwan_fence_orig(void)
 #define OBIWAN_FENCE_ (sub_003705B0)()
 #define sub_003705B0(arg) OBIWAN_FENCE_##arg
+void sub_003708B0(void);
+void obiwan_blockres_orig(void);
+void sub_003711E0(void);
+void obiwan_lock2d_orig(void);
+#define OBIWAN_BLOCKRES_void obiwan_blockres_orig(void)
+#define OBIWAN_BLOCKRES_ (sub_003708B0)()
+#define sub_003708B0(arg) OBIWAN_BLOCKRES_##arg
+#define OBIWAN_LOCK2D_void obiwan_lock2d_orig(void)
+#define OBIWAN_LOCK2D_ (sub_003711E0)()
+#define sub_003711E0(arg) OBIWAN_LOCK2D_##arg
 #endif

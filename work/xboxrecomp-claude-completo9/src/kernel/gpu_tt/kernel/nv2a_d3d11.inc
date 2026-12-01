@@ -292,6 +292,7 @@ typedef struct {
     unsigned rgb_frame;
     uint32_t rgb_pitch;
     uint64_t sync_rw;                   /* rw when the guest copy was last taken or adopted */
+    uint32_t lock_seq;  /* CPU-lock count when the guest copy was last taken (RECOMP_SYNC_NEED_LOCK) */
 } GSurf;
 #define GSURF_STENCIL_VARYING 256u
 static int g_msaa = 1;   /* samples: 1 (none), 2, 4 or 8 */
@@ -920,6 +921,42 @@ create_failed:
     return NULL;
 }
 
+/* (Claude, Jin'ha 5 h) Locks the CPU took on surfaces and textures, from the
+ * game's D3D_BlockOnResource / Lock2DSurface (src/submit_gpu.c). Design taken
+ * from Obi Comp (goodthanksdev/XboxXBE-Recomp, MIT: d3d8.cpp MarkDirty and
+ * LatchCpuWrite): a render target is reloaded from guest memory only after
+ * the CPU locked it. Used only with RECOMP_SYNC_NEED_LOCK=1; races between
+ * the game thread and the GPU thread only make a lock look older or newer. */
+#define CPU_LOCK_RING 256u
+static volatile uint32_t g_cpu_lock_base[CPU_LOCK_RING];
+static volatile uint32_t g_cpu_lock_seqs[CPU_LOCK_RING];
+static volatile uint32_t g_cpu_lock_seq;
+
+void xbox_GpuCpuLocked(uint32_t common, uint32_t data, uint32_t why)
+{
+    uint32_t kind = common & 0x70000u, n;
+    (void)why;
+    if (kind != 0x40000u && kind != 0x50000u) return;   /* textures and surfaces only */
+    n = g_cpu_lock_seq + 1u;
+    g_cpu_lock_base[n % CPU_LOCK_RING] = data & 0x07FFFFFFu;
+    g_cpu_lock_seqs[n % CPU_LOCK_RING] = n;
+    g_cpu_lock_seq = n;
+}
+
+/* Did the CPU lock memory inside this surface since its guest copy was last
+ * taken? With the ring overrun, assume it did (the old behaviour). */
+static int gsurf_cpu_locked(const GSurf *s)
+{
+    uint32_t now = g_cpu_lock_seq, base = s->base & 0x07FFFFFFu, size = s->pitch * s->h, i;
+    if (now == s->lock_seq) return 0;
+    if (now - s->lock_seq >= CPU_LOCK_RING) return 1;
+    for (i = 0; i < CPU_LOCK_RING; i++) {
+        uint32_t q = g_cpu_lock_seqs[i];
+        if (q - s->lock_seq - 1u < now - s->lock_seq && g_cpu_lock_base[i] - base < size) return 1;
+    }
+    return 0;
+}
+
 /* The GPU copy of a surface lives on the card; the guest's copy in memory
  * only changes when the CPU writes it -- Bink drawing a movie frame, a
  * loading screen. If memory has changed since the two were last in sync,
@@ -947,7 +984,7 @@ static void gsurf_sync_from_mem(GSurf *s)
     if (!gpu_surface_copy_fits("upload", s->base, s->pitch, s->h, s->w * 4)) return;
     {
         LARGE_INTEGER q0, q1;
-        static int trace = -1, keep_drawn = -1;
+        static int trace = -1, keep_drawn = -1, need_lock = -1;
         if (trace < 0) {
             const char *e = getenv("RECOMP_SURF_SYNC_TRACE");
             trace = e && *e && *e != '0';
@@ -956,6 +993,11 @@ static void gsurf_sync_from_mem(GSurf *s)
             const char *e = getenv("RECOMP_SYNC_KEEP_DRAWN");
             keep_drawn = e && e[0] == '1';
             if (keep_drawn) fprintf(stderr, "[FIX] RECOMP_SYNC_KEEP_DRAWN on (candidate, Jin'ha)\n");
+        }
+        if (need_lock < 0) {    /* opt-in candidate, Obi Comp's dirty epoch */
+            const char *e = getenv("RECOMP_SYNC_NEED_LOCK");
+            need_lock = e && e[0] == '1';
+            if (need_lock) fprintf(stderr, "[FIX] RECOMP_SYNC_NEED_LOCK on (candidate, Jin'ha)\n");
         }
         if (gpu_diag_timers()) QueryPerformanceCounter(&q0);
         sum = gpu_mem_sum(s->base, s->pitch * s->h);
@@ -969,13 +1011,14 @@ static void gsurf_sync_from_mem(GSurf *s)
              * the first bind of a flip, before the GPU draws on it). */
             int drawn = s->rw != s->sync_rw;
             int drawn_now = drawn && s->rgb_frame == g_rgb_epoch && s->rgb_write >= s->sync_rw;
-            int keep = keep_drawn > 0 && drawn_now;
+            int locked = gsurf_cpu_locked(s);
+            int keep = (keep_drawn > 0 && drawn_now) || (need_lock > 0 && !locked);
             if (trace) {
                 static unsigned lines;
                 if (lines++ < 400)
                     fprintf(stderr, "  [SURFSYNC] frame %u epoch %u base %08X %ux%u pitch %u slot %d alloc %llu "
-                            "gpu_drawn %d rgb_now %d %s\n", g_present_n, g_rgb_epoch, s->base, s->w, s->h,
-                            s->pitch, (int)(s - g_surf), (unsigned long long)s->allocation_id, drawn, drawn_now,
+                            "gpu_drawn %d rgb_now %d locked %d %s\n", g_present_n, g_rgb_epoch, s->base, s->w, s->h,
+                            s->pitch, (int)(s - g_surf), (unsigned long long)s->allocation_id, drawn, drawn_now, locked,
                             keep ? "kept" : "uploaded");
             }
             if (!keep) {
@@ -983,7 +1026,9 @@ static void gsurf_sync_from_mem(GSurf *s)
                 g_slow_sync_n++;
             }
             if (gpu_diag_timers()) { QueryPerformanceCounter(&q1); g_slow_sync_t += q1.QuadPart - q0.QuadPart; }
+            if (keep && need_lock > 0 && !locked) return;   /* wait for a lock; recheck next frame */
             s->mem_sum = sum;
+            s->lock_seq = g_cpu_lock_seq;
             if (keep) { s->sync_rw = s->rw; return; }
         } else {
             if (gpu_diag_timers()) { QueryPerformanceCounter(&q1); g_slow_sync_t += q1.QuadPart - q0.QuadPart; }

@@ -709,6 +709,17 @@ static int uninstall(void)
         _snwprintf_s(p, 1024, _TRUNCATE, L"%s\\%s\\%s.lnk", base, APP_NAME, links[i]);
         remove_own_link(p, dir);
     }
+    {
+        /* (Claude 0.3.0) The Start menu folder goes once its links are gone.
+           RemoveDirectoryW only removes an empty folder, so anything else
+           kept in it stays. RECOMP_FIX_SETUP_MENU_DIR=0 leaves it. */
+        wchar_t opt[8];
+        DWORD on = GetEnvironmentVariableW(L"RECOMP_FIX_SETUP_MENU_DIR", opt, ARRAYSIZE(opt));
+        if (base[0] && (on != 1 || opt[0] != L'0')) {
+            _snwprintf_s(p, 1024, _TRUNCATE, L"%s\\%s", base, APP_NAME);
+            RemoveDirectoryW(p);
+        }
+    }
     CoUninitialize();
     DWORD bytes = sizeof p;
     if (!RegGetValueW(HKEY_CURRENT_USER, UNINST_KEY, L"InstallLocation", RRF_RT_REG_SZ, NULL, p, &bytes) &&

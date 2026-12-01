@@ -291,6 +291,7 @@ typedef struct {
     uint64_t rgb_write;
     unsigned rgb_frame;
     uint32_t rgb_pitch;
+    uint64_t sync_rw;                   /* rw when the guest copy was last taken or adopted */
 } GSurf;
 #define GSURF_STENCIL_VARYING 256u
 static int g_msaa = 1;   /* samples: 1 (none), 2, 4 or 8 */
@@ -886,6 +887,7 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth, int fo
             s->pitch = pitch;
             s->mem_sum = gpu_mem_sum(base, pitch * h);
             s->rw = ++g_wr_clock;
+            s->sync_rw = s->rw;
         }
     }
     if (keep) {
@@ -945,14 +947,51 @@ static void gsurf_sync_from_mem(GSurf *s)
     if (!gpu_surface_copy_fits("upload", s->base, s->pitch, s->h, s->w * 4)) return;
     {
         LARGE_INTEGER q0, q1;
+        static int trace = -1, keep_drawn = -1;
+        if (trace < 0) {
+            const char *e = getenv("RECOMP_SURF_SYNC_TRACE");
+            trace = e && *e && *e != '0';
+        }
+        if (keep_drawn < 0) {   /* opt-in candidate: RecompFix switches default on */
+            const char *e = getenv("RECOMP_SYNC_KEEP_DRAWN");
+            keep_drawn = e && e[0] == '1';
+            if (keep_drawn) fprintf(stderr, "[FIX] RECOMP_SYNC_KEEP_DRAWN on (candidate, Jin'ha)\n");
+        }
         if (gpu_diag_timers()) QueryPerformanceCounter(&q0);
         sum = gpu_mem_sum(s->base, s->pitch * s->h);
-        if (sum != s->mem_sum) { gsurf_upload(s, (const uint8_t *)xbox_GetMemoryOffset() + s->base, s->pitch); g_slow_sync_n++; }
-        if (gpu_diag_timers()) { QueryPerformanceCounter(&q1); g_slow_sync_t += q1.QuadPart - q0.QuadPart; }
-        if (sum == s->mem_sum) return;
+        if (sum != s->mem_sum) {
+            /* (Claude, Jin'ha 5 h) Guest RAM of a render target changed. The GPU
+             * copy may hold pixels drawn since the last sync -- this frame's RGB
+             * world -- which the upload replaces with the guest's stale bytes.
+             * RECOMP_SURF_SYNC_TRACE=1 names each such upload. The candidate
+             * RECOMP_SYNC_KEEP_DRAWN=1 (off by default) keeps RGB drawn in the current flip
+             * (CPU pictures -- movies, loading screens -- reach the surface at
+             * the first bind of a flip, before the GPU draws on it). */
+            int drawn = s->rw != s->sync_rw;
+            int drawn_now = drawn && s->rgb_frame == g_rgb_epoch && s->rgb_write >= s->sync_rw;
+            int keep = keep_drawn > 0 && drawn_now;
+            if (trace) {
+                static unsigned lines;
+                if (lines++ < 400)
+                    fprintf(stderr, "  [SURFSYNC] frame %u epoch %u base %08X %ux%u pitch %u slot %d alloc %llu "
+                            "gpu_drawn %d rgb_now %d %s\n", g_present_n, g_rgb_epoch, s->base, s->w, s->h,
+                            s->pitch, (int)(s - g_surf), (unsigned long long)s->allocation_id, drawn, drawn_now,
+                            keep ? "kept" : "uploaded");
+            }
+            if (!keep) {
+                gsurf_upload(s, (const uint8_t *)xbox_GetMemoryOffset() + s->base, s->pitch);
+                g_slow_sync_n++;
+            }
+            if (gpu_diag_timers()) { QueryPerformanceCounter(&q1); g_slow_sync_t += q1.QuadPart - q0.QuadPart; }
+            s->mem_sum = sum;
+            if (keep) { s->sync_rw = s->rw; return; }
+        } else {
+            if (gpu_diag_timers()) { QueryPerformanceCounter(&q1); g_slow_sync_t += q1.QuadPart - q0.QuadPart; }
+            return;
+        }
     }
-    s->mem_sum = sum;
     s->rw = ++g_wr_clock;
+    s->sync_rw = s->rw;
 }
 
 /* ---------------- textures from guest memory ---------------- */

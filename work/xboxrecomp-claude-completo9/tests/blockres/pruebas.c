@@ -74,6 +74,11 @@ uint32_t nv2a_pb_seg_pend_bytes(uint32_t va)
 #include ".build/motor_real.inc"
 
 int xbox_RecompFix(const char *name) { (void)name; return 0; }
+/* (Claude) One 16 KiB contiguous block holds the test VB data. */
+uint32_t xbox_ContiguousBlockSize(uint32_t va)
+{
+    return va >= data && va < data + 0x4000u ? data + 0x4000u - va : 0;
+}
 void obiwan_fence_orig(void)
 {
     ++fences;
@@ -187,15 +192,19 @@ int main(int argc, char **argv)
     CHECK(blockres_read_state(BLOCKRES_INDEX_PAYLOAD, packet + 0xFFCu, 8u) ==
           (enabled ? BLOCKRES_EXECUTED : BLOCKRES_UNKNOWN));
     CHECK(xbox_BlockResLastUse(packet + 0xFFCu, 8u) == BLOCKRES_UNKNOWN);
-    CHECK(xbox_BlockResLastUse(at, size + 4096u) == BLOCKRES_UNKNOWN);
+    /* A page no draw ever read cannot be in flight; one read page is enough. */
+    CHECK(xbox_BlockResLastUse(at, size + 4096u) == (enabled ? BLOCKRES_EXECUTED : BLOCKRES_UNKNOWN));
+    CHECK(xbox_BlockResLastUse(data + 0x3000u, 16u) == BLOCKRES_UNKNOWN);
     CHECK(xbox_BlockResLastUse(at & 0x03FFFFFFu, size) == BLOCKRES_UNKNOWN);
     CHECK(xbox_BlockResLastUse(0x83FFFFFFu, 2u) == BLOCKRES_UNKNOWN);
     vb_lock(busy_ref, 0xFF0u, size, 0, !candidate, 1);
     CHECK(!s_blockres_lock);
     puts("PASS VB enlazado, draw pendiente/ejecutada, cruce 4 KiB y ABI del lock");
 
-    vb_lock(busy_ref, 0xFF0u, 0, 0, 1, 1);
-    vb_lock(busy_ref, 0x1FF0u, size, 0, 1, 1);
+    /* Whole-buffer lock (SizeToLock 0, what Obi-Wan does): rest of the block. */
+    vb_lock(busy_ref, 0xFF0u, 0, 0, !candidate, 1);
+    vb_lock(busy_ref, 0x2FF0u, 0, 0, 1, 1);
+    vb_lock(busy_ref, 0x1FF0u, size, 0, !candidate, 1);   /* page 0x80003000 was read */
     vb_lock(busy_ref, 0xFFFFFFFFu, size, 0, 1, 1);
     vb_lock(0, 0xFF0u, size, 0, 1, 1);
     CHECK(last_fence == 0x1234u);
@@ -236,8 +245,8 @@ int main(int argc, char **argv)
     puts("PASS NOOVERWRITE en VB y Lock2DSurface conserva el salto del XDK y la nota de CPU");
 
     if (diag) {
-        CHECK(s_blockres_count[BR_VB].avoidable == 2u);
-        CHECK(s_blockres_count[BR_VB].skipped == (candidate ? 2u : 0u));
+        CHECK(s_blockres_count[BR_VB].avoidable == 4u);
+        CHECK(s_blockres_count[BR_VB].skipped == (candidate ? 4u : 0u));
         CHECK(s_blockres_count[BR_VB].pending == 1u);
         CHECK(s_blockres_count[BR_IB].busy == 1u);
         CHECK(s_blockres_count[BR_TEXTURE].busy == 2u);

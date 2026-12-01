@@ -2682,15 +2682,18 @@ static void blockres_note_vertex_ranges(void)
 static int blockres_read_state(unsigned source, uint32_t at, uint32_t bytes)
 {
     uint32_t first, last;
-    int unknown = 0;
+    int seen = 0;
     if (!blockres_pages(at, bytes, &first, &last)) return BLOCKRES_UNKNOWN;
     uint64_t executed = blockres_load(&s_blockres_executed);
     for (uint32_t p = first; p <= last; ++p) {
         uint64_t stamp = blockres_load(&s_blockres_last[source][p]);
         if (stamp > executed) return BLOCKRES_PENDING;
-        if (!stamp) unknown = 1;
+        if (stamp) seen = 1;
     }
-    return unknown ? BLOCKRES_UNKNOWN : BLOCKRES_EXECUTED;
+    /* (Claude) A whole-buffer lock spans pages no draw has read since the
+     * tracker started (the unused tail of a dynamic VB): those cannot be in
+     * flight. Unknown only when no page of the range was ever read. */
+    return seen ? BLOCKRES_EXECUTED : BLOCKRES_UNKNOWN;
 }
 
 int xbox_BlockResLastUse(uint32_t at, uint32_t bytes)

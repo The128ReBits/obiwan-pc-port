@@ -17,6 +17,7 @@ void sub_0036B1D0(void);
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 int xbox_ObiWanSubmitPushbuffer(uint32_t flush, uint32_t put_register, uint32_t put);
 int xbox_ObiWanFlushCpuWrites(uint32_t flush, uint32_t *requested);
@@ -226,6 +227,7 @@ enum { BR_UNKNOWN, BR_EXECUTED, BR_PENDING }; /* xbox_BlockResLastUse */
 enum { BR_VB, BR_IB, BR_TEXTURE, BR_SURFACE, BR_OTHER, BR_TYPES };
 int xbox_BlockResLastUse(uint32_t at, uint32_t bytes);
 int xbox_BlockResPushIdle(uint32_t user, uint32_t submitted);
+uint32_t xbox_ContiguousBlockSize(uint32_t va);
 
 /* A patched game also links against an older MSVC engine, conservatively. */
 #ifdef _MSC_VER
@@ -236,6 +238,7 @@ int obiwan_BlockResUnavailable(uint32_t a, uint32_t b)
 }
 #pragma comment(linker, "/alternatename:xbox_BlockResLastUse=obiwan_BlockResUnavailable")
 #pragma comment(linker, "/alternatename:xbox_BlockResPushIdle=obiwan_BlockResUnavailable")
+#pragma comment(linker, "/alternatename:xbox_ContiguousBlockSize=obiwan_BlockResUnavailable")
 #endif
 
 typedef struct {
@@ -281,37 +284,62 @@ static int blockres_busy(uint32_t res, uint32_t common, unsigned type)
     return 0;
 }
 
+/* (Claude) Why a busy VB came back unknown, for the [BLOCKRES] line. */
+enum { BRU_NOLOCK, BRU_RES, BRU_ESP, BRU_RET, BRU_SIZE0, BRU_RANGE, BRU_STAMP, BRU_IDLE, BRU_N };
+static RECOMP_TLS unsigned s_blockres_why[BRU_N];
+
 static int blockres_vb_state(uint32_t res)
 {
     const BlockResLock *lock = s_blockres_lock;
-    if (!lock || lock->resource != res || lock->block_esp != g_esp ||
-        MEM32(g_esp) != 0x0036B208u || !lock->size) return BR_UNKNOWN;
+    int why = !lock ? BRU_NOLOCK : lock->resource != res ? BRU_RES :
+              lock->block_esp != g_esp ? BRU_ESP : MEM32(g_esp) != 0x0036B208u ? BRU_RET :
+              -1;
+    if (why >= 0) { ++s_blockres_why[why]; return BR_UNKNOWN; }
     /* GetData (0x36CCF0) sets the contiguous alias bit. SizeToLock refers to
      * the requested interval. VB creation allocates a 12-byte header with
      * Common/Data/Lock and never saves the allocation size there. */
-    uint32_t data = MEM32(res + 4u) | 0x80000000u;
+    uint32_t data = MEM32(res + 4u) | 0x80000000u, size = lock->size;
     if (data <= 0x80000000u || data >= 0x84000000u ||
-        lock->offset >= 0x84000000u - data ||
-        lock->size > 0x84000000u - data - lock->offset) return BR_UNKNOWN;
-    return xbox_BlockResLastUse(data + lock->offset, lock->size);
+        lock->offset >= 0x84000000u - data) { ++s_blockres_why[BRU_RANGE]; return BR_UNKNOWN; }
+    /* (Claude) Obi-Wan locks whole buffers (SizeToLock 0, every busy wait of
+     * window 2). The header has no size, so take the rest of the contiguous
+     * block that holds the data. Huge blocks (a shared pool) stay unknown. */
+    if (!size) {
+        size = xbox_ContiguousBlockSize(data + lock->offset);
+        if (!size || size > 0x40000u) { ++s_blockres_why[BRU_SIZE0]; return BR_UNKNOWN; }
+    }
+    if (size > 0x84000000u - data - lock->offset) { ++s_blockres_why[BRU_RANGE]; return BR_UNKNOWN; }
+    int state = xbox_BlockResLastUse(data + lock->offset, size);
+    if (state == BR_UNKNOWN) ++s_blockres_why[BRU_STAMP];
+    return state;
 }
+
+/* (Claude) Why the push was not idle: device/flags, unsubmitted bytes in
+ * the game's buffer, engine PUT/GET or draws, a non-invalidate suffix. */
+enum { BRP_DEV, BRP_EXTRA, BRP_ENGINE, BRP_SUFFIX, BRP_N };
+static RECOMP_TLS unsigned s_push_why[BRP_N];
+static RECOMP_TLS uint64_t s_push_extra_sum;
 
 static int blockres_push_idle(void)
 {
     uint32_t device = MEM32(0x00379C30u);
     if (device < 0x00010000u || device > 0x04000000u - 0x2308u ||
-        MEM32(0x00379C60u) || (MEM8(device + 0xCu) & 4u)) return 0;
+        MEM32(0x00379C60u) || (MEM8(device + 0xCu) & 4u)) { ++s_push_why[BRP_DEV]; return 0; }
     uint32_t cursor = MEM32(device);
     uint32_t submitted = MEM32(device + 0x18u);
+    if (cursor - submitted > 128u) { ++s_push_why[BRP_EXTRA]; s_push_extra_sum += cursor - submitted; }
     /* The original VB lock can append NV097_INVALIDATE_VERTEX_CACHE before
      * entering this wrapper. Accept a short suffix only if every word belongs
      * to complete invalidations, starting at an idle decoder's packet boundary. */
     uint32_t extra = cursor - submitted;
     if (submitted < 0x80000000u || cursor > 0x84000000u ||
         extra > 128u || (extra & 7u) ||
-        !xbox_BlockResPushIdle(MEM32(device + 0x2304u), submitted)) return 0;
+        !xbox_BlockResPushIdle(MEM32(device + 0x2304u), submitted)) {
+        if (cursor - submitted <= 128u) ++s_push_why[BRP_ENGINE];
+        return 0;
+    }
     for (uint32_t at = submitted; at != cursor; at += 8u)
-        if (MEM32(at) != 0x00041710u || MEM32(at + 4u) != 0) return 0;
+        if (MEM32(at) != 0x00041710u || MEM32(at + 4u) != 0) { ++s_push_why[BRP_SUFFIX]; return 0; }
     return 1;
 }
 
@@ -364,6 +392,16 @@ static void blockres_record(unsigned type, int busy, int state, int avoidable, i
             total.calls - total.busy, total.ticks * ms, total.executed, total.pending,
             total.unknown, total.avoidable, total.skipped,
             groups[BR_VB], groups[BR_IB], groups[BR_TEXTURE], groups[BR_SURFACE], groups[BR_OTHER]);
+    fprintf(stderr, "  [BLOCKRES] desconocida_por sin_lock %u recurso %u esp %u ret %u size0 %u rango %u sello %u | ocupadas_con_push_inactivo %u | push_no_inactivo dev %u sin_enviar %u (media %llu B) motor %u sufijo %u\n",
+            s_blockres_why[BRU_NOLOCK], s_blockres_why[BRU_RES], s_blockres_why[BRU_ESP],
+            s_blockres_why[BRU_RET], s_blockres_why[BRU_SIZE0], s_blockres_why[BRU_RANGE],
+            s_blockres_why[BRU_STAMP], s_blockres_why[BRU_IDLE],
+            s_push_why[BRP_DEV], s_push_why[BRP_EXTRA],
+            (unsigned long long)(s_push_why[BRP_EXTRA] ? s_push_extra_sum / s_push_why[BRP_EXTRA] : 0),
+            s_push_why[BRP_ENGINE], s_push_why[BRP_SUFFIX]);
+    memset(s_blockres_why, 0, sizeof(s_blockres_why));
+    memset(s_push_why, 0, sizeof(s_push_why));
+    s_push_extra_sum = 0;
     s_blockres_first = after;
 }
 #endif
@@ -421,7 +459,9 @@ void sub_003708B0(void)
             busy = blockres_busy(res, common, type);
             if (busy && type == BR_VB) {
                 state = blockres_vb_state(res);
-                avoidable = state == BR_EXECUTED && blockres_push_idle();
+                int idle = (diag || state == BR_EXECUTED) && blockres_push_idle();
+                if (diag && idle) ++s_blockres_why[BRU_IDLE];
+                avoidable = state == BR_EXECUTED && idle;
                 skip = avoidable && (options & BR_LASTUSE);
             }
         }

@@ -14,6 +14,7 @@ void sub_003705B0(void);
 
 int xbox_ObiWanSubmitPushbuffer(uint32_t flush, uint32_t put_register, uint32_t put);
 int xbox_ObiWanFlushCpuWrites(uint32_t flush, uint32_t *requested);
+int xbox_RecompFix(const char *name);
 #endif
 
 /* The standalone PFB flush orders writes to already published commands.
@@ -58,6 +59,41 @@ void sub_00370460(void)
     obiwan_kickoff_orig();
 }
 
+#ifdef _WIN32
+/* The already-completed branch of D3D::BlockOnTime. Keep the two unsigned
+ * distances from the original routine, including their wrap semantics.
+ * The pending branch still uses the guest's submit and wait procedure. */
+static void obiwan_check_fence(void)
+{
+    static RECOMP_TLS int enabled = -1;
+    if (enabled < 0) enabled = xbox_RecompFix("COMPLETED_FENCE");
+    if (enabled) {
+        uint32_t asked = MEM32(g_esp + 4);
+        if (!asked) {
+            g_esp += 12;
+            return;
+        }
+        uint32_t device = MEM32(0x00379C30u);
+        if (device >= 0x00010000u && device <= 0x04000000u - 0x3F4u) {
+            uint32_t marker = MEM32(device + 0x3F0);
+            uint32_t phys = marker & 0x7FFFFFFFu;
+            if (phys >= 0x1000u && phys <= 0x03FFFFFCu && !(phys & 3u)) {
+                uint32_t done = MEM32(marker);
+                uint32_t current = MEM32(device + 0x1C);
+                if (current - asked >= current - done) {
+                    g_eax = current;
+                    g_ecx = current - asked;
+                    g_edx = current - done;
+                    g_esp += 12;
+                    return;
+                }
+            }
+        }
+    }
+    obiwan_fence_orig();
+}
+#endif
+
 void sub_003705B0(void)
 {
 #ifdef _WIN32
@@ -78,7 +114,7 @@ void sub_003705B0(void)
         uint32_t call = MEM32(g_esp);
         unsigned i;
         QueryPerformanceCounter(&before);
-        obiwan_fence_orig();
+        obiwan_check_fence();
         QueryPerformanceCounter(&after);
         for (i = 0; i < 15 && sites[i].calls && sites[i].address != call; ++i) {}
         sites[i].address = call;
@@ -99,6 +135,8 @@ void sub_003705B0(void)
         }
         return;
     }
-#endif
+    obiwan_check_fence();
+#else
     obiwan_fence_orig();
+#endif
 }

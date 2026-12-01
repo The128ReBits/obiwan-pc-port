@@ -506,8 +506,13 @@ void nv2a_gpu_tt_present(void)
     g_present_draw_surface = NULL;
     gpu_render_trace_present(base, view, scanout);
     ++g_rgb_epoch;
-    if (from_scanout || from_color_draw || (done && s_gpu.pitch))
+    if (from_scanout || from_color_draw || (done && s_gpu.pitch)) {
+        int probe = stage_probe_enabled();
+        /* Include any pending draws the presenter submits after this flip. */
+        if (probe) g_stage_probe_flip_epoch = g_rgb_epoch - 1;
         gpu_present(base, pitch, view);
+        if (probe) g_stage_probe_flip_epoch = 0;
+    }
     {   /* (Claude completo-8) RECOMP_FLIP_LOG=1 (a measure, off by default):
          * one line per flip -- draws since the last one, the surface drawn,
          * the one now bound, and whether a frame reached the window. */

@@ -305,6 +305,8 @@ static uint64_t g_clock;
 
 _Static_assert(GSURF_MAX <= 64, "render target index needs one bit per slot");
 
+#include "nv2a_d3d11_stage_probe.inc"
+
 /* Sparse buckets avoid scanning all render targets when binding ordinary
  * textures. A bucket can contain several views and colliding base addresses. */
 static uint64_t *gsurf_bucket(uint32_t base)
@@ -786,6 +788,7 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth, int fo
             gsurf_ms_make(s, &td);
         }
         s->used = ++g_clock;
+        if (depth && stage_probe_enabled()) stage_probe_zeta(s);
         if (cache_entry) *cache_entry = s;
         return s;
     }
@@ -808,7 +811,11 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth, int fo
         }
         gsurf_free(s);
     }
-    else { s = victim; gsurf_free(s); }
+    else {
+        s = victim;
+        if (stage_probe_enabled()) stage_probe_evict(s);
+        gsurf_free(s);
+    }
 
     memset(&td, 0, sizeof td);
     td.Width = RSX_(w, w, h); td.Height = RSY_(h, w, h); td.MipLevels = 1; td.ArraySize = 1;
@@ -903,6 +910,7 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth, int fo
         ID3D11Texture2D_Release(keep);
     }
     *gsurf_bucket(base) |= UINT64_C(1) << (s - g_surf);
+    if (depth && stage_probe_enabled()) stage_probe_zeta(s);
     if (cache_entry) *cache_entry = s;
     return s;
 
@@ -1992,6 +2000,7 @@ static void gsurf_mark_rgb(GSurf *s, uint32_t pitch)
  * texture binder uses this order to select overlapping colour/depth views. */
 static void gpu_record_draw_writes(void)
 {
+    if (stage_probe_enabled()) stage_probe_count(g_cur_rt, 1);
     if (s_3d.color_mask) {
         gsurf_mark_written(g_cur_rt);
         if (s_3d.color_mask & 0x00010101u) {
@@ -2853,6 +2862,7 @@ static void gpu_bind_stages(void)
             if (gs) g_stg_dyn = 1;
             if (gs && !isd) gsurf_sync_from_mem(gs);
             if (gs) {
+                if (isd && stage_probe_enabled()) stage_probe_zeta(gs);
                 gsurf_resolve(gs);
                 if (gs == g_cur_rt || gs == g_cur_ds) {
                     /* 2026-11-29 (Claude completo-9, from Codex T17 P3,
@@ -4472,7 +4482,10 @@ static void gpu_clear(uint32_t param)
         }
         if (color_written) {
             gsurf_mark_written(g_cur_rt);
-            if (color_flags & 0x70u) gsurf_mark_rgb(g_cur_rt, s_gpu.pitch & 0xFFFFu);
+            if (color_flags & 0x70u) {
+                gsurf_mark_rgb(g_cur_rt, s_gpu.pitch & 0xFFFFu);
+                if (stage_probe_enabled()) stage_probe_count(g_cur_rt, 0);
+            }
             if (gpu_render_trace()) {
                 RenderSurfaceTrace *t = gpu_render_trace_surface(g_cur_rt);
                 t->clears++;
@@ -5035,8 +5048,14 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
                         candidate->h, (unsigned long long)candidate->rw);
         }
     }
+    StageProbeFrame *probe = NULL;
+    if (stage_probe_enabled()) {
+        probe = stage_probe_begin(s, pitch, g_nv2a_flips, frame);
+        stage_probe_surface(probe, STAGE_BEFORE_SYNC, s);
+    }
     gsurf_sync_from_mem(s);
     gsurf_resolve(s);   /* (MSAA: the picture from its samples) */
+    if (probe) stage_probe_surface(probe, STAGE_AFTER_RESOLVE, s);
     gpu_zprobe(s);
     gpu_draw_overlays(s, wide);
     /* this frame's texture set becomes "last frame" */
@@ -5414,7 +5433,9 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
                 frame_limit();
                 if (xbox_FramebufferHwnd() != hwnd) return;
                 stage = xbox_FramebufferRelaunchPresentStage();
+                if (probe) stage_probe_backbuffer(probe, g_sc, &vp, g_post[21]);
                 hr = IDXGISwapChain_Present(g_sc, iv, (!iv && g_tear) ? DXGI_PRESENT_ALLOW_TEARING : 0);
+                if (probe) probe->presented = hr == S_OK;
                 if (measure_present) { QueryPerformanceCounter(&pb); g_perf_present_ticks += pb.QuadPart - pa.QuadPart; }
                 if (stage) xbox_FramebufferRelaunchPresented(hwnd, stage, hr);
             }
@@ -5429,6 +5450,7 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
                 /* The graphics card dropped the device (driver reset, crash
                  * in the driver): carry on with the CPU renderer. */
                 fprintf(stderr, "  [D3D11] graphics device lost; switching to the software renderer\n");
+                if (probe) stage_probe_release();
                 s_gpu_mode = 0;
                 xbox_FramebufferSetGpuOwned(0);
                 xbox_GfxMenuSetAvailable(0);

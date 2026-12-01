@@ -13,8 +13,15 @@
 #include <string.h>
 
 static HRESULT observe_present(IDXGISwapChain *, UINT, UINT);
+static HRESULT observe_map(ID3D11DeviceContext *, ID3D11Resource *, UINT,
+                           D3D11_MAP, UINT, D3D11_MAPPED_SUBRESOURCE *);
+static void observe_flush(ID3D11DeviceContext *);
 #undef IDXGISwapChain_Present
 #define IDXGISwapChain_Present(chain, interval, flags) observe_present(chain, interval, flags)
+#undef ID3D11DeviceContext_Map
+#define ID3D11DeviceContext_Map(ctx, res, sub, type, flags, map) observe_map(ctx, res, sub, type, flags, map)
+#undef ID3D11DeviceContext_Flush
+#define ID3D11DeviceContext_Flush(ctx) observe_flush(ctx)
 #include "../../src/kernel/nv2a_gpu_tt.c"
 #undef getenv
 #define recomp_cgetenv unused_runtime_getenv
@@ -33,12 +40,20 @@ static uint8_t *guest;
 static uint32_t guest_top = XBOX_CONTIG_SIZE;
 static uint8_t page_names[XBOX_CONTIG_SIZE >> 12];
 static int test_scanout = 1;
+static const char *test_stage_option;
+static unsigned test_probe_maps, test_probe_flushes;
+static ID3D11Resource *test_busy_resource;
 uint32_t g_xbox_image_lo, g_xbox_image_hi;
 long long g_perf_rt_begin;
 volatile LONG64 g_input_change_qpc;
 volatile uint32_t g_nv2a_last_swap;
 
-const char *recomp_cgetenv(const char *name) { (void)name; return NULL; }
+const char *recomp_cgetenv(const char *name)
+{
+    if (!strcmp(name, "RECOMP_STAGE_PROBE")) return test_stage_option;
+    if (test_stage_option && !strcmp(name, "RECOMP_SURF_SYNC_RUN")) return "1";
+    return NULL;
+}
 
 int xbox_RecompFix(const char *name)
 {
@@ -82,6 +97,26 @@ static void check_hr(HRESULT hr, const char *operation)
     exit(1);
 }
 
+static HRESULT observe_map(ID3D11DeviceContext *ctx, ID3D11Resource *resource, UINT subresource,
+                           D3D11_MAP type, UINT flags, D3D11_MAPPED_SUBRESOURCE *mapping)
+{
+    if (test_stage_option && type == D3D11_MAP_READ) {
+        CHECK(flags == D3D11_MAP_FLAG_DO_NOT_WAIT);
+        ++test_probe_maps;
+        if (resource == test_busy_resource) {
+            test_busy_resource = NULL;
+            return DXGI_ERROR_WAS_STILL_DRAWING;
+        }
+    }
+    return ctx->lpVtbl->Map(ctx, resource, subresource, type, flags, mapping);
+}
+
+static void observe_flush(ID3D11DeviceContext *ctx)
+{
+    if (test_stage_option) ++test_probe_flushes;
+    ctx->lpVtbl->Flush(ctx);
+}
+
 static uint32_t texture_pixel(ID3D11Texture2D *texture, UINT x, UINT y)
 {
     ID3D11Texture2D *staging = NULL;
@@ -109,17 +144,26 @@ static uint32_t texture_pixel(ID3D11Texture2D *texture, UINT x, UINT y)
 
 static unsigned present_count;
 static uint32_t presented_center, presented_hud;
+static int use_float_buffer;
 
 static HRESULT observe_present(IDXGISwapChain *chain, UINT interval, UINT flags)
 {
-    ID3D11Texture2D *bb;
-    check_hr(IDXGISwapChain_GetBuffer(chain, 0, &IID_ID3D11Texture2D, (void **)&bb), "DXGI GetBuffer");
-    presented_center = texture_pixel(bb, g_sc_w / 2, g_sc_h / 2);
-    presented_hud = texture_pixel(bb, g_sc_w * 7 / 8, g_sc_h * 7 / 8);
-    ID3D11Texture2D_Release(bb);
+    if (!test_stage_option) {
+        ID3D11Texture2D *bb;
+        check_hr(IDXGISwapChain_GetBuffer(chain, 0, &IID_ID3D11Texture2D, (void **)&bb), "DXGI GetBuffer");
+        presented_center = texture_pixel(bb, g_sc_w / 2, g_sc_h / 2);
+        presented_hud = texture_pixel(bb, g_sc_w * 7 / 8, g_sc_h * 7 / 8);
+        ID3D11Texture2D_Release(bb);
+    }
     HRESULT hr = chain->lpVtbl->Present(chain, interval, flags);
     check_hr(hr, "DXGI Present");
     ++present_count;
+    if (test_stage_option && hr == DXGI_STATUS_OCCLUDED) {
+        /* There is no composition visual attached to this hidden chain.
+         * Exercise the successful-present log path with its real buffer. */
+        if (present_count == 1) printf("DXGI Present: 0x%08lX (hidden composition)\n", (unsigned long)hr);
+        return S_OK;
+    }
     return hr;
 }
 
@@ -161,6 +205,7 @@ static void init_swap_chain(void)
         .SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
         .AlphaMode = DXGI_ALPHA_MODE_IGNORE,
     };
+    if (use_float_buffer) desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     check_hr(ID3D11Device_QueryInterface(g_dev, &IID_IDXGIDevice, (void **)&device), "IDXGIDevice");
     check_hr(IDXGIDevice_GetAdapter(device, &adapter), "GetAdapter");
     check_hr(IDXGIAdapter_GetDesc(adapter, &info), "GetDesc(adapter)");
@@ -179,6 +224,7 @@ static void init_swap_chain(void)
     g_sc_hwnd = test_window;
     g_sc_w = desc.Width;
     g_sc_h = desc.Height;
+    g_hdr_on = use_float_buffer;
 }
 
 static void init_device(const char *adapter)
@@ -300,6 +346,7 @@ static void reset_surfaces(void)
 }
 
 #include "casos_medicion.inc"
+#include "casos_sonda.inc"
 
 int main(int argc, char **argv)
 {
@@ -307,13 +354,22 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IONBF, 0);
     CHECK(argc >= 3);
     CHECK(!strcmp(argv[2], "warp") || !strcmp(argv[2], "hardware"));
-    test_scanout = argc == 3;
+    test_scanout = argc == 3 || strcmp(argv[3], "fallback");
+    if (!strcmp(argv[1], "sonda")) {
+        CHECK(argc == 5 && (!strcmp(argv[3], "sdr") || !strcmp(argv[3], "scrgb")));
+        test_stage_option = "1";
+        use_float_buffer = !strcmp(argv[3], "scrgb");
+        CHECK(!strcmp(argv[4], "1") || !strcmp(argv[4], "4"));
+    }
     init_device(argv[2]);
     printf("%s %s\n", argv[1], argv[2]);
     if (!strcmp(argv[1], "scanout")) test_clear_vs_draw();
     else if (!strcmp(argv[1], "aliadas")) test_aliases();
     else if (!strcmp(argv[1], "orden")) test_order();
     else if (!strcmp(argv[1], "presion")) test_pressure();
+    else if (!strcmp(argv[1], "sonda")) test_stage_probe((unsigned)atoi(argv[4]));
     else CHECK(0);
+    if (!test_stage_option)
+        CHECK(!g_stage_probe_next && !g_stage_probe_resolved && !g_stage_probe_evictions);
     return 0;
 }

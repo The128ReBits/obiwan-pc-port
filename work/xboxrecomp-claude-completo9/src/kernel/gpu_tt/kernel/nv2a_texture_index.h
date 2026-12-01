@@ -12,7 +12,7 @@ typedef struct {
 typedef struct {
     uint16_t buckets[TEX_INDEX_BUCKETS];
     TexIndexLink slots[TEX_INDEX_CAPACITY + 1];  /* zero ends a list */
-    uint16_t count, newest, oldest;
+    uint16_t count, newest, oldest, free_slot;
 } TexIndex;
 
 static unsigned tex_index_bucket(uint32_t offset, uint32_t color, uint32_t w,
@@ -40,18 +40,32 @@ static void tex_index_touch(TexIndex *index, uint16_t slot)
     index->newest = slot;
 }
 
-/* Call after acquiring the replacement resources. Allocation failure leaves
- * the old entry in place. The caller owns the payload at slot - 1. */
+static uint16_t tex_index_remove_oldest(TexIndex *index)
+{
+    uint16_t slot = index->oldest;
+    TexIndexLink *link = &index->slots[slot];
+    uint16_t *old = &index->buckets[link->bucket];
+    while (*old != slot) old = &index->slots[*old].collision;
+    *old = link->collision;
+    index->oldest = link->newer;
+    if (index->oldest) index->slots[index->oldest].older = 0;
+    else index->newest = 0;
+    *link = (TexIndexLink){ .collision = index->free_slot };
+    index->free_slot = slot;
+    return slot;
+}
+
+/* The caller owns the payload at slot - 1 and releases any previous entry. */
 static uint16_t tex_index_insert(TexIndex *index, unsigned bucket)
 {
     uint16_t slot;
-    if (index->count < TEX_INDEX_CAPACITY) {
-        slot = ++index->count;
+    if (!index->free_slot && index->count == TEX_INDEX_CAPACITY)
+        tex_index_remove_oldest(index);
+    if (index->free_slot) {
+        slot = index->free_slot;
+        index->free_slot = index->slots[slot].collision;
     } else {
-        slot = index->oldest;
-        uint16_t *old = &index->buckets[index->slots[slot].bucket];
-        while (*old != slot) old = &index->slots[*old].collision;
-        *old = index->slots[slot].collision;
+        slot = ++index->count;
     }
 
     TexIndexLink *link = &index->slots[slot];

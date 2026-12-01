@@ -56,12 +56,22 @@ static uint64_t gpu_bc_hash(const uint8_t *src, UINT bytes)
 
 typedef struct {
     GTex gpu;
-    uint32_t epoch, writes;
+    uint32_t epoch, writes, bytes;
     uint64_t checksum;
 } GBCTexture;
 
 /* Four ways keep all stages of one draw live even when their keys collide. */
 static GBCTexture g_bc[256][4];
+static uint64_t g_bc_bytes;
+
+static void gpu_bc_drop(GBCTexture *e)
+{
+    if (!e->gpu.tex) return;
+    g_bc_bytes -= e->bytes;
+    ID3D11ShaderResourceView_Release(e->gpu.srv);
+    ID3D11Texture2D_Release(e->gpu.tex);
+    memset(e, 0, sizeof *e);
+}
 
 static int gpu_bc_enabled(void)
 {
@@ -117,6 +127,19 @@ static ID3D11ShaderResourceView *gpu_bc_get(const Texture *t, uint32_t format, u
         ID3D11ShaderResourceView *srv;
         D3D11_TEXTURE2D_DESC d = {0};
         D3D11_SUBRESOURCE_DATA initial[12];
+        /* More than one slot can be needed to trim a cache of mixed sizes.
+         * Keep the selected slot out of the scan, and account for its reuse. */
+        while (gpu_limit_render_memory() && g_bc_bytes - victim->bytes + bytes > (128ull << 20)) {
+            GBCTexture *oldest = NULL;
+            for (unsigned j = 0; j < 256; ++j)
+                for (unsigned k = 0; k < 4; ++k) {
+                    GBCTexture *e = &g_bc[j][k];
+                    if (e != victim && e->gpu.tex && (!oldest || e->gpu.used < oldest->gpu.used))
+                        oldest = e;
+                }
+            if (!oldest) return NULL;
+            gpu_bc_drop(oldest);
+        }
         for (unsigned i = 0; i < levels; ++i)
             initial[i] = (D3D11_SUBRESOURCE_DATA){ src + layout[i].offset, layout[i].pitch, layout[i].bytes };
         d.Width = t->width; d.Height = t->height; d.MipLevels = levels; d.ArraySize = 1;
@@ -128,10 +151,11 @@ static ID3D11ShaderResourceView *gpu_bc_get(const Texture *t, uint32_t format, u
             return NULL;
         }
         entry = victim;
-        if (entry->gpu.srv) ID3D11ShaderResourceView_Release(entry->gpu.srv);
-        if (entry->gpu.tex) ID3D11Texture2D_Release(entry->gpu.tex);
+        gpu_bc_drop(entry);
         entry->gpu = (GTex){ .off = t->offset, .color = t->color, .w = t->width, .h = t->height,
                              .levels = levels, .tex = tex, .srv = srv };
+        entry->bytes = bytes;
+        g_bc_bytes += bytes;
     } else if (checksum != entry->checksum) {
         for (unsigned i = 0; i < levels; ++i)
             ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)entry->gpu.tex,

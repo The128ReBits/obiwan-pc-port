@@ -3103,7 +3103,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             uint32_t done = s_gpu.drawn_offset ? s_gpu.drawn_offset
                                                : s_gpu.color_offset;
             if (done) {
-                if (gpu_on()) gpu_present(dma_resolve(done), s_gpu.pitch & 0xFFFF);
+                if (gpu_on()) gpu_present(dma_resolve(done), s_gpu.pitch & 0xFFFF, NULL);
                 xbox_FramebufferWindowSet(dma_resolve(done), s_gpu.pitch);
                 xbox_FramebufferWindowPresent(dma_resolve(done), s_gpu.pitch);
             }
@@ -3590,7 +3590,7 @@ int nv2a_replay(const char *path)
     }
     if (gpu_on()) {
         uint32_t done = s_gpu.drawn_offset ? s_gpu.drawn_offset : s_gpu.color_offset;
-        gpu_readback(dma_resolve(done), s_gpu.pitch & 0xFFFF);
+        gpu_readback(dma_resolve(done), s_gpu.pitch & 0xFFFF, NULL);
 #if defined(_WIN32)
         if (getenv("RECOMP_REPLAY_ZBMP")) {
             int i;

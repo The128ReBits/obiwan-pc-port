@@ -23,6 +23,7 @@
 #include <d3d11.h>
 #include <dxgi1_6.h>   /* (1.9.3) IDXGIFactory5: tearing; (1.9.7) IDXGIOutput6, IDXGISwapChain3: HDR */
 #include <d3dcompiler.h>
+#include <psapi.h>
 #include "../platform/d3dcompile_dyn.h"
 #include "../platform/d3d11_dyn.h"
 #include "nv2a_d3d11_shaders.h"
@@ -283,7 +284,8 @@ typedef struct {
     ID3D11RenderTargetView *rtv1;
     ID3D11DepthStencilView *dsv1;
     ID3D11ShaderResourceView *msrv;
-    uint8_t ms_new, ss_new;
+    uint8_t ms_new, ss_new, ms_samples;
+    uint64_t allocation_id;
 } GSurf;
 static int g_msaa = 1;   /* samples: 1 (none), 2, 4 or 8 */
 static uint64_t g_wr_clock;
@@ -291,6 +293,7 @@ extern volatile uint32_t g_pb_runs;
 #define GSURF_MAX 48
 static GSurf g_surf[GSURF_MAX];
 static uint64_t g_surf_by_base[256];
+static uint64_t g_surf_ms_bytes;
 static uint64_t g_clock;
 
 _Static_assert(GSURF_MAX <= 64, "render target index needs one bit per slot");
@@ -421,6 +424,7 @@ static void gsurf_free(GSurf *s)
     if (s->rtv) ID3D11RenderTargetView_Release(s->rtv);
     if (s->dsv) ID3D11DepthStencilView_Release(s->dsv);
     if (s->mtex) {
+        g_surf_ms_bytes -= (uint64_t)s->pw * s->ph * s->ms_samples * 4;
         if (s->rtv1) ID3D11RenderTargetView_Release(s->rtv1);
         if (s->dsv1) ID3D11DepthStencilView_Release(s->dsv1);
         if (s->msrv) ID3D11ShaderResourceView_Release(s->msrv);
@@ -446,12 +450,20 @@ static void gsurf_upload(GSurf *s, const uint8_t *m, uint32_t pitch)
 
 /* ---- (1.9) MSAA ---- */
 static int g_msaa_bad;   /* a multisampled surface could not be made: off at the next frame */
+static int gpu_limit_render_memory(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) enabled = xbox_RecompFix("RENDER_MEMORY_BUDGET");
+    return enabled;
+}
+
 /* the samples for a surface this size: fewer when the picture is huge (a
  * 12x internal resolution at 8x would want gigabytes) */
 static int msaa_samples(uint32_t pw, uint32_t ph)
 {
     int n = g_msaa;
-    while (n > 1 && (uint64_t)pw * ph * (uint64_t)n * 8u > (1536ull << 20)) n >>= 1;   /* (colour + zeta, 1.5 GB) */
+    uint64_t pair_budget = (gpu_limit_render_memory() ? 256ull : 1536ull) << 20;
+    while (n > 1 && (uint64_t)pw * ph * (uint64_t)n * 8u > pair_budget) n >>= 1;
     while (n > 1) {
         UINT q1 = 0, q2 = 0;
         ID3D11Device_CheckMultisampleQualityLevels(g_dev, DXGI_FORMAT_B8G8R8A8_UNORM, (UINT)n, &q1);
@@ -497,9 +509,12 @@ static void gsurf_ms_make(GSurf *s, const D3D11_TEXTURE2D_DESC *plain)
     int n;
     /* Small shadow maps and effects are sampled at their original texel
      * centers. Keep them single-sampled and avoid resolving their depth. */
+    s->ms_samples = 1; /* A refusal is remembered until this slot is replaced. */
     if (!GS_SCALED(s->w, s->h)) return;
     n = msaa_samples(td.Width, td.Height);
     if (n <= 1) return;
+    uint64_t bytes = (uint64_t)td.Width * td.Height * (unsigned)n * 4;
+    if (gpu_limit_render_memory() && g_surf_ms_bytes + bytes > (768ull << 20)) return;
     td.SampleDesc.Count = (UINT)n; td.SampleDesc.Quality = 0;
     td.BindFlags = s->is_depth ? (D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE) : D3D11_BIND_RENDER_TARGET;
     if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &s->mtex))) { s->mtex = NULL; g_msaa_bad = 1; return; }
@@ -536,6 +551,8 @@ static void gsurf_ms_make(GSurf *s, const D3D11_TEXTURE2D_DESC *plain)
         ID3D11DeviceContext_ClearRenderTargetView(g_ctx, s->rtv, z);
         s->ss_new = 1;
     }
+    s->ms_samples = (uint8_t)n;
+    g_surf_ms_bytes += bytes;
 }
 /* the plain texture made from what was drawn (before anything reads it) */
 static void gsurf_resolve(GSurf *s)
@@ -594,6 +611,8 @@ static void gsurf_ms_drop(GSurf *s)
     if (s->msrv) ID3D11ShaderResourceView_Release(s->msrv);
     s->msrv = NULL;
     ID3D11Texture2D_Release(s->mtex);
+    g_surf_ms_bytes -= (uint64_t)s->pw * s->ph * s->ms_samples * 4;
+    s->ms_samples = 1;
     s->mtex = NULL; s->ms_new = s->ss_new = 0;
 }
 
@@ -674,7 +693,7 @@ static GSurf *gsurf_find_target(uint32_t base, uint32_t w, uint32_t h, uint32_t 
 
 static void gsurf_sync_from_mem(GSurf *s);
 
-static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth)
+static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth, int for_draw)
 {
     GSurf *s, *victim, **cache_entry;
     D3D11_TEXTURE2D_DESC td;
@@ -685,9 +704,13 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth)
     s = gsurf_find_target(base, w, h, format, depth, cache_entry ? *cache_entry : NULL, &victim);
     ID3D11Texture2D *keep = NULL;     /* a colour surface that grows keeps what it holds */
     uint32_t keep_pw = 0, keep_ph = 0, keep_w = 0, keep_h = 0;
-    uint64_t keep_rw = 0;
+    uint64_t keep_rw = 0, keep_allocation = 0;
     D3D11_BOX keep_box = {0};
     if (s && s->w >= w && s->h >= h) {
+        if (for_draw && g_msaa > 1 && !s->ms_samples) {
+            ID3D11Texture2D_GetDesc(s->tex, &td);
+            gsurf_ms_make(s, &td);
+        }
         s->used = ++g_clock;
         if (cache_entry) *cache_entry = s;
         return s;
@@ -704,6 +727,7 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth)
             keep = s->tex; ID3D11Texture2D_AddRef(keep);
             keep_pw = s->pw; keep_ph = s->ph; keep_w = s->w; keep_h = s->h;
             keep_rw = s->rw;
+            keep_allocation = s->allocation_id;
         }
         gsurf_free(s);
     }
@@ -762,10 +786,11 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth)
             }
         }
     }
-    s->base = base; s->w = w; s->h = h; s->is_depth = (uint32_t)depth; s->format = format; s->used = ++g_clock;
+    s->base = base; s->w = w; s->h = h; s->is_depth = (uint32_t)depth; s->format = format;
+    s->allocation_id = s->used = ++g_clock;
     s->pw = RSX_(w, w, h); s->ph = RSY_(h, w, h);
     if (!depth) s->rtv1 = s->rtv;   /* (the plain texture's view; another when multisampled) */
-    if (g_msaa > 1) gsurf_ms_make(s, &td);
+    if (g_msaa > 1 && (for_draw || !gpu_limit_render_memory())) gsurf_ms_make(s, &td);
     if (gpu_cached_option(0)) {
         static int n;
         if (n++ < 200)
@@ -793,6 +818,7 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth)
             ID3D11DeviceContext_CopySubresourceRegion(g_ctx, (ID3D11Resource *)s->tex, 0, 0, 0, 0,
                                                       (ID3D11Resource *)keep, 0, &keep_box);
             if (!s->rw) s->rw = keep_rw;
+            s->allocation_id = keep_allocation;
         }
         ID3D11Texture2D_Release(keep);
     }
@@ -900,6 +926,27 @@ int xbox_FrameUsedTexture(uint32_t hash)
 }
 static GTex g_tex[TEX_INDEX_CAPACITY];
 static TexIndex g_tex_index;
+static uint64_t g_tex_bytes;
+
+static uint64_t gtex_bytes(uint32_t w, uint32_t h, unsigned levels)
+{
+    uint64_t bytes = 0;
+    for (unsigned i = 0; i < levels; ++i) {
+        bytes += (uint64_t)w * h * 4;
+        if (w > 1) w >>= 1;
+        if (h > 1) h >>= 1;
+    }
+    return bytes;
+}
+
+static void gtex_drop(GTex *entry)
+{
+    if (!entry->tex) return;
+    g_tex_bytes -= gtex_bytes(entry->w, entry->h, entry->levels);
+    ID3D11ShaderResourceView_Release(entry->srv);
+    ID3D11Texture2D_Release(entry->tex);
+    memset(entry, 0, sizeof *entry);
+}
 #include "nv2a_d3d11_depth.inc"
 
 #include "nv2a_d3d11_bc.inc"
@@ -1066,6 +1113,9 @@ static ID3D11ShaderResourceView *gtex_get(const Texture *t, unsigned levels)
             td.BindFlags |= D3D11_BIND_RENDER_TARGET;
             td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
         }
+        uint64_t bytes = gtex_bytes(t->width, t->height, levels);
+        while (gpu_limit_render_memory() && g_tex_bytes + bytes > (256ull << 20))
+            gtex_drop(&g_tex[tex_index_remove_oldest(&g_tex_index) - 1]);
         g_slow_new_n++;
         if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &tex))) return NULL;
         if (FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)tex, NULL, &srv))) {
@@ -1073,10 +1123,10 @@ static ID3D11ShaderResourceView *gtex_get(const Texture *t, unsigned levels)
             return NULL;
         }
         e = &g_tex[tex_index_insert(&g_tex_index, bucket) - 1];
-        if (e->srv) ID3D11ShaderResourceView_Release(e->srv);
-        if (e->tex) ID3D11Texture2D_Release(e->tex);
+        gtex_drop(e);
         *e = (GTex){ .off = t->offset, .color = t->color, .w = t->width, .h = t->height,
                      .pitch = t->pitch, .levels = levels, .ver = ver - 1, .tex = tex, .srv = srv };
+        g_tex_bytes += bytes;
     }
     if (e->ver != ver) {
         LARGE_INTEGER uq0, uq1;
@@ -1762,6 +1812,8 @@ static GSurf *g_cur_rt, *g_cur_ds;
 /* Keep the address and pitch from the draw that wrote the visible channels.
  * The pending flip can already have a different render target and pitch bound. */
 static uint32_t g_present_draw_base, g_present_draw_pitch;
+static GSurf *g_present_draw_surface;
+static uint64_t g_present_draw_allocation;
 
 static void gsurf_mark_written(GSurf *s)
 {
@@ -1778,6 +1830,8 @@ static void gpu_record_draw_writes(void)
         if (s_3d.color_mask & 0x00010101u) {
             g_present_draw_base = g_cur_rt->base;
             g_present_draw_pitch = s_gpu.pitch & 0xFFFFu;
+            g_present_draw_surface = g_cur_rt;
+            g_present_draw_allocation = g_cur_rt->allocation_id;
         }
     }
     if (!g_cur_ds) return;
@@ -2099,7 +2153,7 @@ static int gpu_bind_targets(int need_depth)
         ? (s_gpu.pitch & 0xFFFF) / bpp : s_gpu.clip_x + s_gpu.clip_w;
     if (((s_gpu.format >> 8) & 0xF) == 2) w = s_gpu.clip_x + s_gpu.clip_w;   /* swizzled: no pitch */
     h = s_gpu.clip_y + s_gpu.clip_h;
-    g_cur_rt = gsurf_get(base, w, h, 0);
+    g_cur_rt = gsurf_get(base, w, h, 0, 1);
     if (!g_cur_rt) return 0;
     g_cur_rt->wr = ++g_wr_clock;
     gsurf_sync_from_mem(g_cur_rt);
@@ -2108,10 +2162,14 @@ static int gpu_bind_targets(int need_depth)
         /* No zeta offset seen yet (a replayed capture starts mid-stream):
          * a private zeta for this colour target. */
         uint32_t zb = s_zeta_offset ? dma_resolve(s_zeta_offset) : (base | 1u);
-        g_cur_ds = gsurf_get(zb, g_cur_rt->w, g_cur_rt->h, 1);
+        g_cur_ds = gsurf_get(zb, g_cur_rt->w, g_cur_rt->h, 1, 1);
         if (g_cur_ds) g_cur_ds->wr = ++g_wr_clock;
     }
-    if (g_cur_ds && !g_cur_rt->mtex != !g_cur_ds->mtex) gsurf_ms_drop(g_cur_rt->mtex ? g_cur_rt : g_cur_ds);   /* (MSAA: both or neither) */
+    if (g_cur_ds && (g_cur_rt->mtex || g_cur_ds->mtex)
+        && g_cur_rt->ms_samples != g_cur_ds->ms_samples) {
+        gsurf_ms_drop(g_cur_rt);
+        gsurf_ms_drop(g_cur_ds);
+    }
     if (g_cur_rt->mtex) gsurf_push(g_cur_rt);
     gpu_apply_draw_targets();
     return 1;
@@ -4192,7 +4250,7 @@ static int gpu_blit(uint32_t sb, uint32_t db, uint32_t ix, uint32_t iy, uint32_t
          * than as tall as the first patch. */
         uint32_t dh = oy + h;
         if (dw == src->w && dh < src->h) dh = src->h;
-        dst = gsurf_get(db, dw, dh, 0);
+        dst = gsurf_get(db, dw, dh, 0, 0);
     }
     if (!dst) return 0;
     if (ix + w > src->w) w = src->w > ix ? src->w - ix : 0;
@@ -4240,11 +4298,11 @@ static int gpu_blit(uint32_t sb, uint32_t db, uint32_t ix, uint32_t iy, uint32_t
 }
 
 /* Copy a GPU surface back into guest memory (frame dumps, replay, captures). */
-static void gpu_readback(uint32_t base, uint32_t pitch)
+static void gpu_readback(uint32_t base, uint32_t pitch, GSurf *view)
 {
     gpu_mb_flush();
     g_slow_rb_n++;
-    GSurf *s = gsurf_find(base, 0);
+    GSurf *s = view ? view : gsurf_find(base, 0);
     D3D11_TEXTURE2D_DESC td;
     ID3D11Texture2D *st = NULL;
     D3D11_MAPPED_SUBRESOURCE ms;
@@ -4369,11 +4427,7 @@ static void gpu_apply_settings(void)
             if (g_smp_c[i].obj) ID3D11SamplerState_Release((ID3D11SamplerState *)g_smp_c[i].obj);
         memset(g_smp_c, 0, sizeof g_smp_c);
         if (mips != g_mips) {
-            for (i = 0; i < TEX_INDEX_CAPACITY; i++) {
-                if (g_tex[i].srv) ID3D11ShaderResourceView_Release(g_tex[i].srv);
-                if (g_tex[i].tex) ID3D11Texture2D_Release(g_tex[i].tex);
-                memset(&g_tex[i], 0, sizeof g_tex[i]);
-            }
+            for (i = 0; i < TEX_INDEX_CAPACITY; i++) gtex_drop(&g_tex[i]);
             memset(&g_tex_index, 0, sizeof g_tex_index);
         }
         g_aniso = aniso; g_mips = mips;
@@ -4612,9 +4666,52 @@ static const uint8_t *capture_hdr_srgb(float paper)
     return table;
 }
 
-static void gpu_present(uint32_t base, uint32_t pitch)
+static void gpu_memory_report(unsigned frame)
+{
+    static int enabled = -1;
+    static ULONGLONG next;
+    if (enabled < 0) {
+        const char *opt = getenv("RECOMP_RENDER_MEMORY_LOG");
+        enabled = opt && *opt == '1';
+    }
+    if (!enabled) return;
+    ULONGLONG now = GetTickCount64();
+    if (now < next) return;
+    next = now + 1000;
+
+    PROCESS_MEMORY_COUNTERS_EX proc = {0};
+    int have_proc = K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&proc, sizeof proc);
+    DXGI_QUERY_VIDEO_MEMORY_INFO local = {0}, shared = {0};
+    IDXGIDevice *device = NULL;
+    IDXGIAdapter *adapter = NULL;
+    IDXGIAdapter3 *adapter3 = NULL;
+    int have_local = 0, have_shared = 0;
+    if (SUCCEEDED(ID3D11Device_QueryInterface(g_dev, &IID_IDXGIDevice, (void **)&device))) {
+        if (SUCCEEDED(IDXGIDevice_GetAdapter(device, &adapter))) {
+            if (SUCCEEDED(IDXGIAdapter_QueryInterface(adapter, &IID_IDXGIAdapter3, (void **)&adapter3))) {
+                have_local = SUCCEEDED(IDXGIAdapter3_QueryVideoMemoryInfo(adapter3, 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local));
+                have_shared = SUCCEEDED(IDXGIAdapter3_QueryVideoMemoryInfo(adapter3, 0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared));
+                IDXGIAdapter3_Release(adapter3);
+            }
+            IDXGIAdapter_Release(adapter);
+        }
+        IDXGIDevice_Release(device);
+    }
+    uint64_t plain = 0;
+    for (unsigned i = 0; i < GSURF_MAX; ++i)
+        if (g_surf[i].tex) plain += (uint64_t)g_surf[i].pw * g_surf[i].ph * 4;
+    double mib = 1.0 / (1u << 20);
+    fprintf(stderr, "  [GPUMEM] pid %lu frame %u MiB private %.1f working %.1f local %.1f/%.1f shared %.1f/%.1f surfaces %.1f msaa %.1f decoded %.1f bgra %.1f bc %.1f\n",
+            GetCurrentProcessId(), frame, have_proc ? proc.PrivateUsage * mib : -1.0, have_proc ? proc.WorkingSetSize * mib : -1.0,
+            have_local ? local.CurrentUsage * mib : -1.0, have_local ? local.Budget * mib : -1.0,
+            have_shared ? shared.CurrentUsage * mib : -1.0, have_shared ? shared.Budget * mib : -1.0,
+            plain * mib, g_surf_ms_bytes * mib, s_texc_bytes * mib, g_tex_bytes * mib, g_bc_bytes * mib);
+}
+
+static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
 {
     unsigned frame = g_present_n;
+    gpu_memory_report(frame);
     int inspect = frame == g_inspect_frame;
     int movie = xbox_MoviePlaying();
     int crawl = xbox_opening_crawl != 0;
@@ -4622,7 +4719,7 @@ static void gpu_present(uint32_t base, uint32_t pitch)
     gpu_mb_flush();
     hud_frame_end();   /* this frame's HUD pieces, grouped (hud_wide_x) */
     HWND hwnd = xbox_FramebufferHwnd();
-    GSurf *s = gsurf_present_view(base);
+    GSurf *s = view ? view : gsurf_present_view(base);
     D3D11_VIEWPORT vp;
     RECT rc;
     /* Frame dumps read the GPU's picture back into guest memory; only on
@@ -4635,7 +4732,7 @@ static void gpu_present(uint32_t base, uint32_t pitch)
             every = (e && atoi(e) > 0) ? (unsigned)atoi(e) / 4 : 15;
             if (!every) every = 1;
         }
-        if (k++ % every == 0) gpu_readback(base, pitch);
+        if (k++ % every == 0) gpu_readback(base, pitch, s);
     }
     if (!hwnd || !s) return;
     if (gpu_overlay_trace()) {

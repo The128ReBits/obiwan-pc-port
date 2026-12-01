@@ -1134,6 +1134,15 @@ typedef struct {
 extern volatile uint32_t g_pb_runs;
 static TexCacheEnt s_texc[TEX_INDEX_CAPACITY];
 static TexIndex s_texc_index;
+static uint64_t s_texc_bytes;
+
+static void texc_drop(TexCacheEnt *entry)
+{
+    if (!entry->argb) return;
+    s_texc_bytes -= (uint64_t)entry->w * entry->h * 4;
+    free(entry->argb);
+    memset(entry, 0, sizeof *entry);
+}
 /* (1.9.3) Frames presented (the D3D11 renderer counts them). Swizzled
  * textures -- loaded art the CPU does not rewrite as it goes -- have their
  * content checked once a frame rather than once a kick: re-summing a couple
@@ -1519,12 +1528,19 @@ static const uint32_t *texc_get(const Texture *t)
     }
     if (e && e->gen == gen && e->trev == xbox_tex_rev && e->sum != sum && e->redec >= 2) s_tex_dyn[(t->offset >> 12) & 16383u] = 1;   /* (changed twice: not just a new level in the same memory) */
     if (!e) {
-        uint32_t *argb = (uint32_t *)malloc((size_t)t->width * t->height * 4);
+        size_t decoded_bytes = (size_t)t->width * t->height * 4;
+        static int bounded = -1;
+        if (bounded < 0) bounded = xbox_RecompFix("RENDER_MEMORY_BUDGET");
+        /* A decoded texture is at most 16 MiB. This bound leaves room
+         * for every stage of a draw, even at their maximum dimensions. */
+        while (bounded && s_texc_bytes + decoded_bytes > (192ull << 20))
+            texc_drop(&s_texc[tex_index_remove_oldest(&s_texc_index) - 1]);
+        uint32_t *argb = (uint32_t *)malloc(decoded_bytes);
         if (!argb) return NULL;
         e = &s_texc[tex_index_insert(&s_texc_index, bucket) - 1];
-        e->redec = 0;
-        free(e->argb);
+        texc_drop(e);
         e->argb = argb;
+        s_texc_bytes += decoded_bytes;
         e->off = t->offset; e->color = t->color; e->w = t->width; e->h = t->height; e->pitch = t->pitch;
     }
     e->sum = sum;

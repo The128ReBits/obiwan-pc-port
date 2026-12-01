@@ -440,25 +440,32 @@ void nv2a_gpu_tt_present(void)
     uint32_t done = s_gpu.drawn_offset ? s_gpu.drawn_offset : s_gpu.color_offset;
     uint32_t base = dma_resolve(done), pitch = s_gpu.pitch & 0xFFFFu;
     static int prefer_color_draw = -1;
+    static int prefer_exact_view = -1;
     int from_color_draw = 0;
+    GSurf *view = NULL;
     cap_on_flip();
     g_nv2a_flips++;
     unsigned frame = g_present_n;
     { extern void xbox_MaxShadowsOnFlip(void); xbox_MaxShadowsOnFlip(); }   /* (Claude completo-8) RECOMP_MAXSHADOWS */
     { extern void xbox_FpsClampOnFlip(void); xbox_FpsClampOnFlip(); }   /* (Claude completo-9) RECOMP_FPSCLAMP */
     if (prefer_color_draw < 0) prefer_color_draw = xbox_RecompFix("PRESENT_COLOR_DRAW");
+    if (prefer_exact_view < 0) prefer_exact_view = xbox_RecompFix("PRESENT_EXACT_VIEW");
     if (prefer_color_draw) {
         gpu_mb_flush(); /* Reports the last merged draw only once it has been submitted. */
         if (g_present_draw_pitch) {
             base = g_present_draw_base;
             pitch = g_present_draw_pitch;
             from_color_draw = 1;
+            if (prefer_exact_view && g_present_draw_surface && g_present_draw_surface->tex &&
+                g_present_draw_surface->allocation_id == g_present_draw_allocation)
+                view = g_present_draw_surface;
         }
     }
     /* A flip without colour geometry can still be a CPU-written movie or loading screen. */
     g_present_draw_base = g_present_draw_pitch = 0;
+    g_present_draw_surface = NULL;
     if (from_color_draw || (done && s_gpu.pitch))
-        gpu_present(base, pitch);
+        gpu_present(base, pitch, view);
     {   /* (Claude completo-8) RECOMP_FLIP_LOG=1 (a measure, off by default):
          * one line per flip -- draws since the last one, the surface drawn,
          * the one now bound, and whether a frame reached the window. */

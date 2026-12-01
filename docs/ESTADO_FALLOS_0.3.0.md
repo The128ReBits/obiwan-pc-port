@@ -40,7 +40,8 @@ relativas a `%LOCALAPPDATA%\ObiWanRecomp-dev` (privado, no se publica).
 
 ## Seguimiento de render, 1 de diciembre
 
-Motor `564ec16e…8fbd`, compilado desde limpio sin IPO ni PGO. Verificado por pruebas aisladas, pendiente de partida.
+Primera tanda en el motor `564ec16e…8fbd`, compilado sin IPO ni PGO. La revisión posterior añade los índices de
+texturas y superficies. Todos los cambios de esta sección pasaron pruebas aisladas y quedan pendientes de partida.
 
 | Cambio | Comprobación aislada | Commit |
 |---|---|---|
@@ -48,6 +49,7 @@ Motor `564ec16e…8fbd`, compilado desde limpio sin IPO ni PGO. Verificado por p
 | Ampliación de targets | D3D11 WARP con MSAA 4× conservó el rojo escrito por la GPU en el área previa y leyó el área nueva de la memoria invitada. El comportamiento anterior perdía el rojo. | `a5423a2` |
 | Reparto de vértices | 6000 lotes en cada modo. El nuevo reparto completó cada vértice una vez, con cuatro hilos y en una prueba en la que solo avanzó el hilo de render. El reparto anterior sirvió de control con cuatro hilos. | `42cc355` |
 | Caché y medición HLSL por hilo | Se compiló HLSL real en dos hilos. Cada uno registró su propia compilación. Se serializa la inicialización de la DLL y de la ruta de caché. | `109cfbf` |
+| Texturas y superficies en escenas cargadas | El índice de texturas eligió la misma entrada en 1,2 millones de consultas sintéticas. D3D11 WARP comprobó expulsión, actualizaciones y claves de pitch y mip. En 400 000 consultas mixtas, el índice de superficies eligió la misma vista incluso durante las sustituciones. | `82734a3`, `af5a0ec` |
 
 ## Abiertos
 
@@ -67,6 +69,7 @@ Motor `564ec16e…8fbd`, compilado desde limpio sin IPO ni PGO. Verificado por p
 | Vídeos | «ampliar» recorta un 25 % del cuadro 4:3 | «Ajustar» ahora conserva el cuadro completo con la misma clave de perfil. Cambio hecho, pendiente de prueba en el juego (`eaa0a38`, `RECOMP_FIX_MOVIE_SAFE_FIT`) | comparar la misma cinta con subtítulos en 4:3 y 16:9 |
 | Menú | 67–98 fps según carga | ver «Menú» | diseño de copia al publicar |
 | Combate | ~7–8 ms/frame de CPU del juego en C9 y parones durante la sesión R | el peor frame de R tardó 6418 ms, con 6413 ms en el recorrido. Los vértices esperan ahora a los bloques pendientes (`42cc355`) y la medición de shaders se separa por hilo (`109cfbf`). | repetir el mismo combate sin volcar BMP y comparar `VERTEX_CHUNK_WAIT=0`. Revisar `[GPUSTALL]`, incluido `vertex_wait`, y contrastar el recorrido frío y su repetición. |
+| Entrada a zonas y aparición de enemigos | caídas de fps comunicadas por Daniel | los índices de texturas y superficies eliminan recorridos repetidos del render. En Jin'ha, solo uno de 65 avisos `[SLOWFRAME]` del log histórico registró texturas nuevas. | comparar con el candidato anterior en el mismo recorrido y combate. Medir p99 y picos de tiempo de frame, y distinguir `title-main` del hilo de render. |
 | Traducción | 360 marcadores en 328 direcciones (316 en XGRPH) | pueden ser datos o código no alcanzado | trazas y alcanzabilidad antes de contarlos como fallo |
 
 ## Menú: espera `00370913`

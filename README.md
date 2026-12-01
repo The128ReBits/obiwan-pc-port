@@ -48,7 +48,8 @@ permission once, several GB, Internet needed). Then it creates Start menu / desk
 
 - Windows SmartScreen will say *unknown publisher* because the exe is not signed: *More info → Run anyway*.
 - With *Controlled folder access* on, Documents and Desktop are protected: install to the default folder.
-- Uninstalling deletes the install folder; saved games (`%LOCALAPPDATA%\ObiWanRecomp-dev`) and your ISO stay.
+- Uninstalling removes the port executables and shortcuts. The install folder, extracted game files, profiles,
+  saves and your ISO are kept.
 
 To build the installer yourself: `tools\build_setup_obiwan.cmd` (needs MSVC 2022 and Python 3.12 with capstone 5.0.9).
 
@@ -120,7 +121,8 @@ instaladas* para desinstalarlo. Para el juego hacen falta unos 4 GB libres.
 
 - SmartScreen de Windows dirá *editor desconocido* porque el exe no está firmado: *Más información → Ejecutar de todas formas*.
 - Con *Acceso controlado a carpetas* activado, Documentos y Escritorio están protegidos: instala en la carpeta que sale por defecto.
-- Al desinstalar se borra la carpeta de instalación; las partidas (`%LOCALAPPDATA%\ObiWanRecomp-dev`) y tu ISO se quedan.
+- Al desinstalar se retiran los ejecutables y accesos directos del port. Se conservan la carpeta de instalación,
+  los archivos extraídos, los perfiles, las partidas y tu ISO.
 
 #### A mano: `Instalar Obi-Wan.cmd`
 

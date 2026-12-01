@@ -646,16 +646,21 @@ static GSurf *gsurf_find_target(uint32_t base, uint32_t w, uint32_t h, uint32_t 
     return NULL;
 }
 
+static void gsurf_sync_from_mem(GSurf *s);
+
 static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth)
 {
     GSurf *s, *victim, **cache_entry;
     D3D11_TEXTURE2D_DESC td;
     HRESULT hr;
+    static int preserve_growth = -1;
     uint32_t format = depth ? (s_gpu.format & 0xF0u) : (s_gpu.format & 0xFu);
     cache_entry = gsurf_target_cache_entry(base, w, h, format, depth);
     s = gsurf_find_target(base, w, h, format, depth, cache_entry ? *cache_entry : NULL, &victim);
     ID3D11Texture2D *keep = NULL;     /* a colour surface that grows keeps what it holds */
     uint32_t keep_pw = 0, keep_ph = 0, keep_w = 0, keep_h = 0;
+    uint64_t keep_rw = 0;
+    D3D11_BOX keep_box = {0};
     if (s && s->w >= w && s->h >= h) {
         s->used = ++g_clock;
         if (cache_entry) *cache_entry = s;
@@ -665,8 +670,14 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth)
         if (w < s->w) w = s->w;
         if (h < s->h) h = s->h;
         if (!depth && s->tex) {
+            if (preserve_growth < 0) preserve_growth = xbox_RecompFix("GROW_SURFACE_COLOR");
+            if (preserve_growth) {
+                gsurf_sync_from_mem(s);
+                gsurf_resolve(s);
+            }
             keep = s->tex; ID3D11Texture2D_AddRef(keep);
             keep_pw = s->pw; keep_ph = s->ph; keep_w = s->w; keep_h = s->h;
+            keep_rw = s->rw;
         }
         gsurf_free(s);
     }
@@ -718,11 +729,11 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth)
              * it cleared the first patch to black -- the black boxes over
              * the lava. Only when both are at the same scale. */
             if (keep_pw * w == td.Width * keep_w && keep_ph * h == td.Height * keep_h) {
-                D3D11_BOX b = { 0, 0, 0, keep_pw, keep_ph, 1 };
-                ID3D11DeviceContext_CopySubresourceRegion(g_ctx, (ID3D11Resource *)s->tex, 0, 0, 0, 0,
-                                                          (ID3D11Resource *)keep, 0, &b);
+                keep_box = (D3D11_BOX){ 0, 0, 0, keep_pw, keep_ph, 1 };
+                if (!preserve_growth)
+                    ID3D11DeviceContext_CopySubresourceRegion(g_ctx, (ID3D11Resource *)s->tex, 0, 0, 0, 0,
+                                                              (ID3D11Resource *)keep, 0, &keep_box);
             }
-            ID3D11Texture2D_Release(keep);
         }
     }
     s->base = base; s->w = w; s->h = h; s->is_depth = (uint32_t)depth; s->format = format; s->used = ++g_clock;
@@ -748,6 +759,16 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth)
             s->mem_sum = gpu_mem_sum(base, pitch * h);
             s->rw = ++g_wr_clock;
         }
+    }
+    if (keep) {
+        /* The guest upload initializes newly exposed pixels. Restore the
+         * overlap afterwards, since that upload covered the whole texture. */
+        if (preserve_growth && keep_box.right) {
+            ID3D11DeviceContext_CopySubresourceRegion(g_ctx, (ID3D11Resource *)s->tex, 0, 0, 0, 0,
+                                                      (ID3D11Resource *)keep, 0, &keep_box);
+            if (!s->rw) s->rw = keep_rw;
+        }
+        ID3D11Texture2D_Release(keep);
     }
     if (cache_entry) *cache_entry = s;
     return s;

@@ -12,14 +12,12 @@ archivos de tu ISO y compila el port en tu PC.
 - **Una sola ventana:** `Obi-Wan.exe` abre los ajustes y, al pulsar Jugar, el juego en la misma ventana; al salir del
   juego vuelves a los ajustes. Es la entrada del menú Inicio, del escritorio y del botón Jugar del instalador.
   `Jugar Obi-Wan.exe` y `Configurar Obi-Wan.exe` se siguen compilando para los accesos antiguos.
-- **Imagen:** 16:9 con HUD 4:3, menús 4:3 / adaptados / estirados, vídeos originales / ampliados / estirados,
+- **Imagen:** 16:9 con HUD 4:3, menús 4:3 / adaptados / estirados, vídeos originales / ajustados / estirados,
   campo de visión 60–150 %, distancia de dibujado 50–200 %, perfiles rápidos (original, rendimiento, calidad, 4K,
   máximo, 5K, 8K), MSAA/FXAA, HDR, hasta 16 sombras de personajes. Los perfiles guardados de versiones anteriores
   se siguen leyendo.
-  - *Vídeos «ampliar»:* el vídeo ocupa todo el ancho y se recorta arriba y abajo un 25 % del cuadro 4:3. Las
-    películas del juego ya vienen con franjas negras dentro del 4:3 (unos 1,85:1), así que lo que se recorta son esas
-    franjas y no se pierde imagen. Un vídeo que ocupe todo el 4:3 sí perdería esa parte. «Estirar» no recorta pero
-    deforma; «original» deja franjas a los lados.
+  - *Vídeos en panorámica:* «Ajustar» conserva todo el cuadro y sus subtítulos. «Estirar» llena la ventana cambiando
+    las proporciones. «Original» mantiene el encuadre original.
 - **FPS:** `limite_fps = 0` (sin límite) y `fps_motor` hasta 1000 (por defecto 120, el del juego).
 - **Gráficos:** texturas de volumen y cubemaps (reflejos del agua), iluminación de función fija con dos caras y niebla
   generada, sesgo de profundidad de las sombras, filtrado de sombras, lectura en vivo del pushbuffer (arregla el
@@ -40,9 +38,8 @@ con SDL2.
 
 - Solo la ISO USA. Europa y España, más adelante.
 - El exe no está firmado: SmartScreen avisa de «editor desconocido».
-- Fallos abiertos: ver `docs/ESTADO_FALLOS_0.3.0.md` (parpadeo ocasional en Escape, cascada de Jin'ha, destello de
-  la cinemática inicial, borde del agua de L03_6a, salto sobre el agua).
-- En combate el límite es la CPU del propio juego recompilado, no la GPU.
+- Fallos abiertos en `docs/ESTADO_FALLOS_0.3.0.md`, incluidos los parones y destellos de Jin'ha, el parpadeo en
+  Escape y los defectos de agua en Jin'ha y Naboo.
 
 ### Licencias y créditos
 
@@ -63,12 +60,11 @@ the files from your ISO and compiles the port on your PC.
 - **One window:** `Obi-Wan.exe` opens the settings and, on Play, the game in the same window; leaving the game brings
   you back to the settings. It is the Start menu, desktop and installer Play entry. `Jugar Obi-Wan.exe` and
   `Configurar Obi-Wan.exe` are still built for old shortcuts.
-- **Image:** 16:9 with a 4:3 HUD, 4:3 / adapted / stretched menus, original / zoomed / stretched movies, field of view
+- **Image:** 16:9 with a 4:3 HUD, 4:3 / adapted / stretched menus, original / fitted / stretched movies, field of view
   60–150 %, draw distance 50–200 %, quick presets (original, performance, quality, 4K, max, 5K, 8K), MSAA/FXAA, HDR,
   up to 16 character shadows. Settings saved by earlier versions still load.
-  - *Zoomed movies:* the movie fills the width and 25 % of the 4:3 frame is cut at top and bottom. The game's films
-    are already letterboxed inside 4:3 (about 1.85:1), so what is cut is those black bars, not picture. A movie
-    filling the whole 4:3 frame would lose that part. "Stretch" doesn't crop but distorts; "original" keeps side bars.
+  - *Widescreen movies:* "Fit" preserves the full frame and subtitles. "Stretch" fills the window by changing
+    the proportions. "Original" keeps the original framing.
 - **FPS:** `limite_fps = 0` (uncapped) and `fps_motor` up to 1000 (default 120, the game's own).
 - **Graphics:** volume textures and cube maps (water reflections), two-sided fixed-function lighting and fog
   generation, shadow depth bias, shadow filtering, live pushbuffer reads (fixes the Jin'ha swamp and corruption in 11
@@ -89,9 +85,8 @@ with SDL2.
 
 - USA ISO only. Europe and Spain later.
 - The exe is unsigned: SmartScreen shows "unknown publisher".
-- Open bugs: see `docs/ESTADO_FALLOS_0.3.0.md` (occasional flicker in Escape, Jin'ha waterfall, intro movie flash,
-  L03_6a water edge, jumping on water).
-- In combat the limit is the recompiled game's own CPU code, not the GPU.
+- Open bugs are tracked in `docs/ESTADO_FALLOS_0.3.0.md`, including Jin'ha stalls and flashes, flicker in Escape,
+  and water rendering or movement defects in Jin'ha and Naboo.
 
 ### Licenses and credits
 

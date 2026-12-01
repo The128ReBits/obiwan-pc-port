@@ -38,12 +38,23 @@ relativas a `%LOCALAPPDATA%\ObiWanRecomp-dev` (privado, no se publica).
 | Imagen | 16:9, HUD 4:3, menús, vídeos, FOV, distancia | `panoramica.c` y ajustes | `a22a812`, `d0f1206` | F1 | 26 arranques con 4K interno (`internal_4k`) | 4K verificado en juego; falta revisar FOV y distancia en intro, cinemáticas y sombras |
 | Entrada | informe USB con reloj grueso (15 ms) | espera de alta resolución | `d0f1206` | F2 | 165/165 informes, mediana 1 ms, p95 4 ms (antes 150/165, 2 ms, 4 ms); no mide mando → pantalla | verificado por prueba aislada |
 
+## Seguimiento de render, 1 de diciembre
+
+Motor `564ec16e…8fbd`, compilado desde limpio sin IPO ni PGO. Verificado por pruebas aisladas, pendiente de partida.
+
+| Cambio | Comprobación aislada | Commit |
+|---|---|---|
+| Superficie presentada | Escrituras RGB, alfa y profundidad sobre dos direcciones y pitches. También se probó el lote pendiente, la ruta sin dibujos y el interruptor de comparación. | `0b3676e` |
+| Ampliación de targets | D3D11 WARP con MSAA 4× conservó el rojo escrito por la GPU en el área previa y leyó el área nueva de la memoria invitada. El comportamiento anterior perdía el rojo. | `a5423a2` |
+| Reparto de vértices | 6000 lotes en cada modo. El nuevo reparto completó cada vértice una vez, con cuatro hilos y en una prueba en la que solo avanzó el hilo de render. El reparto anterior sirvió de control con cuatro hilos. | `42cc355` |
+| Caché y medición HLSL por hilo | Se compiló HLSL real en dos hilos. Cada uno registró su propia compilación. Se serializa la inicialización de la DLL y de la ruta de caché. | `109cfbf` |
+
 ## Abiertos
 
 | Nivel | Síntoma | Qué se sabe | Qué falta |
 |---|---|---|---|
-| **Jin'ha `L02_1a` (bloqueante)** | al avanzar, la escena 3D se tapa entera de azul o negro con el HUD encima [R] | 460 de 1200 volcados: 446 negros y 14 azules. El renderizador podía elegir la primera vista de color aunque hubiese otra del mismo tamaño escrita después. Cambio hecho, pendiente de prueba en el juego (`defeeff`). Trazas de pantalla completa, borrados y presentación en `dec2fa8` | capturar el tramo malo y compararlo con `PRESENT_SURFACE_WRITE_ORDER=0`, `FEEDBACK_REUSE=0`, `GPU_SURFACE_TARGET_CACHE=0` y el motor `1dff8158`. La evidencia previa no identifica la capa responsable |
-| Escape `L02_4` | parpadeo ocasional | no aparece en las 180 capturas | mismo encuadre y frames con log de órdenes; referencias en `barrier-flicker-fxaa/msaa/off` |
+| **Jin'ha `L02_1a` (bloqueante)** | al avanzar, la escena 3D queda azul o negra con el HUD visible [R] | 446 volcados negros y 14 azules de 1200. Se corrigieron el orden entre vistas equivalentes (`defeeff`) y la selección por el último dibujo con escritura RGB (`0b3676e`). También se conserva el color al ampliar un target (`a5423a2`). | repetir el tramo de Daniel con la misma cámara y el nuevo motor. Comparar `PRESENT_COLOR_DRAW=0` y `GROW_SURFACE_COLOR=0` en pasadas separadas. |
+| Escape `L02_4` | parpadeo ocasional | las 180 capturas anteriores comprueban los triángulos rojos. La selección de color y la conservación del target con MSAA pasaron pruebas aisladas. | repetir con la misma cámara y MSAA. Comparar `GROW_SURFACE_COLOR=0` y revisar órdenes en frames contiguos. Referencias en `barrier-flicker-fxaa/msaa/off`. |
 | Jin'ha `L02_1a` | losa translúcida vertical en el agua [R] | sale con y sin `FF_GPU`; parece el reflejo de un tronco | probar `RECOMP_FIX_CUBE_REFLECT=0` o comparar con la Xbox |
 | Jin'ha `L02_1a` | bloques pálidos sin textura y fps de 115 a 55–75 [R] | solo con `FF_GPU=1` y simulación a 1000; con los valores del jugador, 120 fps estables | ver si la simulación a 1000 basta para causarlos |
 | Sombras | solo la de Obi-Wan con el valor por defecto (`sombras_personajes` = 1) | es lo que hace la consola: el juego registra `r_maxshadows` = 1 y solo la sombra más cercana a la cámara se dibuja (`xbox_MaxShadowsOnFlip`, `kernel_bridge.c`); el ajuste llega a 16 | decidir si el port sube el valor por defecto y probar el coste |
@@ -55,7 +66,7 @@ relativas a `%LOCALAPPDATA%\ObiWanRecomp-dev` (privado, no se publica).
 | L03 | fallos menores de sombras | mejora parcial | escena fija con `RECOMP_FIX_ZBIAS_FLOAT=0` y `=1` (misma cámara) |
 | Vídeos | «ampliar» recorta un 25 % del cuadro 4:3 | «Ajustar» ahora conserva el cuadro completo con la misma clave de perfil. Cambio hecho, pendiente de prueba en el juego (`eaa0a38`, `RECOMP_FIX_MOVIE_SAFE_FIT`) | comparar la misma cinta con subtítulos en 4:3 y 16:9 |
 | Menú | 67–98 fps según carga | ver «Menú» | diseño de copia al publicar |
-| Combate | ~7–8 ms/frame de CPU del juego en C9, y parones durante la sesión R | ruta de despacho directo del pushbuffer (`16de539`), caché de shaders por usuario si falta permiso (`10ef3f8`) y traza por frame (`d7bc4b6`, `d3fc877`). Cambios hechos, pendientes de prueba en el juego | medir `title-main` y pushbuffer por separado. Desglosar compilación, espera en Map y presentación con el mismo combate y sin volcado continuo |
+| Combate | ~7–8 ms/frame de CPU del juego en C9 y parones durante la sesión R | el peor frame de R tardó 6418 ms, con 6413 ms en el recorrido. Los vértices esperan ahora a los bloques pendientes (`42cc355`) y la medición de shaders se separa por hilo (`109cfbf`). | repetir el mismo combate sin volcar BMP y comparar `VERTEX_CHUNK_WAIT=0`. Revisar `[GPUSTALL]`, incluido `vertex_wait`, y contrastar el recorrido frío y su repetición. |
 | Traducción | 360 marcadores en 328 direcciones (316 en XGRPH) | pueden ser datos o código no alcanzado | trazas y alcanzabilidad antes de contarlos como fallo |
 
 ## Menú: espera `00370913`
@@ -116,7 +127,7 @@ Sesión de juego del 30-11 con el motor R (arranque por menú con el guardado de
   lo prolonga: parece el reflejo del tronco en el agua con borde duro (¿`RECOMP_FIX_CUBE_REFLECT`?). Falta comparar
   con `CUBE_REFLECT=0` o con la Xbox. El bot no repite el recorrido, así que los encuadres no coinciden.
 - Jin'ha, bloques verde pálido sin textura: solo en la ejecución con simulación a 1000; no salen a 120.
-- Jin'ha, pantalla azul/negra (**bloquea la publicación**): con los valores del jugador y Daniel avanzando, la escena desaparece bajo un color liso (azul, azul oscuro o negro) con el HUD visible, en rachas. Esos frames son más lentos (mediana 14,7 ms frente a 11,1; recorrido de órdenes 10,1 frente a 6,7 ms) y caen en los tramos con más lotes de dibujo: el juego dibuja algo que tapa la escena, no es un fallo de presentación. Theed tenía un síntoma parecido («escena blanca o azul»).
+- Jin'ha, pantalla azul/negra (**bloquea la publicación**): con los valores del jugador y Daniel avanzando, la escena desaparece bajo un color liso (azul, azul oscuro o negro) con el HUD visible, en rachas. Esos frames son más lentos (mediana 14,7 ms frente a 11,1 y recorrido de órdenes 10,1 frente a 6,7 ms) y caen en los tramos con más lotes de dibujo. Las capturas dejan abierta tanto una capa dibujada tarde como una selección incorrecta de superficie. Theed tenía un síntoma parecido («escena blanca o azul»).
 - Sombras: solo Obi-Wan tiene sombra porque `sombras_personajes` vale 1 por defecto y la prueba no carga perfil.
 - Falta: Naboo y Battle Royale jugados de verdad, menú, cinemáticas, transiciones y el flujo de una ventana
   (`Obi-Wan.exe`: ajustes → juego → ajustes).

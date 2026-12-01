@@ -119,4 +119,4 @@ El instalador se publica con `SHA256SUMS.txt` al lado / the installer is publish
 Los exe que compila el instalador en cada PC no son idénticos byte a byte (marca de tiempo del enlazador) / the exes
 the installer builds on each PC are not byte-identical (linker timestamp).
 
-Compilación de referencia de esta versión / reference build of this version: PENDIENTE / TO FILL
+El hash de `Instalar-Obi-Wan.exe` está en ese `SHA256SUMS.txt` (no puede ir aquí: estas notas van dentro del instalador) / the hash of `Instalar-Obi-Wan.exe` is in that `SHA256SUMS.txt` (it cannot go here: these notes ship inside the installer).

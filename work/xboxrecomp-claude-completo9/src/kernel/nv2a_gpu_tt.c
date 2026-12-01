@@ -32,6 +32,14 @@
 
 #include "gpu_tt/kernel/nv2a_pb_exec.c"
 
+/* (Claude, Jin'ha 5 h) Game-side shadow trace (src/sombras.c in obiwan-claude-completo).
+ * A game without it still links: MSVC takes the empty stub. */
+void obiwan_ShadowTraceFlip(void);
+void nv2a_ShadowTraceFlip_none(void) {}
+#ifdef _MSC_VER
+#pragma comment(linker, "/alternatename:obiwan_ShadowTraceFlip=nv2a_ShadowTraceFlip_none")
+#endif
+
 #undef nv2a_pb_exec_method
 #undef nv2a_pb_exec_report
 
@@ -478,6 +486,7 @@ void nv2a_gpu_tt_present(void)
     unsigned frame = g_present_n;
     { extern void xbox_MaxShadowsOnFlip(void); xbox_MaxShadowsOnFlip(); }   /* (Claude completo-8) RECOMP_MAXSHADOWS */
     { extern void xbox_FpsClampOnFlip(void); xbox_FpsClampOnFlip(); }   /* (Claude completo-9) RECOMP_FPSCLAMP */
+    obiwan_ShadowTraceFlip();   /* (Claude, Jin'ha 5 h) RECOMP_SHADOW_TRACE, game side: src/sombras.c */
     if (prefer_color_draw < 0) prefer_color_draw = xbox_RecompFix("PRESENT_COLOR_DRAW");
     if (prefer_exact_view < 0) prefer_exact_view = xbox_RecompFix("PRESENT_EXACT_VIEW");
     if (prefer_scanout < 0) prefer_scanout = xbox_RecompFix("PRESENT_SCANOUT");

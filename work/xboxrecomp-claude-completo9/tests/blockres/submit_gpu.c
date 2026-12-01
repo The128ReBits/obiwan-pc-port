@@ -221,7 +221,7 @@ static void vbt_report(LARGE_INTEGER now)
     s_vbt.first = now;
 }
 
-enum { BR_DIAG = 1 };
+enum { BR_DIAG = 1, BR_LASTUSE = 2 };
 enum { BR_UNKNOWN, BR_EXECUTED, BR_PENDING }; /* xbox_BlockResLastUse */
 enum { BR_VB, BR_IB, BR_TEXTURE, BR_SURFACE, BR_OTHER, BR_TYPES };
 int xbox_BlockResLastUse(uint32_t at, uint32_t bytes);
@@ -248,7 +248,9 @@ static int blockres_options(void)
     static RECOMP_TLS int config = -1;
     if (config < 0) {
         const char *diag = getenv("RECOMP_BLOCKRES_DIAG");
-        config = diag && diag[0] == '1' && !diag[1] ? BR_DIAG : 0;
+        const char *lastuse = getenv("RECOMP_BLOCKRES_LASTUSE");
+        config = ((diag && diag[0] == '1' && !diag[1]) ? BR_DIAG : 0) |
+                 ((lastuse && lastuse[0] == '1' && !lastuse[1]) ? BR_LASTUSE : 0);
     }
     return config;
 }
@@ -314,13 +316,13 @@ static int blockres_push_idle(void)
 }
 
 typedef struct {
-    unsigned calls, busy, executed, pending, unknown, avoidable;
+    unsigned calls, busy, executed, pending, unknown, avoidable, skipped;
     LONGLONG ticks;
 } BlockResCount;
 static RECOMP_TLS BlockResCount s_blockres_count[BR_TYPES];
 static RECOMP_TLS LARGE_INTEGER s_blockres_first, s_blockres_frequency;
 
-static void blockres_record(unsigned type, int busy, int state, int avoidable,
+static void blockres_record(unsigned type, int busy, int state, int avoidable, int skipped,
                             LARGE_INTEGER before, LARGE_INTEGER after, LONGLONG ticks)
 {
     BlockResCount *count = &s_blockres_count[type];
@@ -330,6 +332,7 @@ static void blockres_record(unsigned type, int busy, int state, int avoidable,
     count->pending += busy && state == BR_PENDING;
     count->unknown += busy && state == BR_UNKNOWN;
     count->avoidable += avoidable;
+    count->skipped += skipped;
     count->ticks += ticks;
 
     if (!s_blockres_frequency.QuadPart) QueryPerformanceFrequency(&s_blockres_frequency);
@@ -350,15 +353,16 @@ static void blockres_record(unsigned type, int busy, int state, int avoidable,
         total.pending += row->pending;
         total.unknown += row->unknown;
         total.avoidable += row->avoidable;
+        total.skipped += row->skipped;
         total.ticks += row->ticks;
         s_blockres_count[i] = (BlockResCount){0};
     }
     fprintf(stderr, "  [BLOCKRES] tid %lu ventana_ms %.0f llamadas %u ocupadas %u libres %u original_ms %.2f"
-                    " ultima_ejecutada %u pendiente %u desconocida %u evitables %u"
+                    " ultima_ejecutada %u pendiente %u desconocida %u evitables %u omitidas %u"
                     " | llamadas/ocupadas/libres/original_ms/evitables VB %s IB %s TEX %s SURF %s OTRO %s\n",
             (unsigned long)GetCurrentThreadId(), window * ms, total.calls, total.busy,
             total.calls - total.busy, total.ticks * ms, total.executed, total.pending,
-            total.unknown, total.avoidable,
+            total.unknown, total.avoidable, total.skipped,
             groups[BR_VB], groups[BR_IB], groups[BR_TEXTURE], groups[BR_SURFACE], groups[BR_OTHER]);
     s_blockres_first = after;
 }
@@ -406,7 +410,7 @@ void sub_003708B0(void)
     int options = blockres_options();
     int timing = vbt_on();
     int diag = options & BR_DIAG;
-    int busy = 0, state = BR_UNKNOWN, avoidable = 0;
+    int busy = 0, state = BR_UNKNOWN, avoidable = 0, skip = 0;
     unsigned type = BR_OTHER;
     uint32_t res = 0;
     if (options) {
@@ -418,12 +422,20 @@ void sub_003708B0(void)
             if (busy && type == BR_VB) {
                 state = blockres_vb_state(res);
                 avoidable = state == BR_EXECUTED && blockres_push_idle();
+                skip = avoidable && (options & BR_LASTUSE);
             }
         }
     }
     LARGE_INTEGER before, after;
     if (timing || diag) QueryPerformanceCounter(&before);
-    obiwan_blockres_orig();
+    if (skip) {
+        /* Preserve the original busy-VB path's Lock write and stdcall ret 4.
+         * The generated outer lock still writes ppbData and performs ret 20. */
+        MEM32(res + 8u) = 0;
+        g_esp += 8u;
+    } else {
+        obiwan_blockres_orig();
+    }
     if (timing || diag) {
         QueryPerformanceCounter(&after);
         LONGLONG d = after.QuadPart - before.QuadPart;
@@ -432,7 +444,7 @@ void sub_003708B0(void)
             else { s_vbt.br_other++; s_vbt.br_other_time += d; }
             if (d > s_vbt.br_peak) s_vbt.br_peak = d;
         }
-        if (diag) blockres_record(type, busy, state, avoidable, before, after, d);
+        if (diag) blockres_record(type, busy, state, avoidable, skip, before, after, skip ? 0 : d);
     }
 #else
     obiwan_blockres_orig();

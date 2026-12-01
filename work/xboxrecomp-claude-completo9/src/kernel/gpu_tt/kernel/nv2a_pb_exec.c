@@ -2601,7 +2601,9 @@ static int blockres_enabled(void)
     static int enabled = -1;
     if (enabled < 0) {
         const char *diag = getenv("RECOMP_BLOCKRES_DIAG");
-        enabled = diag && strcmp(diag, "1") == 0;
+        const char *lastuse = getenv("RECOMP_BLOCKRES_LASTUSE");
+        enabled = (diag && strcmp(diag, "1") == 0) ||
+                  (lastuse && strcmp(lastuse, "1") == 0);
     }
     return enabled;
 }

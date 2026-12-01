@@ -1,0 +1,387 @@
+TAREA 2 · D3D_BlockOnResource · 2026-12-01
+
+Verificación
+
+tests/jinha5h/run_all.cmd terminó con rc=0. Pasaron las micropruebas
+previas en WARP (Microsoft Basic Render Driver) y RTX 5070 Ti, y las
+pruebas BLOCKRES con ambas variables apagadas, solo DIAG, solo LASTUSE
+y ambas activadas. El reloj de las pruebas BLOCKRES es sintético.
+
+El motor compiló y enlazó con el juego sin parchear en MSVC x64,
+CMake/Ninja RelWithDebInfo, IPO apagado. El build y la salida se
+generaron en tests/jinha5h/.build/cmake y .build/motor. También compilé
+submit_gpu.c del parche como objeto con las cabeceras usadas por el
+juego. El chequeo del parche contra el checkout de Claude y la aplicación
+en una copia aislada pasaron. Esa aplicación produjo el mismo SHA-256
+que el submit_gpu.c completo de esta entrega. El juego y el lanzador
+permanecieron cerrados.
+
+| Caso | Resultado offline |
+| --- | --- |
+| VB enlazado, draw ejecutada, páginas conocidas | PASS. LASTUSE omite la llamada a la valla. DIAG solo sigue llamándola. En ambos casos se conservan el puntero devuelto, la invalidación, la limpieza de Lock y el stack. |
+| VB enlazado, draw pendiente que usa el rango | PASS. Páginas pendientes antes de completar la secuencia. Se llama al original con la valla vigente del device. |
+| Cruce de páginas, página sin historial, tamaño cero y desbordamiento | PASS. Se exigen ambas páginas del rango y tamaño conocido. Los casos dudosos ejecutan el original. |
+| VB libre, IB, textura y superficie con padre | PASS. Se mantiene la ruta XDK, incluida la valla propia de un VB libre. El registro distingue las páginas de los índices copiados en el pushbuffer. |
+| GET atrasado, paquete parcial, modo DMA y draw sin publicar | PASS. Cada caso conserva el original. Una cola vacía seguida de invalidaciones completas permite el candidato. |
+| NOOVERWRITE en VB y Lock2DSurface | PASS. El bit 0x20 evita BlockOnResource en el C generado. Lock2DSurface conserva la notificación de CPU. |
+| DIAG y VBLOCK | PASS. DIAG distingue lecturas terminadas de llamadas acreditadas como evitables. La ventana sintética de DIAG sola omitió cero. Con ambas variables omitió las dos llamadas elegibles. VBLOCK conserva su formato y su conteo. |
+
+Las pruebas compilan el submit_gpu.c entregado, extraen las funciones del
+XDK de recomp_0257.c y recomp_0258.c y extraen el registro de páginas del
+motor. El proceso de prueba simula los registros NV2A, el reloj y el
+servicio host que recibiría la valla. Si el generado vive en otra ruta, se
+puede señalar mediante BLOCKRES_GENERATED antes de run_all.cmd.
+
+ABI, tamaño y DISCARD en el generado del checkout de Claude
+
+- recomp_0257.c:7296–7346 muestra el ABI de sub_0036B1D0. En la entrada,
+  MEM32(g_esp + 4, +8, +12, +16 y +20) da VB, OffsetToLock,
+  SizeToLock, ppbData y flags respectivamente. El original usa VB, offset,
+  salida y flags. Se toma SizeToLock del tercer argumento del ABI. El lock
+  escribe 0x41710/0 cuando no está el bit 0x10, comprueba 0xA0, devuelve
+  el puntero con offset y ejecuta ret 20. Se conserva ese cuerpo y el
+  renombrado de a459964. La omisión se limita a su llamada interna de
+  retorno 0x0036B208, con el recurso y el stack esperados.
+- recomp_0258.c:942–947 obtiene Data de [res+4] y pone el bit 31. Los
+  constructores de VB en recomp_0257.c:7238–7285 y de IB en :7189–7221
+  reservan cabeceras de 12 bytes con Common, Data y Lock. La asignación
+  usa el tamaño de entrada. La cabecera carece de un campo de tamaño.
+  Para el VB se consulta [Data+Offset, Data+Offset+Size). Si Size es cero,
+  el tamaño completo sigue desconocido y se usa el original. Los IB
+  siempre pasan por el original. El XDK copia sus índices al paquete
+  antes de enviar el trabajo, como muestran recomp_0257.c:8452–8472 y
+  :8651–8686, y el ejecutor no recibe el puntero al IB original.
+- recomp_0258.c:1087–1109 comprueba los bits de referencias internas y,
+  para superficies, el padre. recomp_0258.c:9707–9736 muestra que un VB
+  ocupado espera la última valla del device y limpia [res+8]. Un VB
+  libre puede esperar la valla previa [res+8]. El candidato se limita a
+  VB ocupado, escribe cero en [res+8] y replica ret 4 con g_esp += 8.
+- recomp_0258.c:11391–11405 confirma NOOVERWRITE (bit 0x20) en
+  sub_003711E0. recomp_0257.c:7303–7346 solo usa 0x10 y 0xA0 para
+  los flags del VB. No hay asignación ni renombrado en ningún camino.
+  Una petición DISCARD por sí sola conserva el camino de bloqueo del
+  XDK cuando carece de NOOVERWRITE y READONLY. El resultado usa la misma
+  dirección Data más el offset.
+
+Registro de páginas y criterio de omisión
+
+El registro del ejecutor TT en nv2a_pb_exec.c:2587–2721 separa páginas
+virtuales de RAM baja y del alias contiguo. Cada BEGIN abre una secuencia.
+El camino de vértices marca, antes de leer, las páginas del intervalo
+entre el índice mínimo y máximo de cada atributo con su stride y ancho.
+Ese intervalo incluye huecos para cubrir la copia de spans del camino raw
+de D3D11. Los caminos por bloques marcan las páginas de los índices del
+pushbuffer cuando reciben el puntero invitado (:2743 y :2840). Los índices
+escalares del decodificador llegan por valor y carecen de procedencia de
+página en esta interfaz. Ninguna página del paquete acredita un VB ni se
+atribuye a un IB original.
+
+La secuencia se completa tras END y la lectura de RAM, en :2998–3026.
+La ejecución considerada es el consumo por el ejecutor. El backend usa
+datos ya copiados a buffers host para los draws que aún agrupa en D3D11
+(nv2a_d3d11.inc:3865–3867 y :3904–3922). Los trabajadores de vértices
+se reúnen antes de devolver el control (:3377).
+
+El candidato comprueba DMA_GET y DMA_PUT contra [device+0x18], valida el
+registro USER, exige que el ejecutor haya terminado la primitiva abierta
+y rechaza paquetes parciales del decoder por segmentos. El modo DMA
+conserva el original porque su estado parcial carece de esta consulta.
+Entre [device+0x18] y el cursor del XDK solo se aceptan hasta 128 bytes
+compuestos íntegramente por comandos completos 0x41710/0. Esto incluye
+la invalidación que acaba de añadir el lock. Cualquier otro comando sin
+publicar o segmento entregado entero aún pendiente obliga a llamar al
+original. La comprobación presupone el productor del anillo D3D del XDK
+del título. El soporte queda limitado al ejecutor TT de Windows.
+
+Lectura de [BLOCKRES] y fracción esperada en menú
+
+Con RECOMP_BLOCKRES_DIAG=1 solo, cada hilo emite al cerrar una ventana
+de al menos un segundo. Por tipo, las cinco columnas son llamadas,
+ocupadas, libres, ms dentro del original y evitables. ultima_ejecutada
+cuenta las ocupadas con todas las páginas acreditadas hasta la última
+secuencia ejecutada. pendiente cuenta evidencia de uso posterior a esa
+secuencia. desconocida incluye tamaños cero, páginas sin observar y
+recursos sin una consulta de rango. evitables exige además el criterio
+de cola descrito arriba. Con LASTUSE activo, las omitidas se cuentan
+aparte y aportan cero a original_ms.
+
+La fracción que probaría en el menú es evitables/ocupadas en la fila VB.
+Espero que el filtro de cola reduzca esa fracción respecto a las lecturas
+ya terminadas. Limitarán el resultado los locks que entremezclan draws
+sin publicar y los locks con tamaño cero. El generado contiene sitios
+de ambos tipos de rango, por ejemplo, 0x50 en recomp_0039.c:9238–9244 y
+tamaño cero en recomp_0122.c:4933–4939. Su frecuencia en el menú y la
+fracción de espera ahorrada siguen por medir. La fracción de llamadas
+omitidas y el ahorro temporal responden a métricas distintas.
+
+Entrega y límites de la verificación
+
+- 427af35d8601afc14b38dd45eb8d9140257ef55a · medición, sin omisión.
+- a674cef5ab437649fe7d70b4eac46924b0caa29f · candidato y pruebas offline.
+- El último commit añade este resultado. La idea de seguir el último
+  lote consumidor se acredita a goodthanksdev/XboxXBE-Recomp, MIT,
+  commit 7fb2d4b, en el commit del candidato.
+- Git devolvió literalmente `fatal: Unable to create 'C:/Users/death/Documents/Port Obi Wan xbox/Desarrollo-PC/publicar/obiwan-pc-port/.git/worktrees/obiwan-codex-jinha/index.lock': Permission denied`.
+  Los commits usan un índice y repositorio de metadatos privados dentro
+  de tests/blockres/.build. El bundle codex-tarea-2.bundle está en ese
+  directorio, con base 9afa53d y ref refs/heads/codex/tarea-2. El
+  directorio hermano sesion-jinha-5h queda fuera de las rutas escribibles.
+- juego.patch se aplica desde work/obiwan-claude-completo con una
+  herramienta de parches que tome ese directorio como raíz. Con Git
+  desde la raíz de obiwan-integracion, usar `git apply --directory=work/obiwan-claude-completo <ruta-a-juego.patch>`.
+- git -c core.whitespace=cr-at-eol diff --check limpio en el worktree
+  y en el rango del bundle.
+- Motor sin parche, SHA-256 del EXE 664D593C0149DF7D02C6160520B8B3CD89D06E5794FF9AF7D054D49F767FA36F.
+- Parche aplicado a la copia, SHA-256 de submit_gpu.c 1501AD7E8227E25A86D8904CAEED8F463C849B2E2320519F9A1971CCF8D89B6C.
+- Quedan por verificar el enlace de una build completa con el parche del
+  juego y el efecto en menú, rendimiento y resultados de render bajo
+  carga. Las pruebas no reproducen la concurrencia real CPU/NV2A.
+
+Salida de tests/jinha5h/run_all.cmd (rc=0)
+
+pruebas.c
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: Microsoft Basic Render Driver
+scanout warp
+PASS a: base scanout clear-only -> 0000FF/000000 (scanout=1); last RGB geometry -> 00FF00
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: NVIDIA GeForce RTX 5070 Ti
+scanout hardware
+PASS a: base scanout clear-only -> 0000FF/000000 (scanout=1); last RGB geometry -> 00FF00
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: Microsoft Basic Render Driver
+scanout warp
+PASS a: base scanout clear-only -> 00FF00/00FF00 (scanout=0); last RGB geometry -> 00FF00
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: NVIDIA GeForce RTX 5070 Ti
+scanout hardware
+PASS a: base scanout clear-only -> 00FF00/00FF00 (scanout=0); last RGB geometry -> 00FF00
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: Microsoft Basic Render Driver
+aliadas warp
+PASS b: pitch 2560/2688, 640x480/672x496, allocation 1/2; center=0000FF,00FF00,00FF00
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: NVIDIA GeForce RTX 5070 Ti
+aliadas hardware
+PASS b: pitch 2560/2688, 640x480/672x496, allocation 1/2; center=0000FF,00FF00,00FF00
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: Microsoft Basic Render Driver
+orden warp
+PASS c: 1x clear draw blit resolve present -> 00FF00
+PASS c: 1x clear blit draw resolve present -> 0000FF
+PASS c: 1x clear draw blit clear resolve present -> FF0000
+PASS c: 1x clear draw resolve draw(dst) blit present -> 00FF00
+PASS c: 1x clear draw blit draw(dst) present -> FF0000
+PASS c: 4x clear draw blit resolve present -> 00FF00
+PASS c: 4x clear blit draw resolve present -> 0000FF
+PASS c: 4x clear draw blit clear resolve present -> FF0000
+PASS c: 4x clear draw resolve draw(dst) blit present -> 00FF00
+PASS c: 4x clear draw blit draw(dst) present -> FF0000
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: NVIDIA GeForce RTX 5070 Ti
+orden hardware
+PASS c: 1x clear draw blit resolve present -> 00FF00
+PASS c: 1x clear blit draw resolve present -> 0000FF
+PASS c: 1x clear draw blit clear resolve present -> FF0000
+PASS c: 1x clear draw resolve draw(dst) blit present -> 00FF00
+PASS c: 1x clear draw blit draw(dst) present -> FF0000
+PASS c: 4x clear draw blit resolve present -> 00FF00
+PASS c: 4x clear blit draw resolve present -> 0000FF
+PASS c: 4x clear draw blit clear resolve present -> FF0000
+PASS c: 4x clear draw resolve draw(dst) blit present -> 00FF00
+PASS c: 4x clear draw blit draw(dst) present -> FF0000
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: Microsoft Basic Render Driver
+presion_epoch warp
+[FIX] RECOMP_GSURF_KEEP_EPOCH on (candidate, Jin'ha)
+PASS d-epoch: 1 casters, 56 effect targets -> 58 distinct, world kept (center 00FF00), LRU again next epoch
+PASS d-epoch: 4 casters, 56 effect targets -> 61 distinct, world kept (center 00FF00), LRU again next epoch
+PASS d-epoch: 16 casters, 56 effect targets -> 73 distinct, world kept (center 00FF00), LRU again next epoch
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: NVIDIA GeForce RTX 5070 Ti
+presion_epoch hardware
+[FIX] RECOMP_GSURF_KEEP_EPOCH on (candidate, Jin'ha)
+PASS d-epoch: 1 casters, 56 effect targets -> 58 distinct, world kept (center 00FF00), LRU again next epoch
+PASS d-epoch: 4 casters, 56 effect targets -> 61 distinct, world kept (center 00FF00), LRU again next epoch
+PASS d-epoch: 16 casters, 56 effect targets -> 73 distinct, world kept (center 00FF00), LRU again next epoch
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: Microsoft Basic Render Driver
+presion warp
+PASS d: 1 casters, 47 effect targets -> 49 distinct incl. screen (48 live), current epoch evicted, center 00FF00 -> 000000, guest marker=00FFFF
+PASS d: 4 casters, 44 effect targets -> 49 distinct incl. screen (48 live), current epoch evicted, center 00FF00 -> 000000, guest marker=00FFFF
+PASS d: 16 casters, 32 effect targets -> 49 distinct incl. screen (48 live), current epoch evicted, center 00FF00 -> 000000, guest marker=00FFFF
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: NVIDIA GeForce RTX 5070 Ti
+presion hardware
+PASS d: 1 casters, 47 effect targets -> 49 distinct incl. screen (48 live), current epoch evicted, center 00FF00 -> 000000, guest marker=00FFFF
+PASS d: 4 casters, 44 effect targets -> 49 distinct incl. screen (48 live), current epoch evicted, center 00FF00 -> 000000, guest marker=00FFFF
+PASS d: 16 casters, 32 effect targets -> 49 distinct incl. screen (48 live), current epoch evicted, center 00FF00 -> 000000, guest marker=00FFFF
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: Microsoft Basic Render Driver
+sonda warp
+DXGI Present: 0x087A0001 (hidden composition)
+  [STAGEPROBE] pid=29800 qpc=229912923723 flip=1 frame=0 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=1 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=29800 qpc=229912927830 flip=2 frame=1 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=2 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722}
+  [STAGEPROBE] pid=29800 qpc=229912929890 flip=3 frame=2 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=3 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} resolve={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} dxgi={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152}
+  [STAGEPROBE] pid=29800 qpc=229912936941 flip=4 frame=3 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=4 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} dxgi={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000}
+  [STAGEPROBE] pid=29800 qpc=229913029844 flip=5 frame=4 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=5 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722}
+  [STAGEPROBE] pid=29800 qpc=229913031514 flip=6 frame=5 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=6 draws=0 clears=1 huecos=1 ocupadas=1 antes={hueco} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=29800 qpc=229913033219 flip=7 frame=6 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=7 draws=0 clears=1 huecos=1 ocupadas=1 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+PASS sonda SDR BGRA8 1x: negro, azul, uniforme, mundo/HUD; RAM cambia ok a azul; 45 Map(DO_NOT_WAIT), 1 ocupada inyectada, 2 huecos, 0 Flush
+  [GSURFEVICT] pid=29800 epoch=24 base=80100000 size=640x480 is_depth=0 age=47 live=48 allocation_id=23 rgb_frame=24
+  [GSURFEVICT] pid=29800 epoch=24 base=80800000 size=256x256 is_depth=1 age=47 live=48 allocation_id=24 rgb_frame=0
+PASS sonda eviction: RGB actual + zeta actual, 2 eventos
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: Microsoft Basic Render Driver
+sonda warp
+DXGI Present: 0x087A0001 (hidden composition)
+  [STAGEPROBE] pid=14144 qpc=229913673893 flip=1 frame=0 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=1 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=14144 qpc=229913677277 flip=2 frame=1 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=2 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722}
+  [STAGEPROBE] pid=14144 qpc=229913679409 flip=3 frame=2 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=3 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} resolve={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} dxgi={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152}
+  [STAGEPROBE] pid=14144 qpc=229913687059 flip=4 frame=3 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=4 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} dxgi={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000}
+  [STAGEPROBE] pid=14144 qpc=229913792296 flip=5 frame=4 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=5 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722}
+  [STAGEPROBE] pid=14144 qpc=229913794541 flip=6 frame=5 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=6 draws=0 clears=1 huecos=1 ocupadas=1 antes={hueco} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=14144 qpc=229913796399 flip=7 frame=6 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=7 draws=0 clears=1 huecos=1 ocupadas=1 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+PASS sonda SDR BGRA8 4x: negro, azul, uniforme, mundo/HUD; RAM cambia ok a azul; 45 Map(DO_NOT_WAIT), 1 ocupada inyectada, 2 huecos, 0 Flush
+  [GSURFEVICT] pid=14144 epoch=24 base=80100000 size=640x480 is_depth=0 age=47 live=48 allocation_id=23 rgb_frame=24
+  [GSURFEVICT] pid=14144 epoch=24 base=80800000 size=256x256 is_depth=1 age=47 live=48 allocation_id=24 rgb_frame=0
+PASS sonda eviction: RGB actual + zeta actual, 2 eventos
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: Microsoft Basic Render Driver
+sonda warp
+DXGI Present: 0x087A0001 (hidden composition)
+  [STAGEPROBE] pid=29252 qpc=229914460346 flip=1 frame=0 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=1 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=scrgb,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=29252 qpc=229914463855 flip=2 frame=1 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=2 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=scrgb,clase=azul,l=0.2165,sd=0.0000,rgb=0.0000/0.0000/2.9984,hud_l=0.2165,hud_r=0.2165}
+  [STAGEPROBE] pid=29252 qpc=229914465598 flip=3 frame=2 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=3 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} resolve={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} dxgi={fmt=scrgb,clase=uniforme,l=2.1445,sd=0.0000,rgb=0.0000/2.9984/0.0000,hud_l=2.1445,hud_r=2.1445}
+  [STAGEPROBE] pid=29252 qpc=229914472544 flip=4 frame=3 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=4 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} dxgi={fmt=scrgb,clase=ok,l=1.0722,sd=0.8656,rgb=0.0000/1.4992/0.0000,hud_l=0.6375,hud_r=2.9984}
+  [STAGEPROBE] pid=29252 qpc=229914643627 flip=5 frame=4 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=5 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=scrgb,clase=azul,l=0.2165,sd=0.0000,rgb=0.0000/0.0000/2.9984,hud_l=0.2165,hud_r=0.2165}
+  [STAGEPROBE] pid=29252 qpc=229914645795 flip=6 frame=5 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=6 draws=0 clears=1 huecos=1 ocupadas=1 antes={hueco} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=scrgb,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=29252 qpc=229914647494 flip=7 frame=6 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=7 draws=0 clears=1 huecos=1 ocupadas=1 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=scrgb,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+PASS sonda scRGB FP16 1x: negro, azul, uniforme, mundo/HUD; RAM cambia ok a azul; 45 Map(DO_NOT_WAIT), 1 ocupada inyectada, 2 huecos, 0 Flush
+  [GSURFEVICT] pid=29252 epoch=24 base=80100000 size=640x480 is_depth=0 age=47 live=48 allocation_id=23 rgb_frame=24
+  [GSURFEVICT] pid=29252 epoch=24 base=80800000 size=256x256 is_depth=1 age=47 live=48 allocation_id=24 rgb_frame=0
+PASS sonda eviction: RGB actual + zeta actual, 2 eventos
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: Microsoft Basic Render Driver
+sonda warp
+DXGI Present: 0x087A0001 (hidden composition)
+  [STAGEPROBE] pid=22216 qpc=229915552283 flip=1 frame=0 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=1 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=scrgb,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=22216 qpc=229915555689 flip=2 frame=1 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=2 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=scrgb,clase=azul,l=0.2165,sd=0.0000,rgb=0.0000/0.0000/2.9984,hud_l=0.2165,hud_r=0.2165}
+  [STAGEPROBE] pid=22216 qpc=229915557719 flip=3 frame=2 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=3 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} resolve={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} dxgi={fmt=scrgb,clase=uniforme,l=2.1445,sd=0.0000,rgb=0.0000/2.9984/0.0000,hud_l=2.1445,hud_r=2.1445}
+  [STAGEPROBE] pid=22216 qpc=229915564478 flip=4 frame=3 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=4 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} dxgi={fmt=scrgb,clase=ok,l=1.0722,sd=0.8656,rgb=0.0000/1.4992/0.0000,hud_l=0.6375,hud_r=2.9984}
+  [STAGEPROBE] pid=22216 qpc=229915735814 flip=5 frame=4 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=5 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=scrgb,clase=azul,l=0.2165,sd=0.0000,rgb=0.0000/0.0000/2.9984,hud_l=0.2165,hud_r=0.2165}
+  [STAGEPROBE] pid=22216 qpc=229915738016 flip=6 frame=5 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=6 draws=0 clears=1 huecos=1 ocupadas=1 antes={hueco} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=scrgb,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=22216 qpc=229915739810 flip=7 frame=6 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=7 draws=0 clears=1 huecos=1 ocupadas=1 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=scrgb,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+PASS sonda scRGB FP16 4x: negro, azul, uniforme, mundo/HUD; RAM cambia ok a azul; 45 Map(DO_NOT_WAIT), 1 ocupada inyectada, 2 huecos, 0 Flush
+  [GSURFEVICT] pid=22216 epoch=24 base=80100000 size=640x480 is_depth=0 age=47 live=48 allocation_id=23 rgb_frame=24
+  [GSURFEVICT] pid=22216 epoch=24 base=80800000 size=256x256 is_depth=1 age=47 live=48 allocation_id=24 rgb_frame=0
+PASS sonda eviction: RGB actual + zeta actual, 2 eventos
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: NVIDIA GeForce RTX 5070 Ti
+sonda hardware
+DXGI Present: 0x087A0001 (hidden composition)
+  [STAGEPROBE] pid=28880 qpc=229918530885 flip=1 frame=0 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=1 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=28880 qpc=229918920709 flip=2 frame=1 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=2 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722}
+  [STAGEPROBE] pid=28880 qpc=229918926098 flip=3 frame=2 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=3 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} resolve={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} dxgi={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152}
+  [STAGEPROBE] pid=28880 qpc=229918927597 flip=4 frame=3 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=4 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} dxgi={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000}
+  [STAGEPROBE] pid=28880 qpc=229918932936 flip=5 frame=4 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=5 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722}
+  [STAGEPROBE] pid=28880 qpc=229918933957 flip=6 frame=5 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=6 draws=0 clears=1 huecos=1 ocupadas=1 antes={hueco} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=28880 qpc=229918937357 flip=7 frame=6 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=7 draws=0 clears=1 huecos=1 ocupadas=1 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+PASS sonda SDR BGRA8 1x: negro, azul, uniforme, mundo/HUD; RAM cambia ok a azul; 45 Map(DO_NOT_WAIT), 1 ocupada inyectada, 2 huecos, 0 Flush
+  [GSURFEVICT] pid=28880 epoch=24 base=80100000 size=640x480 is_depth=0 age=47 live=48 allocation_id=23 rgb_frame=24
+  [GSURFEVICT] pid=28880 epoch=24 base=80800000 size=256x256 is_depth=1 age=47 live=48 allocation_id=24 rgb_frame=0
+PASS sonda eviction: RGB actual + zeta actual, 2 eventos
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: NVIDIA GeForce RTX 5070 Ti
+sonda hardware
+DXGI Present: 0x087A0001 (hidden composition)
+  [STAGEPROBE] pid=25332 qpc=229921400747 flip=1 frame=0 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=1 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=25332 qpc=229921864965 flip=2 frame=1 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=2 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722}
+  [STAGEPROBE] pid=25332 qpc=229921871992 flip=3 frame=2 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=3 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} resolve={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} dxgi={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152}
+  [STAGEPROBE] pid=25332 qpc=229921873447 flip=4 frame=3 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=4 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} dxgi={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000}
+  [STAGEPROBE] pid=25332 qpc=229921882607 flip=5 frame=4 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=5 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722}
+  [STAGEPROBE] pid=25332 qpc=229921884625 flip=6 frame=5 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=6 draws=0 clears=1 huecos=1 ocupadas=1 antes={hueco} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=25332 qpc=229921888530 flip=7 frame=6 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=7 draws=0 clears=1 huecos=1 ocupadas=1 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+PASS sonda SDR BGRA8 4x: negro, azul, uniforme, mundo/HUD; RAM cambia ok a azul; 45 Map(DO_NOT_WAIT), 1 ocupada inyectada, 2 huecos, 0 Flush
+  [GSURFEVICT] pid=25332 epoch=24 base=80100000 size=640x480 is_depth=0 age=47 live=48 allocation_id=23 rgb_frame=24
+  [GSURFEVICT] pid=25332 epoch=24 base=80800000 size=256x256 is_depth=1 age=47 live=48 allocation_id=24 rgb_frame=0
+PASS sonda eviction: RGB actual + zeta actual, 2 eventos
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: NVIDIA GeForce RTX 5070 Ti
+sonda hardware
+DXGI Present: 0x087A0001 (hidden composition)
+  [STAGEPROBE] pid=24848 qpc=229924352028 flip=1 frame=0 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=1 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=scrgb,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=24848 qpc=229924799413 flip=2 frame=1 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=2 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=scrgb,clase=azul,l=0.2165,sd=0.0000,rgb=0.0000/0.0000/2.9984,hud_l=0.2165,hud_r=0.2165}
+  [STAGEPROBE] pid=24848 qpc=229924804553 flip=3 frame=2 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=3 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} resolve={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} dxgi={fmt=scrgb,clase=uniforme,l=2.1445,sd=0.0000,rgb=0.0000/2.9984/0.0000,hud_l=2.1445,hud_r=2.1445}
+  [STAGEPROBE] pid=24848 qpc=229924806068 flip=4 frame=3 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=4 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} dxgi={fmt=scrgb,clase=ok,l=1.0722,sd=0.8656,rgb=0.0000/1.4992/0.0000,hud_l=0.6375,hud_r=2.9984}
+  [STAGEPROBE] pid=24848 qpc=229924810769 flip=5 frame=4 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=5 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=scrgb,clase=azul,l=0.2165,sd=0.0000,rgb=0.0000/0.0000/2.9984,hud_l=0.2165,hud_r=0.2165}
+  [STAGEPROBE] pid=24848 qpc=229924812374 flip=6 frame=5 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=6 draws=0 clears=1 huecos=1 ocupadas=1 antes={hueco} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=scrgb,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=24848 qpc=229924814418 flip=7 frame=6 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=7 draws=0 clears=1 huecos=1 ocupadas=1 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=scrgb,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+PASS sonda scRGB FP16 1x: negro, azul, uniforme, mundo/HUD; RAM cambia ok a azul; 45 Map(DO_NOT_WAIT), 1 ocupada inyectada, 2 huecos, 0 Flush
+  [GSURFEVICT] pid=24848 epoch=24 base=80100000 size=640x480 is_depth=0 age=47 live=48 allocation_id=23 rgb_frame=24
+  [GSURFEVICT] pid=24848 epoch=24 base=80800000 size=256x256 is_depth=1 age=47 live=48 allocation_id=24 rgb_frame=0
+PASS sonda eviction: RGB actual + zeta actual, 2 eventos
+  [D3D11] shader compiler: d3dcompiler_47.dll
+  [D3D11] texture filtering: mipmaps on, anisotropic x1
+adapter: NVIDIA GeForce RTX 5070 Ti
+sonda hardware
+DXGI Present: 0x087A0001 (hidden composition)
+  [STAGEPROBE] pid=23216 qpc=229927224229 flip=1 frame=0 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=1 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=scrgb,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=23216 qpc=229927769015 flip=2 frame=1 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=2 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=scrgb,clase=azul,l=0.2165,sd=0.0000,rgb=0.0000/0.0000/2.9984,hud_l=0.2165,hud_r=0.2165}
+  [STAGEPROBE] pid=23216 qpc=229927776326 flip=3 frame=2 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=3 draws=0 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} resolve={fmt=bgra8,clase=uniforme,l=0.7152,sd=0.0000,rgb=0.0000/1.0000/0.0000,hud_l=0.7152,hud_r=0.7152} dxgi={fmt=scrgb,clase=uniforme,l=2.1445,sd=0.0000,rgb=0.0000/2.9984/0.0000,hud_l=2.1445,hud_r=2.1445}
+  [STAGEPROBE] pid=23216 qpc=229927777783 flip=4 frame=3 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=4 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} dxgi={fmt=scrgb,clase=ok,l=1.0722,sd=0.8656,rgb=0.0000/1.4992/0.0000,hud_l=0.6375,hud_r=2.9984}
+  [STAGEPROBE] pid=23216 qpc=229927785613 flip=5 frame=4 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=5 draws=3 clears=1 huecos=0 ocupadas=0 antes={fmt=bgra8,clase=ok,l=0.3576,sd=0.2887,rgb=0.0000/0.5000/0.0000,hud_l=0.2126,hud_r=1.0000} resolve={fmt=bgra8,clase=azul,l=0.0722,sd=0.0000,rgb=0.0000/0.0000/1.0000,hud_l=0.0722,hud_r=0.0722} dxgi={fmt=scrgb,clase=azul,l=0.2165,sd=0.0000,rgb=0.0000/0.0000/2.9984,hud_l=0.2165,hud_r=0.2165}
+  [STAGEPROBE] pid=23216 qpc=229927788769 flip=6 frame=5 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=6 draws=0 clears=1 huecos=1 ocupadas=1 antes={hueco} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=scrgb,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+  [STAGEPROBE] pid=23216 qpc=229927791586 flip=7 frame=6 base=80100000 pitch=2560 present_pitch=2560 allocation_id=1 rgb_frame=7 draws=0 clears=1 huecos=1 ocupadas=1 antes={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} resolve={fmt=bgra8,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000} dxgi={fmt=scrgb,clase=negro,l=0.0000,sd=0.0000,rgb=0.0000/0.0000/0.0000,hud_l=0.0000,hud_r=0.0000}
+PASS sonda scRGB FP16 4x: negro, azul, uniforme, mundo/HUD; RAM cambia ok a azul; 45 Map(DO_NOT_WAIT), 1 ocupada inyectada, 2 huecos, 0 Flush
+  [GSURFEVICT] pid=23216 epoch=24 base=80100000 size=640x480 is_depth=0 age=47 live=48 allocation_id=23 rgb_frame=24
+  [GSURFEVICT] pid=23216 epoch=24 base=80800000 size=256x256 is_depth=1 age=47 live=48 allocation_id=24 rgb_frame=0
+PASS sonda eviction: RGB actual + zeta actual, 2 eventos
+pruebas.c
+  [VBLOCK] timing on (RECOMP_VBLOCK_TIMING)
+PASS VB enlazado, draw pendiente/ejecutada, cruce 4 KiB y ABI del lock
+PASS IB/indices copiados, textura, superficie con padre, VB libre y rangos sin evidencia
+PASS PUT/GET pendiente, paquete parcial, modo DMA y draw sin publicar bloquean el candidato
+PASS NOOVERWRITE en VB y Lock2DSurface conserva el salto del XDK y la nota de CPU
+PASS modo off
+  [VBLOCK] timing on (RECOMP_VBLOCK_TIMING)
+  [BLOCKRES] tid 3976 ventana_ms 1062 llamadas 16 ocupadas 15 libres 1 original_ms 16.00 ultima_ejecutada 6 pendiente 1 desconocida 8 evitables 2 omitidas 0 | llamadas/ocupadas/libres/original_ms/evitables VB 11/10/1/11.00/2 IB 1/1/0/1.00/0 TEX 3/3/0/3.00/0 SURF 1/1/0/1.00/0 OTRO 0/0/0/0.00/0
+  [VBLOCK] tid 3976 per 1062 ms: vb_lock block 14 free 3 in 45.00 ms | blockres from vb 14 14.00 ms, other 2 2.00 ms, peak 1.000 ms
+PASS VB enlazado, draw pendiente/ejecutada, cruce 4 KiB y ABI del lock
+PASS IB/indices copiados, textura, superficie con padre, VB libre y rangos sin evidencia
+PASS PUT/GET pendiente, paquete parcial, modo DMA y draw sin publicar bloquean el candidato
+PASS NOOVERWRITE en VB y Lock2DSurface conserva el salto del XDK y la nota de CPU
+PASS modo diag
+  [VBLOCK] timing on (RECOMP_VBLOCK_TIMING)
+PASS VB enlazado, draw pendiente/ejecutada, cruce 4 KiB y ABI del lock
+PASS IB/indices copiados, textura, superficie con padre, VB libre y rangos sin evidencia
+PASS PUT/GET pendiente, paquete parcial, modo DMA y draw sin publicar bloquean el candidato
+PASS NOOVERWRITE en VB y Lock2DSurface conserva el salto del XDK y la nota de CPU
+PASS modo lastuse
+  [VBLOCK] timing on (RECOMP_VBLOCK_TIMING)
+  [BLOCKRES] tid 16568 ventana_ms 1062 llamadas 16 ocupadas 15 libres 1 original_ms 14.00 ultima_ejecutada 6 pendiente 1 desconocida 8 evitables 2 omitidas 2 | llamadas/ocupadas/libres/original_ms/evitables VB 11/10/1/9.00/2 IB 1/1/0/1.00/0 TEX 3/3/0/3.00/0 SURF 1/1/0/1.00/0 OTRO 0/0/0/0.00/0
+  [VBLOCK] tid 16568 per 1062 ms: vb_lock block 14 free 3 in 45.00 ms | blockres from vb 14 14.00 ms, other 2 2.00 ms, peak 1.000 ms
+PASS VB enlazado, draw pendiente/ejecutada, cruce 4 KiB y ABI del lock
+PASS IB/indices copiados, textura, superficie con padre, VB libre y rangos sin evidencia
+PASS PUT/GET pendiente, paquete parcial, modo DMA y draw sin publicar bloquean el candidato
+PASS NOOVERWRITE en VB y Lock2DSurface conserva el salto del XDK y la nota de CPU
+PASS modo both

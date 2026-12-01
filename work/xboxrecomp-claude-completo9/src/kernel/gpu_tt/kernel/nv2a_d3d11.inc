@@ -298,7 +298,10 @@ typedef struct {
 static int g_msaa = 1;   /* samples: 1 (none), 2, 4 or 8 */
 static uint64_t g_wr_clock;
 extern volatile uint32_t g_pb_runs;
-#define GSURF_MAX 48
+/* (Claude, Jin'ha 5 h, test final) 48 -> 64, the most one bit per slot allows:
+ * with RECOMP_MAXSHADOWS=16 a fight in L02_1a wanted more than 48 surfaces
+ * a frame and the slots thrashed (see gsurf_churn below). */
+#define GSURF_MAX 64
 static GSurf g_surf[GSURF_MAX];
 static uint64_t g_surf_by_base[256];
 static unsigned g_rgb_epoch = 1;
@@ -429,8 +432,50 @@ static void gpu_copy_scaled(ID3D11ShaderResourceView *srv, uint32_t uw, uint32_t
 /* Guest pixels (w x h at pitch) into a colour surface, scaled if need be. */
 
 
+/* (Claude, test final 2026-12-01) Surfaces dropped since the last flush of
+ * the context. Direct3D 11 frees a released texture only after the commands
+ * that used it reach the card; a frame that makes and drops hundreds of
+ * scaled targets (slot thrash) piles them up in memory until the system runs
+ * out (74 GB on the first L02_1a test). gsurf_churn() flushes when the pile
+ * passes 512 MB and says so once a second. RECOMP_SURF_CHURN_FLUSH=0 off. */
+static uint64_t g_surf_dropped_bytes;
+static unsigned g_surf_made_n, g_surf_flush_n;
+static void gsurf_churn(void)
+{
+    static int on = -1;
+    static DWORD said;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_SURF_CHURN_FLUSH");
+        on = !(e && e[0] == '0');
+    }
+    if (!on || g_surf_dropped_bytes < (512ull << 20)) return;
+    ID3D11DeviceContext_Flush(g_ctx);
+    g_surf_dropped_bytes = 0;
+    if (!g_surf_flush_n++) {   /* the first time: who holds the slots */
+        fprintf(stderr, "  [SURF] churn: slots at the first flush (flip %u):\n", g_rgb_epoch);
+        for (int i = 0; i < GSURF_MAX; i++) {
+            const GSurf *c = &g_surf[i];
+            if (!c->tex) continue;
+            fprintf(stderr, "  [SURF]   %2d %s %08X %ux%u -> %ux%u ms %u flip %u used %llu\n", i,
+                    c->is_depth ? "zeta  " : "colour", c->base, c->w, c->h, c->pw, c->ph,
+                    c->mtex ? c->ms_samples : 1u, c->rgb_frame, (unsigned long long)c->used);
+        }
+    }
+    {
+        DWORD now = GetTickCount();
+        if (now - said >= 1000u) {
+            static unsigned lines;
+            said = now;
+            if (lines++ < 40)
+                fprintf(stderr, "  [SURF] churn: %u surfaces made, %u flushes to free dropped ones (slots %d)\n",
+                        g_surf_made_n, g_surf_flush_n, GSURF_MAX);
+        }
+    }
+}
+
 static void gsurf_free(GSurf *s)
 {
+    if (s->tex) g_surf_dropped_bytes += (uint64_t)s->pw * s->ph * 4u * (1u + (s->mtex ? s->ms_samples : 0u));
     if (s->tex) *gsurf_bucket(s->base) &= ~(UINT64_C(1) << (s - g_surf));
     if (s->rtv) ID3D11RenderTargetView_Release(s->rtv);
     if (s->dsv) ID3D11DepthStencilView_Release(s->dsv);
@@ -778,10 +823,21 @@ static GSurf *gsurf_find_target(uint32_t base, uint32_t w, uint32_t h, uint32_t 
             if (keep_epoch) fprintf(stderr, "[FIX] RECOMP_GSURF_KEEP_EPOCH on (default, Jin'ha)\n");
         }
         if (keep_epoch) {
+            /* (test final, 2026-12-01) only a slot not used since this
+             * flip began. Before, the first test of L02_1a with 16 shadows
+             * left a handful of unprotected slots that the frame's own depth
+             * surfaces (the 2880x2160 main zeta among them) kept evicting
+             * from each other at every draw: hundreds of 4.5x textures made
+             * and dropped a frame, 74 GB of commit and a lost device in 40 s.
+             * With nothing old enough, plain LRU as before. */
+            static unsigned epoch_seen;
+            static uint64_t epoch_clock;
             GSurf *alt = NULL;
+            if (epoch_seen != g_rgb_epoch) { epoch_seen = g_rgb_epoch; epoch_clock = g_clock; }
             for (int i = 0; i < GSURF_MAX; i++) {
                 GSurf *c = &g_surf[i];
                 if (!c->tex || (!c->is_depth && c->rgb_frame == g_rgb_epoch)) continue;
+                if (c->used > epoch_clock) continue;   /* used this flip: keep it */
                 if (!alt || c->used < alt->used) alt = c;
             }
             if (alt) *victim = alt;
@@ -842,6 +898,8 @@ static GSurf *gsurf_get(uint32_t base, uint32_t w, uint32_t h, int depth, int fo
         if (stage_probe_enabled()) stage_probe_evict(s);
         gsurf_free(s);
     }
+    g_surf_made_n++;
+    gsurf_churn();
 
     memset(&td, 0, sizeof td);
     td.Width = RSX_(w, w, h); td.Height = RSY_(h, w, h); td.MipLevels = 1; td.ArraySize = 1;

@@ -15,6 +15,10 @@ in combat. Measurements and notes are in `docs/` (Spanish).
 [ModDB](https://www.moddb.com/members/the128rebits) · [Ko-fi](https://ko-fi.com/the128rebits) ·
 [Patreon](https://www.patreon.com/The128ReBits)
 
+🎬 **Video: stability test of 0.4.0 across many levels, picked at random (4K, 60+ FPS):**
+
+[![Star Wars: Obi-Wan native PC port 0.4.0 - stability test video](https://img.youtube.com/vi/vvkBOKREKyI/maxresdefault.jpg)](https://youtu.be/vvkBOKREKyI)
+
 **Latest: 0.4.0** (pre-alpha): installer and settings in 5 languages, install in about 15 minutes instead of about an
 hour, 60+ FPS, Jin'ha freeze and flicker fixed. See [`docs/NOTAS_0.4.0.md`](docs/NOTAS_0.4.0.md).
 
@@ -113,6 +117,10 @@ tramo tranquilo de otro nivel. Las notas están en `docs/`.
 **Hecho por The128ReBits** · [YouTube](https://www.youtube.com/@The128ReBits) ·
 [ModDB](https://www.moddb.com/members/the128rebits) · [Ko-fi](https://ko-fi.com/the128rebits) ·
 [Patreon](https://www.patreon.com/The128ReBits)
+
+🎬 **Vídeo: prueba de estabilidad de la 0.4.0 en muchos niveles elegidos al azar (4K, más de 60 FPS):**
+
+[![Star Wars: Obi-Wan native PC port 0.4.0 - stability test video](https://img.youtube.com/vi/vvkBOKREKyI/maxresdefault.jpg)](https://youtu.be/vvkBOKREKyI)
 
 **Última: 0.4.0** (pre-alpha): instalador y ajustes en 5 idiomas, instalación en unos 15 minutos en vez de cerca de
 una hora, más de 60 FPS, arreglados el congelado y el parpadeo de Jin'ha. Ver [`docs/NOTAS_0.4.0.md`](docs/NOTAS_0.4.0.md).

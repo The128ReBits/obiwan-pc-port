@@ -183,7 +183,8 @@ static int listo_para_jugar(void)
 /* ------------------------------------------------------------------ */
 enum { A_ELEGIR, A_JUGAR_MEDIR, A_COMPROBAR, A_ABRIR_LOG, A_ABRIR_LOGS, A_PROBAR_SONIDO, A_PROBAR_MANDO,
        A_IMPORTAR, A_ABRIR_PARTIDAS, A_ABRIR_JUEGO, A_COPIAR, A_RESTAURAR, A_MEDIR, A_DIAG, A_VERIFICAR,
-       A_CACHE, A_GUARDAR_PERFIL, A_CARGAR_PERFIL, A_RESET_PAGE, A_VER_ENTORNO };
+       A_CACHE, A_GUARDAR_PERFIL, A_CARGAR_PERFIL, A_RESET_PAGE, A_VER_ENTORNO,
+       A_CREDITOS_MODDB, A_CREDITOS_YOUTUBE, A_CREDITOS_KOFI, A_CREDITOS_PATREON };
 
 static int g_x0, g_y, g_ancho, g_bx;
 static void empezar(void)
@@ -965,10 +966,23 @@ static void poner_licencia(void)
     SetWindowTextW(g_h_lic_txt, t ? t : L"");
     free(t);
 }
+
+static const struct { int texto; const wchar_t *url; } k_creditos_enlaces[] = {
+    { T_CREDITOS_MODDB,   L"https://www.moddb.com/members/the128rebits" },
+    { T_CREDITOS_YOUTUBE, L"https://www.youtube.com/@The128ReBits" },
+    { T_CREDITOS_KOFI,    L"https://ko-fi.com/the128rebits" },
+    { T_CREDITOS_PATREON, L"https://www.patreon.com/The128ReBits" },
+};
+
 static void pagina_creditos(void)
 {
     int k;
     titulo_pagina(T_NAV_CREDITOS);
+    g_y += texto_en(g_x0, g_y, g_ancho, T(T_CREDITOS_AUTOR), g_f_seccion, C_TEXTO) + S(10);
+    botones_ini();
+    for (k = 0; k < (int)_countof(k_creditos_enlaces); k++)
+        boton_fila(T(k_creditos_enlaces[k].texto), B_NORMAL, A_CREDITOS_MODDB + k);
+    botones_fin();
     nota(T(T_CREDITOS_TEXTO), C_TEXTO);
     nota(T(T_MARCAS), C_GRIS);
     seccion(T(T_LICENCIA));
@@ -1686,6 +1700,9 @@ static void accion(int sub, int aj)
     case A_CARGAR_PERFIL: accion_cargar_perfil(); break;
     case A_RESET_PAGE: restablecer_pagina(); break;
     case A_VER_ENTORNO: accion_entorno(); break;
+    case A_CREDITOS_MODDB: case A_CREDITOS_YOUTUBE: case A_CREDITOS_KOFI: case A_CREDITOS_PATREON:
+        abrir(k_creditos_enlaces[sub - A_CREDITOS_MODDB].url);
+        break;
     default: break;
     }
 }

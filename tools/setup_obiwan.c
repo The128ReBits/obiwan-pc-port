@@ -37,6 +37,7 @@
 #define GAME_EXE      L"Obi-Wan.exe"   /* settings + game in one window (tools/build_obiwan_fusion.cmd) */
 #define VS_URL        L"https://aka.ms/vs/17/release/vs_BuildTools.exe"
 #define VS_LICENSE    L"https://visualstudio.microsoft.com/license-terms/"
+#define YOUTUBE_URL   L"https://www.youtube.com/@The128ReBits"
 #define RES_PAYLOAD   300
 #define NEED_BYTES    (4ull << 30)
 
@@ -45,7 +46,15 @@
 #define WM_APP_DONE   (WM_APP + 3)
 #define WM_APP_ASK    (WM_APP + 4)
 
-enum { ID_ISO = 100, ID_ISO_BTN, ID_DIR, ID_DIR_BTN, ID_DESKTOP, ID_STATUS, ID_PROGRESS, ID_LOG, ID_GO, ID_CLOSE };
+enum { ID_ISO = 100, ID_ISO_BTN, ID_DIR, ID_DIR_BTN, ID_DESKTOP, ID_STATUS, ID_PROGRESS, ID_LOG, ID_GO, ID_CLOSE,
+       ID_MODDB, ID_YOUTUBE, ID_KOFI, ID_PATREON };
+
+static const wchar_t *const k_author_urls[] = {
+    L"https://www.moddb.com/members/the128rebits",
+    YOUTUBE_URL,
+    L"https://ko-fi.com/the128rebits",
+    L"https://www.patreon.com/The128ReBits",
+};
 
 typedef enum { UI_ES, UI_EN, UI_FR, UI_DE, UI_IT } UiLanguage;
 static UiLanguage g_lang = UI_EN;
@@ -655,7 +664,9 @@ static void register_uninstall(const wchar_t *dir)
     wchar_t v[2048];
     reg_str(k, L"DisplayName", APP_NAME);
     reg_str(k, L"DisplayVersion", APP_VERSION);
-    reg_str(k, L"Publisher", L"The128ReBits (fan project)");
+    reg_str(k, L"Publisher", L"The128ReBits");
+    reg_str(k, L"URLInfoAbout", YOUTUBE_URL);
+    reg_str(k, L"HelpLink", L"https://github.com/The128ReBits/obiwan-pc-port/issues");
     reg_str(k, L"InstallLocation", dir);
     _snwprintf_s(v, 2048, _TRUNCATE, L"\"%s\\" UNINST_EXE L"\" /desinstalar", dir);
     reg_str(k, L"UninstallString", v);
@@ -1146,6 +1157,18 @@ static void create_controls(void)
     g_log = add(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_HSCROLL | ES_AUTOHSCROLL,
                 16, 310, 590, 200, ID_LOG, g_mono_font);
     SendMessageW(g_log, EM_SETLIMITTEXT, 0, 0);
+    add(L"STATIC", T5("Hecho por The128ReBits", "Made by The128ReBits",
+                      "Réalisé par The128ReBits", "Erstellt von The128ReBits", "Realizzato da The128ReBits"),
+        0, 16, 512, 362, 18, 0, g_font);
+    const wchar_t *const author_links[] = {
+        T5("ModDB", "ModDB", "ModDB", "ModDB", "ModDB"),
+        T5("YouTube", "YouTube", "YouTube", "YouTube", "YouTube"),
+        T5("Ko-fi", "Ko-fi", "Ko-fi", "Ko-fi", "Ko-fi"),
+        T5("Patreon", "Patreon", "Patreon", "Patreon", "Patreon"),
+    };
+    for (int i = 0; i < (int)_countof(author_links); i++)
+        add(L"BUTTON", author_links[i], BS_PUSHBUTTON | WS_TABSTOP,
+            16 + i * 88, 532, 80, 22, ID_MODDB + i, g_font);
     g_go = add(L"BUTTON", T5("Instalar", "Install",
                              "Installer",
                              "Installieren",
@@ -1180,6 +1203,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
                 ShellExecuteW(h, L"open", exe, NULL, g_dir_path, SW_SHOWNORMAL);
                 DestroyWindow(h);
             } else if (!g_busy) start_install(h);
+            return 0;
+        case ID_MODDB: case ID_YOUTUBE: case ID_KOFI: case ID_PATREON:
+            if (HIWORD(wp) == BN_CLICKED)
+                ShellExecuteW(h, L"open", k_author_urls[LOWORD(wp) - ID_MODDB], NULL, NULL, SW_SHOWNORMAL);
             return 0;
         case ID_CLOSE: SendMessageW(h, WM_CLOSE, 0, 0); return 0;
         }

@@ -1144,6 +1144,12 @@ TX(T_VER_ENTORNO_AYUDA, "El modo en seco muestra las variables y la orden que us
     "La simulazione mostra le variabili e il comando che l’avviatore userebbe con le impostazioni attuali.")
 
 /* ---- Créditos ---- */
+TX(T_CREDITOS_AUTOR,    "Port de PC hecho por The128ReBits", "PC port made by The128ReBits",
+    "Portage PC réalisé par The128ReBits", "PC-Portierung von The128ReBits", "Porting per PC realizzato da The128ReBits")
+TX(T_CREDITOS_MODDB,    "ModDB", "ModDB", "ModDB", "ModDB", "ModDB")
+TX(T_CREDITOS_YOUTUBE,  "YouTube", "YouTube", "YouTube", "YouTube", "YouTube")
+TX(T_CREDITOS_KOFI,     "Ko-fi", "Ko-fi", "Ko-fi", "Ko-fi", "Ko-fi")
+TX(T_CREDITOS_PATREON,  "Patreon", "Patreon", "Patreon", "Patreon", "Patreon")
 TX(T_CREDITOS_TEXTO,    "Port de PC de Star Wars: Obi-Wan (Xbox, 2001) por recompilación estática del ejecutable original. Necesitas tu propia copia del juego: aquí no hay datos del juego.\r\n\r\n"
                         "Piezas y licencias (el texto completo de cada una está debajo):\r\n"
                         "· obiwan-recomp, el proyecto del port: GPL-3.0.\r\n"
@@ -1151,7 +1157,7 @@ TX(T_CREDITOS_TEXTO,    "Port de PC de Star Wars: Obi-Wan (Xbox, 2001) por recom
                         "· Partes del render tomadas de Two Towers Recompiled (gpu_tt): MIT, con sus créditos en cada archivo.\r\n"
                         "· Partes de xemu (sonido MCPX APU y registros NV2A): LGPL-2.1 o posterior. Autores en NOTICE: espes, Jannik Vogel y Matt Borgerson.\r\n"
                         "· SDL2 (mandos): licencia zlib.\r\n"
-                        "· obiwan.ini, el lanzador y este configurador: parte de este port (Claude, 2026).",
+                        "· Port, lanzador, configurador e instalador: The128ReBits, desarrollados con ayuda de IA (Claude y Codex).",
                         "PC port of Star Wars: Obi-Wan (Xbox, 2001) by static recompilation of the original executable. You need your own copy of the game: no game data is included.\r\n\r\n"
                         "Parts and licences (each full text is below):\r\n"
                         "· obiwan-recomp, the port project: GPL-3.0.\r\n"
@@ -1159,7 +1165,7 @@ TX(T_CREDITOS_TEXTO,    "Port de PC de Star Wars: Obi-Wan (Xbox, 2001) por recom
                         "· Render parts taken from Two Towers Recompiled (gpu_tt): MIT, credited in each file.\r\n"
                         "· Parts of xemu (MCPX APU sound and NV2A registers): LGPL-2.1 or later. Authors in NOTICE: espes, Jannik Vogel and Matt Borgerson.\r\n"
                         "· SDL2 (controllers): zlib licence.\r\n"
-                        "· obiwan.ini, the launcher and this configurator: part of this port (Claude, 2026).",
+                        "· Port, launcher, configurator and installer: The128ReBits, developed with AI assistance (Claude and Codex).",
     "Portage PC de Star Wars: Obi-Wan (Xbox, 2001) par recompilation statique de l’exécutable d’origine. Vous devez disposer de votre propre copie du jeu. Aucune donnée du jeu n’est fournie.\r\n"
     "\r\n"
     "Composants et licences (les textes intégraux figurent ci-dessous) :\r\n"
@@ -1168,7 +1174,7 @@ TX(T_CREDITOS_TEXTO,    "Port de PC de Star Wars: Obi-Wan (Xbox, 2001) por recom
     "· Éléments du rendu repris de Two Towers Recompiled (gpu_tt) : MIT, crédits dans chaque fichier.\r\n"
     "· Éléments de xemu (son MCPX APU et registres NV2A) : LGPL-2.1 ou ultérieure. Auteurs indiqués dans NOTICE : espes, Jannik Vogel et Matt Borgerson.\r\n"
     "· SDL2 (manettes) : licence zlib.\r\n"
-    "· obiwan.ini, le lanceur et cet outil de configuration font partie de ce portage (Claude, 2026).",
+    "· Portage, lanceur, outil de configuration et installateur : The128ReBits, développés avec l’aide de l’IA (Claude et Codex).",
     "PC-Portierung von Star Wars: Obi-Wan (Xbox, 2001) durch statische Neukompilierung der Originalprogrammdatei. Du brauchst eine eigene Kopie des Spiels. Spieldaten sind nicht enthalten.\r\n"
     "\r\n"
     "Komponenten und Lizenzen (vollständige Texte siehe unten):\r\n"
@@ -1177,7 +1183,7 @@ TX(T_CREDITOS_TEXTO,    "Port de PC de Star Wars: Obi-Wan (Xbox, 2001) por recom
     "· Rendering-Komponenten aus Two Towers Recompiled (gpu_tt): MIT, Mitwirkende in den jeweiligen Dateien.\r\n"
     "· Teile von xemu (MCPX-APU-Audio und NV2A-Register): LGPL-2.1 oder neuer. Autoren in NOTICE: espes, Jannik Vogel und Matt Borgerson.\r\n"
     "· SDL2 (Controller): zlib-Lizenz.\r\n"
-    "· obiwan.ini, der Launcher und dieses Konfigurationsprogramm sind Teil der Portierung (Claude, 2026).",
+    "· Portierung, Launcher, Konfigurationsprogramm und Installationsprogramm: The128ReBits, mit KI-Unterstützung entwickelt (Claude und Codex).",
     "Porting per PC di Star Wars: Obi-Wan (Xbox, 2001) ottenuto tramite ricompilazione statica dell’eseguibile originale. Serve una copia del gioco di tua proprietà. I dati del gioco non sono inclusi.\r\n"
     "\r\n"
     "Componenti e licenze (i testi integrali sono riportati sotto):\r\n"
@@ -1186,7 +1192,7 @@ TX(T_CREDITOS_TEXTO,    "Port de PC de Star Wars: Obi-Wan (Xbox, 2001) por recom
     "· Parti del rendering tratte da Two Towers Recompiled (gpu_tt): MIT, con i crediti in ogni file.\r\n"
     "· Parti di xemu (audio MCPX APU e registri NV2A): LGPL-2.1 o successiva. Autori in NOTICE: espes, Jannik Vogel e Matt Borgerson.\r\n"
     "· SDL2 (controller): licenza zlib.\r\n"
-    "· obiwan.ini, l’avviatore e questo strumento di configurazione fanno parte del porting (Claude, 2026).")
+    "· Porting, avviatore, strumento di configurazione e programma di installazione: The128ReBits, sviluppati con l’aiuto dell’IA (Claude e Codex).")
 TX(T_MARCAS,            "Star Wars, Obi-Wan y los nombres relacionados son marcas de sus dueños (Lucasfilm Ltd.). Este port no está hecho, afiliado ni respaldado por ellos.",
                         "Star Wars, Obi-Wan and related names are trademarks of their owners (Lucasfilm Ltd.). This port is not made, affiliated with or endorsed by them.",
     "Star Wars, Obi-Wan et les noms associés sont des marques de leurs propriétaires (Lucasfilm Ltd.). Ce portage est indépendant de ces propriétaires et n’a pas reçu leur agrément.",

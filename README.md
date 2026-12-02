@@ -11,8 +11,18 @@ through the emulated MCPX APU.
 by the game's own CPU code) and about 320 fps in a quieter section of another level. Reducing GPU fence waits gave +9 %
 in combat. Measurements and notes are in `docs/` (Spanish).
 
-**Development continues** (very early pre-alpha). Please report bugs in
-[Issues](https://github.com/The128ReBits/obiwan-pc-port/issues). Planned: support for ISOs from other regions.
+**Made by The128ReBits** · [YouTube](https://www.youtube.com/@The128ReBits) ·
+[ModDB](https://www.moddb.com/members/the128rebits) · [Ko-fi](https://ko-fi.com/the128rebits) ·
+[Patreon](https://www.patreon.com/The128ReBits)
+
+**Latest: 0.4.0** (pre-alpha): installer and settings in 5 languages, install in about 15 minutes instead of about an
+hour, 60+ FPS, Jin'ha freeze and flicker fixed. See [`docs/NOTAS_0.4.0.md`](docs/NOTAS_0.4.0.md).
+
+**Coming next:** Spanish, French, German and Italian voices and text (PAL ISOs); text in 20-30 more languages
+translated with AI; an HD texture pack, a full remaster of the game once the port is polished.
+
+**Development continues.** Please report bugs in
+[Issues](https://github.com/The128ReBits/obiwan-pc-port/issues).
 Anyone may use this code to improve their own Obi-Wan port (keep the licenses and credit); pull requests are welcome.
 
 ## No game data here
@@ -100,9 +110,18 @@ de la GPU NV2A y un hilo del runtime las ejecuta sobre Direct3D 11. El sonido pa
 **Estado:** jugable. Medido en un PC: unos 100-157 fps en una prueba de combate del primer nivel y unos 320 fps en un
 tramo tranquilo de otro nivel. Las notas están en `docs/`.
 
-**El desarrollo sigue** (pre-alpha muy temprana). Los errores, en
-[Issues](https://github.com/The128ReBits/obiwan-pc-port/issues). Previsto: ISO de otras regiones, para poder jugarlo
-también en castellano. Cualquiera puede usar este código para mejorar su propio port de Obi-Wan (respetando las
+**Hecho por The128ReBits** · [YouTube](https://www.youtube.com/@The128ReBits) ·
+[ModDB](https://www.moddb.com/members/the128rebits) · [Ko-fi](https://ko-fi.com/the128rebits) ·
+[Patreon](https://www.patreon.com/The128ReBits)
+
+**Última: 0.4.0** (pre-alpha): instalador y ajustes en 5 idiomas, instalación en unos 15 minutos en vez de cerca de
+una hora, más de 60 FPS, arreglados el congelado y el parpadeo de Jin'ha. Ver [`docs/NOTAS_0.4.0.md`](docs/NOTAS_0.4.0.md).
+
+**Próximamente:** voces y textos en castellano, francés, alemán e italiano (ISO PAL); textos en 20-30 idiomas más
+traducidos con IA; pack de texturas HD, una remasterización completa del juego cuando el port esté pulido.
+
+**El desarrollo sigue.** Los errores, en
+[Issues](https://github.com/The128ReBits/obiwan-pc-port/issues). Cualquiera puede usar este código para mejorar su propio port de Obi-Wan (respetando las
 licencias y citando el origen); los pull requests son bienvenidos.
 
 Aquí **solo** hay nuestro código y nuestras notas: ni el juego, ni el XBE, ni el código traducido del juego. Cada uno

@@ -16,6 +16,33 @@ La 0.3.0 no llegó a publicarse: esta versión incluye todo lo suyo (más abajo)
 - **Jin'ha (L02_1a):** menos parpadeo y arreglado el congelado en las peleas con muchas sombras (el render
   se quedaba sin huecos para superficies y llegaba a gastar más de 70 GB de memoria).
 - **Menús:** van más fluidos (copia de vértices en vez de esperar a la GPU en cada bloqueo).
+- **Instalación mucho más rápida:** de cerca de 1 hora a unos 15 minutos en mi PC. Se reutiliza el trabajo del
+  desensamblador (Capstone) en vez de repetirlo, el bloque de C traducido de 33 MB se compila por partes y los
+  compiladores en paralelo se ajustan a los núcleos y la memoria de tu PC. El instalador enseña el tiempo transcurrido
+  y una estimación de lo que queda en cada paso.
+- **Rendimiento del render:** índices de texturas y superficies (sin recorrer toda la caché al cambiar de zona) y
+  caché de shaders por usuario.
+- **Tus datos:** actualizar o desinstalar no toca tus partidas ni tus perfiles de ajustes.
+- **Créditos:** el configurador y el instalador muestran quién hace el port (The128ReBits) con enlaces a ModDB,
+  YouTube, Ko-fi y Patreon.
+
+### El fallo que más costó: el congelado de Jin'ha
+
+En el pantano de Jin'ha (L02_1a), a los 30-40 segundos de pelea la imagen se quedaba verde y el juego se congelaba.
+Con 16 sombras de personajes, el render se quedaba sin huecos para superficies de la GPU: echaba una para meter otra
+y en el siguiente dibujo volvía a necesitar la que acababa de echar. Cada vuelta creaba texturas nuevas y Direct3D 11
+no libera las viejas hasta presentar el cuadro, así que la memoria crecía sin parar: Windows llegó a registrar más
+de 70 GB antes de que la GPU se rindiera. Arreglo: 64 huecos en vez de 48, nunca se echa una superficie usada en el
+cuadro actual, y si se sueltan más de 512 MB se vacía la cola de la GPU para liberarlos. Antes de eso hubo que
+arreglar el parpadeo del mismo nivel: el juego reescribía vértices que la GPU todavía no había dibujado, y ahora se
+guarda una copia.
+
+### Próximamente
+
+- Voces y textos en castellano, francés, alemán e italiano (ISO PAL). Es lo siguiente.
+- Textos traducidos con IA a 20-30 de los idiomas más hablados del mundo.
+- Pack de texturas HD: una remasterización de *Star Wars: Obi-Wan* cuando el port esté pulido.
+- Una sola ventana también al cargar nivel.
 
 - **Una sola ventana:** `Obi-Wan.exe` abre los ajustes y, al pulsar Jugar, el juego en la misma ventana; al salir del
   juego vuelves a los ajustes. Es la entrada del menú Inicio, del escritorio y del botón Jugar del instalador.
@@ -73,6 +100,31 @@ the files from your ISO and compiles the port on your PC.
 - **Jin'ha (L02_1a):** less flicker, and fixed the freeze in fights with many shadows (the renderer ran out of
   surface slots and could use more than 70 GB of memory).
 - **Menus:** smoother (vertices are copied instead of waiting for the GPU on every lock).
+- **Much faster install:** from about 1 hour to about 15 minutes on my PC. The disassembler (Capstone) work is
+  reused instead of repeated, the 33 MB translated C block is compiled in parts, and the parallel compilers adapt to
+  your PC's cores and memory. The installer shows the elapsed time and an estimate of what is left in each step.
+- **Renderer performance:** texture and surface indexes (no full cache sweep on zone changes) and a per-user shader
+  cache.
+- **Your data:** updating or uninstalling leaves your saves and settings profiles alone.
+- **Credits:** the settings tool and the installer show who makes the port (The128ReBits) with links to ModDB,
+  YouTube, Ko-fi and Patreon.
+
+### The toughest bug: the Jin'ha freeze
+
+In Jin'ha's swamp (L02_1a), 30-40 seconds into a fight the screen turned green and the game froze. With 16
+character shadows the renderer ran out of GPU surface slots: it evicted one surface to make room for another, and the
+next draw needed the one it had just evicted. Every round created new textures, and Direct3D 11 does not release the
+old ones until the frame is presented, so memory kept growing: Windows logged more than 70 GB before the GPU gave up.
+Fix: 64 slots instead of 48, a surface used in the current frame is never evicted, and after 512 MB of released
+surfaces the GPU queue is flushed to free them. Before that, the same level's flicker had to be fixed: the game
+rewrote vertices the GPU had not drawn yet, and now a copy is kept.
+
+### Coming next
+
+- Spanish, French, German and Italian voices and text (PAL ISOs). This is next.
+- Text translated with AI into 20-30 of the most spoken languages in the world.
+- HD texture pack: a remaster of *Star Wars: Obi-Wan* once the port is polished.
+- A single window on level loads too.
 
 - **One window:** `Obi-Wan.exe` opens the settings and, on Play, the game in the same window; leaving the game brings
   you back to the settings. It is the Start menu, desktop and installer Play entry. `Jugar Obi-Wan.exe` and

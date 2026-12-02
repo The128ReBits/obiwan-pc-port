@@ -121,7 +121,7 @@ Entrega y límites de la verificación
 - El último commit añade este resultado. La idea de seguir el último
   lote consumidor se acredita a goodthanksdev/XboxXBE-Recomp, MIT,
   commit 7fb2d4b, en el commit del candidato.
-- Git devolvió literalmente `fatal: Unable to create 'C:/Users/death/Documents/Port Obi Wan xbox/Desarrollo-PC/publicar/obiwan-pc-port/.git/worktrees/obiwan-codex-jinha/index.lock': Permission denied`.
+- Git devolvió literalmente `fatal: Unable to create '<carpeta>/Desarrollo-PC/publicar/obiwan-pc-port/.git/worktrees/obiwan-codex-jinha/index.lock': Permission denied`.
   Los commits usan un índice y repositorio de metadatos privados dentro
   de tests/blockres/.build. El bundle codex-tarea-2.bundle está en ese
   directorio, con base 9afa53d y ref refs/heads/codex/tarea-2. El

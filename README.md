@@ -19,7 +19,10 @@ in combat. Measurements and notes are in `docs/` (Spanish).
 
 [![Star Wars: Obi-Wan native PC port 0.4.0 - stability test video](https://img.youtube.com/vi/vvkBOKREKyI/maxresdefault.jpg)](https://youtu.be/vvkBOKREKyI)
 
-**Latest: 0.4.0** (pre-alpha): installer and settings in 5 languages, install in about 15 minutes instead of about an
+**Latest: 0.4.1** (pre-alpha): fixes the false "Controller removed" on level loads, DualSense / DualShock / Switch
+controllers now work, levels are no longer all unlocked. See [`docs/NOTAS_0.4.1.md`](docs/NOTAS_0.4.1.md).
+
+**0.4.0**: installer and settings in 5 languages, install in about 15 minutes instead of about an
 hour, 60+ FPS, Jin'ha freeze and flicker fixed. See [`docs/NOTAS_0.4.0.md`](docs/NOTAS_0.4.0.md).
 
 **Coming next:** Spanish, French, German and Italian voices and text (PAL ISOs); text in 20-30 more languages
@@ -122,7 +125,10 @@ tramo tranquilo de otro nivel. Las notas están en `docs/`.
 
 [![Star Wars: Obi-Wan native PC port 0.4.0 - stability test video](https://img.youtube.com/vi/vvkBOKREKyI/maxresdefault.jpg)](https://youtu.be/vvkBOKREKyI)
 
-**Última: 0.4.0** (pre-alpha): instalador y ajustes en 5 idiomas, instalación en unos 15 minutos en vez de cerca de
+**Última: 0.4.1** (pre-alpha): arreglado el falso «Controller removed» al cargar nivel, ya funcionan los mandos
+DualSense / DualShock / Switch y los niveles ya no salen todos desbloqueados. Ver [`docs/NOTAS_0.4.1.md`](docs/NOTAS_0.4.1.md).
+
+**0.4.0**: instalador y ajustes en 5 idiomas, instalación en unos 15 minutos en vez de cerca de
 una hora, más de 60 FPS, arreglados el congelado y el parpadeo de Jin'ha. Ver [`docs/NOTAS_0.4.0.md`](docs/NOTAS_0.4.0.md).
 
 **Próximamente:** voces y textos en castellano, francés, alemán e italiano (ISO PAL); textos en 20-30 idiomas más

@@ -52,4 +52,9 @@ int  xbox_OhciHandleMmio(void *ctx, uint32_t xbox_va);
 /* Report counts at exit, so a run says whether the driver ever looked. */
 void xbox_OhciReport(void);
 
+/* How many pads the emulation puts on the bus (0 when USB emulation is off).
+ * They are never unplugged, so a "controller removed" for one of their ports
+ * only means it has not finished arriving yet. */
+int  xbox_OhciEmulatedPads(void);
+
 #endif /* XBOX_OHCI_H */

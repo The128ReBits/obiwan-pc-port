@@ -1,5 +1,6 @@
-/* Every level unlocked (2026-11-29). On by default; RECOMP_DESBLOQUEAR_TODO=0
- * turns it off.
+/* Every level unlocked (2026-11-29). Off by default since 0.4.1 (issue #2:
+ * it was a testing aid and shipped on in 0.4.0); RECOMP_DESBLOQUEAR_TODO=1
+ * turns it on.
  *
  * What the game keeps (read in the generated code):
  *  - The profile block is MEM32(0x49B960). It holds 7 player slots of 0x130
@@ -51,7 +52,7 @@ static void des_init(void)
     const char *v;
     if (des_on >= 0) return;
     v = getenv("RECOMP_DESBLOQUEAR_TODO");
-    des_on = !(v && v[0] == '0');
+    des_on = v && v[0] == '1';
 }
 
 /* Raise the highest level of one slot of the profile block prof. */

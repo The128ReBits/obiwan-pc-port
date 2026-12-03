@@ -183,6 +183,11 @@ static int s_device_hc;
 static unsigned s_ndp = OHCI_PORTS;
 static int s_npads = 1;          /* RECOMP_USB_PADS */
 static int s_enabled;
+
+int xbox_OhciEmulatedPads(void)
+{
+    return s_enabled ? s_npads : 0;
+}
 static int s_trace;
 
 static uint32_t *reg_of(OhciController *hc, uint32_t off)
@@ -1140,6 +1145,16 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
         }
         if (!(enable & INTR_MIE))
             continue;
+
+        /* RECOMP_USB_PLUG_DELAY_MS (test only): hold the pad back this long
+         * after the driver is up, to play a slow PC's late arrival. */
+        if (!plugged) {
+            static ULONGLONG up_at;
+            const char *dspec = getenv("RECOMP_USB_PLUG_DELAY_MS");
+            if (!up_at) up_at = GetTickCount64();
+            if (dspec && GetTickCount64() - up_at < (ULONGLONG)atoi(dspec))
+                continue;
+        }
 
         /* Plug the device in once, after the driver is running and listening.
          * Presenting it earlier does not work: the driver clears the connect

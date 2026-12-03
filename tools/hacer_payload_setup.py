@@ -5,6 +5,8 @@ Contents:
   * python/: the Python 3.12 that runs this script, trimmed (no tests, no tkinter, no site-packages)
     plus the capstone 5.0.9 package, so players don't need to install Python. Their licenses
     (python/LICENSE.txt, python/Lib/site-packages/capstone-5.0.9.dist-info/) go with them.
+  * upstream/SDL2/: the SDL2 release-2.32.10 source (without tests, docs and other platforms'
+    project files) from ../../upstream/SDL2 or OBIWAN_SDL2_SRC, for non-Xbox gamepads.
 
 Run it with the Python 3.12 that has capstone 5.0.9 installed:
     py -3.12 -I -B tools\\hacer_payload_setup.py build\\setup\\payload.zip
@@ -16,6 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 CAPSTONE = '5.0.9'
 SKIP_LIB = {'site-packages', 'test', 'idlelib', 'tkinter', 'turtledemo', 'ensurepip', '__pycache__', 'pydoc_data'}
 SKIP_DLL_PREFIX = ('_test', '_tkinter', 'tcl', 'tk')
+SDL2_TAG = 'release-2.32.10'
+SDL2_SKIP = {'test', 'visualtest', 'docs', '.github', 'android-project', 'android-project-ant',
+             'Xcode', 'Xcode-iOS', 'VisualC', 'VisualC-GDK', 'VisualC-WinRT', 'mingw'}
 
 
 def main():
@@ -66,6 +71,22 @@ def main():
             if p.is_file() and '__pycache__' not in rel.parts and p.suffix != '.pyc':
                 items.append(('python/Lib/site-packages/' + rel.as_posix(), p))
 
+    # SDL2 source (zlib license, its LICENSE.txt goes with it) as upstream/SDL2/, so the installer
+    # builds it (tools/build_sdl2.cmd) and DualSense / DualShock / Switch / generic pads work. Before
+    # 0.4.1 it was left out and the installed port only saw XInput pads (issue #2).
+    sdl = Path(os.environ.get('OBIWAN_SDL2_SRC', ROOT.parents[1] / 'upstream' / 'SDL2'))
+    tag = subprocess.run(['git', '-C', str(sdl), 'describe', '--tags', '--exact-match'],
+                         capture_output=True).stdout.decode().strip()
+    if tag != SDL2_TAG:
+        sys.exit(f'needs the SDL2 clone at {SDL2_TAG} in {sdl} (OBIWAN_SDL2_SRC), found {tag or "nothing"}')
+    sdl_files = subprocess.run(['git', '-C', str(sdl), 'ls-files', '-z'], check=True,
+                               capture_output=True).stdout.decode('utf-8').split('\0')
+    n_sdl = 0
+    for t in sdl_files:
+        if t and PurePosixPath(t).parts[0] not in SDL2_SKIP and (sdl / t).is_file():
+            items.append(('upstream/SDL2/' + t, sdl / t))
+            n_sdl += 1
+
     missing = [str(p) for _, p in items if not p.is_file()]
     if missing:
         sys.exit('missing: ' + ', '.join(missing))
@@ -75,7 +96,8 @@ def main():
         for name, p in items:
             z.write(p, name)
     tmp.replace(out)
-    print(f'{out}: {len(items)} files ({len(tracked)} from git), {out.stat().st_size / 1e6:.1f} MB')
+    print(f'{out}: {len(items)} files ({len(tracked)} from git, {n_sdl} from SDL2 {SDL2_TAG}), '
+          f'{out.stat().st_size / 1e6:.1f} MB')
 
 
 if __name__ == '__main__':

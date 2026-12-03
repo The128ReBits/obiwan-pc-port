@@ -31,7 +31,8 @@ endif()
 # generated partitions contain overlapping entry points.
 set(_wrapped_symbols
   sub_0002F7A0 sub_00118540 sub_00036750 sub_0007F550
-  LoadProfileSavegame sub_00370460 sub_00062AB0 sub_0036B1D0 sub_00233350)
+  LoadProfileSavegame sub_00370460 sub_00062AB0 sub_0036B1D0 sub_00233350
+  sub_0009B700)
 list(JOIN _wrapped_symbols "|" _wrapped_pattern)
 foreach(_g IN LISTS GENERATED)
   file(STRINGS "${_g}" _wrapped_body REGEX "^void (${_wrapped_pattern})\\(void\\)$")
@@ -67,6 +68,8 @@ obiwan_rename_gen(sub_0002F7A0 obiwan_fov_orig "camera field of view")
 obiwan_rename_gen(sub_00118540 obiwan_proj_orig "projection builder")
 obiwan_rename_gen(sub_00036750 obiwan_frustum_orig "camera clipping planes")
 obiwan_rename_gen(sub_0007F550 obiwan_letterbox_orig "cinematic letterbox overlay")
+# (0.4.1) "Controller removed" for an emulated pad that is still arriving: src/mando.c.
+obiwan_rename_gen(sub_0009B700 obiwan_quitado_orig "controller removed event")
 # (2026-11-29) Every level unlocked: the file that holds LoadProfileSavegame
 # and RunFrontEndFlow also calls them, so instead of a rename it gets
 # src/desbloqueo_gen.h forced in, which renames only the two definitions;
@@ -107,7 +110,7 @@ if(MSVC AND DEFINED ENV{OBIWAN_BUILD_PYTHON} AND NOT "$ENV{RECOMP_FIX_BUILD_SPLI
     endif()
   endif()
 endif()
-add_executable(obiwan_recomp src/main.c src/manual.c src/perfil.c src/panoramica.c src/desbloqueo.c src/submit_gpu.c src/sombras.c ${GENERATED})
+add_executable(obiwan_recomp src/main.c src/manual.c src/perfil.c src/panoramica.c src/desbloqueo.c src/mando.c src/submit_gpu.c src/sombras.c ${GENERATED})
 target_include_directories(obiwan_recomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen")
 if(WIN32)
   # CNG hashes the XBE; dbghelp names the host function in a fatal report.

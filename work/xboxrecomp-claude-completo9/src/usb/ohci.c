@@ -633,9 +633,26 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
             n = g_ctrl_len - g_ctrl_sent;
             if (n > len) n = len;
             if (n < 0) n = 0;
-            if (n > 0 && guest_ptr(cbp, (uint32_t)n))
-                memcpy(guest_ptr(cbp, (uint32_t)n),
-                       g_ctrl_buf + g_ctrl_sent, (size_t)n);
+            if (n > 0) {
+                uint32_t dma = bus_resolve(cbp);
+                uint32_t dst = dma;
+                /* XInputGetCapabilities asks for XID input/output capabilities
+                 * in a guest stack buffer. After a level allocates its video
+                 * buffers, the same offset can lie under the contiguous
+                 * arena's high-water mark. Keep these transfers in RAM.
+                 * Descriptor links and endpoint reports retain normal DMA
+                 * resolution, including genuinely contiguous buffers. */
+                if (g_setup.bmRequestType == 0xC1u && g_setup.bRequest == 1u &&
+                    cbp >= XBOX_STACK_BASE &&
+                    (uint64_t)cbp + (uint32_t)n <= (uint64_t)XBOX_STACK_BASE + XBOX_STACK_SIZE)
+                    dst = cbp;
+                if (guest_ok(dst, (uint32_t)n))
+                    memcpy((uint8_t *)xbox_GetMemoryOffset() + dst,
+                           g_ctrl_buf + g_ctrl_sent, (size_t)n);
+                if (s_trace && dst != dma)
+                    fprintf(stderr, "  [OHCI%d] XID capabilities on stack: %08X (%d bytes)\n",
+                            hc->index, cbp, n);
+            }
             g_ctrl_sent += n;
             moved = n;
             if (s_trace && n > 0) {

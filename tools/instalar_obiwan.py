@@ -12,6 +12,7 @@ Nothing here downloads the game or ships any part of it: everything is made on y
 from the ISO you give it.
 """
 from pathlib import Path, PurePosixPath
+from importlib.metadata import version
 import argparse, ctypes, hashlib, json, os, shutil, struct, subprocess, sys, time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +20,7 @@ TITLE = ROOT / 'work' / 'obiwan-claude-completo'
 SDK = ROOT / 'work' / 'xboxrecomp-claude-completo9'
 GAME = ROOT / 'private' / 'game' / 'usa'
 GEN = TITLE / 'src' / 'recomp' / 'gen'
+GEN_RECEIPT = TITLE / 'build' / 'obiwan-generation.json'
 SECTOR = 2048
 PARTITIONS = (0, 0x18300000, 0x0FD90000, 0x02080000)
 NEED_GB = 4.0  # game files 2.1 GB + generated C + build
@@ -171,6 +173,54 @@ def sha256_file(p):
     return h.hexdigest()
 
 
+def generation_key(xbe_hash, capstone_version):
+    title_tools = TITLE / 'tools'
+    inputs = [TITLE / 'target.json', TITLE / 'toolchain.json']
+    inputs += [title_tools / name for name in (
+        'generate_obiwan.py', 'generate_observed_entries.py',
+        'ghidra_names.py', 'make_obiwan_entry_stub.py')]
+    inputs += list((title_tools / 'seeds').glob('*.json'))
+    inputs += list((title_tools / 'ghidra').glob('*.json'))
+    inputs += [path for path in (SDK / 'tools').rglob('*.py')
+               if not path.name.startswith('test_')]
+    icalls = SDK / 'tools' / 'recomp' / 'output' / 'icall_sites.json'
+    if icalls.is_file():
+        inputs.append(icalls)
+    key = {
+        'schema': 1,
+        'xbe_sha256': xbe_hash,
+        'python': list(sys.version_info),
+        'capstone': capstone_version,
+        'inputs': {path.relative_to(ROOT).as_posix(): sha256_file(path)
+                   for path in sorted(inputs)},
+    }
+    if os.environ.get('RECOMP_FIX_DISASM_BOUNDED') == '0':
+        key['disasm_bounded'] = False
+    return key
+
+
+def generated_hashes():
+    return {path.name: sha256_file(path) for path in sorted(GEN.iterdir())
+            if path.suffix in ('.c', '.h') and path.is_file()}
+
+
+def generation_is_current(key):
+    try:
+        receipt = json.loads(GEN_RECEIPT.read_text(encoding='utf-8'))
+        return (receipt['key'] == key
+                and 'recomp_observed_entries.c' in receipt['outputs']
+                and receipt['outputs'] == generated_hashes())
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def save_generation_receipt(key):
+    receipt = {'key': key, 'outputs': generated_hashes()}
+    temp = GEN_RECEIPT.with_suffix('.partial')
+    temp.write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
+    temp.replace(GEN_RECEIPT)
+
+
 def pick_iso():
     try:
         import tkinter, tkinter.filedialog
@@ -254,7 +304,12 @@ def run_cmd(script, env, what, stage=None, estimate=0, *, progress_label=None):
         f'{what}: esecuzione di tools\\{script} ...')
     # Relative path + cwd: cmd.exe would expand a literal %...% in an absolute path.
     start = time.monotonic()
-    with subprocess.Popen(['cmd', '/d', '/c', f'tools\\{script}'], cwd=ROOT, env=env) as process:
+    # CMake and Ninja must agree with MSVC on the encoding of /showIncludes.
+    # The private console keeps the parent's code page unchanged.
+    command = f'chcp 65001 >nul && tools\\{script}'
+    with subprocess.Popen(['cmd', '/d', '/c', command], cwd=ROOT, env=env,
+                          stdout=sys.stdout, stderr=sys.stderr,
+                          creationflags=subprocess.CREATE_NO_WINDOW) as process:
         if stage and env.get('RECOMP_FIX_INSTALL_PROGRESS') != '0':
             while True:
                 elapsed = int(time.monotonic() - start)
@@ -348,7 +403,7 @@ def main():
              'Python 3.10 ou ultérieur est requis.', 'Python 3.10 oder neuer wird benötigt.',
              'Serve Python 3.10 o successivo.')
     try:
-        import capstone  # noqa: F401
+        import capstone  # Verify that its native library can be loaded.
     except ImportError:
         say('Falta el paquete de Python «capstone». Instálalo con:',
             'The Python package "capstone" is missing. Install it with:',
@@ -408,12 +463,18 @@ def main():
     # 3. game code -> C
     jobs = build_jobs()
     env = dict(os.environ, XBOXRECOMP_DIR=str(SDK), VS=vs, PYTHONDONTWRITEBYTECODE='1',
+               PYTHONUNBUFFERED='1',
                OBIWAN_BUILD_JOBS=str(jobs), OBIWAN_BUILD_PYTHON=sys.executable)
+    # A previous build configured with the OEM code page may have saved an
+    # unreadable Ninja include prefix and missing header dependencies.
+    env.setdefault('OBIWAN_BUILD_DIR', str(ROOT / 'build' / 'obiwan-claude-completo9-utf8'))
     installer = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')) / \
         'Microsoft Visual Studio' / 'Installer'
     if installer.is_dir():  # vcvars64.bat calls vswhere.exe from PATH
         env['PATH'] = str(installer) + os.pathsep + env.get('PATH', '')
-    if args.regenerar or not (GEN / 'recomp_observed_entries.c').exists():
+    key = generation_key(target['sha256'], version('capstone'))
+    if args.regenerar or not generation_is_current(key):
+        GEN_RECEIPT.unlink(missing_ok=True)
         if GEN.exists():
             shutil.rmtree(GEN)
         say('Traduciendo el código del juego a C (varios minutos) ...',
@@ -430,6 +491,7 @@ def main():
                  f'Échec de la génération du code (consultez {logs}).',
                  f'Die Codegenerierung ist fehlgeschlagen (siehe {logs}).',
                  f'Generazione del codice non riuscita (consulta {logs}).')
+        save_generation_receipt(key)
     else:
         say('El código del juego ya está traducido (usa --regenerar para repetirlo).',
             'Game code already translated (use --regenerar to redo it).',
@@ -444,7 +506,11 @@ def main():
         return
     # 4. build
     sdl = ROOT / 'upstream' / 'SDL2' / 'CMakeLists.txt'
-    if sdl.exists() and not (ROOT / 'build' / 'sdl2-win').exists():
+    sdl_install = ROOT / 'build' / 'sdl2-win'
+    sdl_ready = all((sdl_install / path).is_file() for path in (
+        'cmake/SDL2Config.cmake', 'cmake/SDL2staticTargets.cmake',
+        'cmake/SDL2staticTargets-release.cmake', 'include/SDL2/SDL.h', 'lib/SDL2-static.lib'))
+    if sdl.exists() and not sdl_ready:
         run_cmd('build_sdl2.cmd', env, tr('SDL2 (mandos genéricos)', 'SDL2 (generic gamepads)',
                                         'SDL2 (manettes génériques)', 'SDL2 (generische Controller)',
                                         'SDL2 (controller generici)'))

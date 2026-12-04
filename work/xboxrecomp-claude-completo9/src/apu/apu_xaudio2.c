@@ -193,6 +193,15 @@ void xa2_shutdown(void)
     g_xa2_initialized = 0;
 }
 
+/* Solo se llama desde el hilo que produce las muestras. La cola conserva
+ * su posición y los búferes siguen siendo propiedad de la misma voz. */
+void xa2_pause_output(int paused)
+{
+    if (!g_xa2_initialized || !g_xa2_source) return;
+    if (paused) IXAudio2SourceVoice_Stop(g_xa2_source, 0, XAUDIO2_COMMIT_NOW);
+    else IXAudio2SourceVoice_Start(g_xa2_source, 0, XAUDIO2_COMMIT_NOW);
+}
+
 int xa2_is_active(void)
 {
     return g_xa2_initialized;

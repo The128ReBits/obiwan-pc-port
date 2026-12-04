@@ -1502,6 +1502,7 @@ class FunctionDetector:
         bodies = sorted((f.start, f.end) for f in self.functions.values())
         body_starts = [b[0] for b in bodies]
         starts = sorted(set(body_starts) | set(self._alias_entries))
+        readable_ends = {}
         for addr, end in sorted(self._alias_entries.items()):
             if addr in self.functions:
                 continue
@@ -1516,8 +1517,12 @@ class FunctionDetector:
                 # The file bytes that are also inside the virtual range.
                 backed_end = section.virtual_addr + min(section.virtual_size,
                                                         section.raw_size)
-                end = min(end, section.virtual_addr
-                          + len(self.image.get_section_data(section)))
+                section_key = id(section)
+                readable_end = readable_ends.get(section_key)
+                if readable_end is None:
+                    readable_end = section.virtual_addr + len(self.image.get_section_data(section))
+                    readable_ends[section_key] = readable_end
+                end = min(end, readable_end)
                 body_end = self._find_function_end(addr, end, end)
                 k = bisect.bisect_left(starts, max(body_end, addr + 1))
                 if k < len(starts):

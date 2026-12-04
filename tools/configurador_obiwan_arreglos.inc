@@ -21,7 +21,6 @@ static const Arreglo k_arreglos[] = {
     FIX(GPU_SURFACE_BOUNDS, NULL, 1, 0),
     FIX(GPU_WAIT, "fix_gpu_wait", 1, 0),
     FIX(LAST_SAMPLE, "fix_last_sample", 1, 0),
-    FIX(MAXSHADOWS, NULL, 1, 1),
     FIX(MKB_LR, "fix_mkb_lr", 1, 0),
     FIX(PANORAMICA, "camara_panoramica", 1, 0),
     FIX(PB_BOUNDS, NULL, 1, 0),

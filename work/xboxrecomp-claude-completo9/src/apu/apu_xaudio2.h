@@ -22,6 +22,9 @@ void xa2_shutdown(void);
 
 /* Returns 1 if XAudio2 is active. */
 int xa2_is_active(void);
+#ifdef _WIN32
+void xa2_pause_output(int paused);
+#endif
 
 /* Submit interleaved stereo 16-bit samples. Returns 1 if accepted. */
 int xa2_submit_samples(const int16_t *samples, int num_samples);

@@ -28,7 +28,7 @@
 #include <stdlib.h>
 #include <wchar.h>
 
-#define APP_VERSION   L"0.4.1"
+#define APP_VERSION   L"0.4.5"
 #define APP_NAME      L"Star Wars Obi-Wan (PC)"
 #define FOLDER_NAME   L"Star Wars Obi-Wan PC"
 #define UNINST_KEY    L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ObiWanPCPort"
@@ -679,26 +679,6 @@ static void register_uninstall(const wchar_t *dir)
     RegCloseKey(k);
 }
 
-/* Version written in the marker by a previous install (empty if none). */
-static void read_marker(const wchar_t *dir, wchar_t *ver, int cap)
-{
-    wchar_t p[1024];
-    char buf[256] = { 0 };
-    ver[0] = 0;
-    _snwprintf_s(p, 1024, _TRUNCATE, L"%s\\" MARKER, dir);
-    HANDLE f = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (f == INVALID_HANDLE_VALUE) return;
-    DWORD got = 0;
-    ReadFile(f, buf, (DWORD)sizeof buf - 1, &got, NULL);
-    CloseHandle(f);
-    char *v = strstr(buf, "version=");
-    if (!v) return;
-    v += 8;
-    char *e = v; while (*e && *e != '\r' && *e != '\n') e++;
-    *e = 0;
-    MultiByteToWideChar(CP_UTF8, 0, v, -1, ver, cap);
-}
-
 /* Written as soon as the folder is created (empty version: install not finished, so a retry or the
    uninstaller still recognise the folder) and again with APP_VERSION when the install has finished. */
 static void write_marker(const wchar_t *dir, const wchar_t *version)
@@ -720,7 +700,7 @@ static void write_marker(const wchar_t *dir, const wchar_t *version)
 static BOOL do_install(void)
 {
     const wchar_t *dir = g_dir_path;
-    wchar_t py[1024], cmd[4096], vs[1024], prev[64];
+    wchar_t py[1024], cmd[4096], vs[1024];
 
     status(T5("Preparando la carpeta…", "Preparing the folder…",
               "Préparation du dossier…",
@@ -737,7 +717,6 @@ static BOOL do_install(void)
                "Windows non consente di creare la cartella %s (errore %lu). Se «Accesso controllato alle cartelle» è " "attivo, Documenti, Desktop e Immagini sono protetti. Scegli un’altra cartella, ad esempio quella " "predefinita."), dir, r);
         return FALSE;
     }
-    read_marker(dir, prev, 64);
     wchar_t mk[1024];
     _snwprintf_s(mk, 1024, _TRUNCATE, L"%s\\" MARKER, dir);
     if (!file_exists(mk)) write_marker(dir, L"");
@@ -779,7 +758,7 @@ static BOOL do_install(void)
               "Vérification de votre ISO…",
               "Deine ISO wird geprüft…",
               "Verifica della tua ISO…"));
-    _snwprintf_s(cmd, 4096, _TRUNCATE, L"\"%s\" -B tools\\instalar_obiwan.py --idioma %s --comprobar-iso --iso \"%s\"",
+    _snwprintf_s(cmd, 4096, _TRUNCATE, L"\"%s\" -X utf8 -B tools\\instalar_obiwan.py --idioma %s --comprobar-iso --iso \"%s\"",
                  py, k_language_codes[g_lang], g_iso_path);
     if (run(cmd, dir, NULL, 0) != 0) {
         say(T5("Esa ISO no sirve. De momento solo funciona Star Wars: Obi-Wan (USA).",
@@ -799,11 +778,9 @@ static BOOL do_install(void)
     else if (!install_vs(vs, 1024))
         return FALSE;
 
-    /* A different version installed before: translate the game code again with the new tools. */
-    BOOL regen = prev[0] && wcscmp(prev, APP_VERSION) != 0;
-    _snwprintf_s(cmd, 4096, _TRUNCATE, L"\"%s\" -B tools\\instalar_obiwan.py --idioma %s --progreso-instalador --iso \"%s\"%s",
-                 py, k_language_codes[g_lang], g_iso_path,
-                 regen ? L" --regenerar" : L"");
+    /* The worker verifies whether its existing generated sources match the inputs. */
+    _snwprintf_s(cmd, 4096, _TRUNCATE, L"\"%s\" -X utf8 -B tools\\instalar_obiwan.py --idioma %s --progreso-instalador --iso \"%s\"",
+                 py, k_language_codes[g_lang], g_iso_path);
     status(T5("Preparando el juego (esto tarda: copia, traduce y compila)…", "Preparing the game (this takes a while: copy, translate, compile)…",
               "Préparation du jeu (copie, traduction et compilation)…",
               "Spiel wird vorbereitet (Kopieren, Übersetzen und Kompilieren)…",

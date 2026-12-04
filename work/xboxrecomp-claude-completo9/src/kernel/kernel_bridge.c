@@ -2247,31 +2247,6 @@ int xbox_RecompFix(const char *name)
     return on;
 }
 
-/* (Claude completo-8) RECOMP_FIX_MAXSHADOWS: an improvement, not what the console does.
- * The title registers the cvar r_maxshadows with the value 1 (sub_00046C80 called at
- * 0x0035D2C0, cvar object at 0x004F1D4C, its int at +0x18 = 0x004F1D64). The one reader,
- * sub_00227150, takes max(r_maxshadows, 1) and keeps that many eligible casters nearest
- * to the camera. The list still requires the object's CastShadows flag and a model.
- * RECOMP_MAXSHADOWS=N (2..16) asks for N; the cvar is written only while it still holds
- * the title's 1 and the object's vtable is the cvar one (0x003BEA3C). Off by default:
- * RECOMP_FIX_MAXSHADOWS=0, or no RECOMP_MAXSHADOWS, leaves the console's 1. */
-void xbox_MaxShadowsOnFlip(void)
-{
-    static int n = -1, said;
-    if (n < 0) {
-        const char *e = getenv("RECOMP_MAXSHADOWS");
-        n = e ? atoi(e) : 0;
-        if (n > 16) n = 16;
-        if (n < 2 || !xbox_RecompFix("MAXSHADOWS")) n = 0;
-        if (n) fprintf(stderr, "[FIX] MAXSHADOWS asked: r_maxshadows %d (RECOMP_MAXSHADOWS)\n", n);
-    }
-    if (!n || BRIDGE_MEM32(0x004F1D4Cu) != 0x003BEA3Cu) return;
-    if (BRIDGE_MEM32(0x004F1D64u) == 1u) {
-        BRIDGE_MEM32(0x004F1D64u) = (uint32_t)n;
-        if (!said) { said = 1; fprintf(stderr, "[FIX] r_maxshadows 1 -> %d (applied)\n", n); }
-    }
-}
-
 /* (Claude completo-9) RECOMP_FIX_FPSCLAMP: an improvement, not what the console does.
  * The title caps its own main loop at 120 iterations a second: the cvar sys_fpsclamp
  * (registered by sub_0035C9C0 with 120.0f, object 0x004F1A88, float at +0x18 =
@@ -2281,37 +2256,47 @@ void xbox_MaxShadowsOnFlip(void)
  * of the iteration. On the console a 60 Hz display never reached that cap; here it is
  * what holds menus and light scenes at ~120 fps. Game time is real-clock delta
  * (sub_0021BFF0 subtracts sub_000DB3F0 readings), so a higher cap does not speed play up.
- * RECOMP_FPSCLAMP=N (60..1000) writes N in both places, only while they still hold the
- * title's 120.0f. Off by default (no RECOMP_FPSCLAMP, or RECOMP_FIX_FPSCLAMP=0).
- * Never 0: sub_000E4DE0 divides by it. */
+ * RECOMP_FPSCLAMP=N writes a finite cap when N is in 1..1000. In unlimited
+ * mode (0 or unset), write +infinity only to the frame timer so its
+ * 1000/limit wait is zero and its elapsed-time bookkeeping still runs.
+ * RECOMP_FIX_FPSCLAMP=0 retains the original title behaviour. */
 void xbox_FpsClampOnFlip(void)
 {
-    static int n = -1, said_cvar, said_timer;
+    static int n = -2, said_cvar, said_timer;
     static uint32_t want;
     uint32_t obj, tmr;
-    if (n < 0) {
+    if (n == -2) {
         const char *e = getenv("RECOMP_FPSCLAMP");
-        n = e ? atoi(e) : 0;
-        if (n > 1000) n = 1000;
-        if (n < 60 || !xbox_RecompFix("FPSCLAMP")) n = 0;
-        if (n) {
-            float f = (float)n;
-            memcpy(&want, &f, 4);
-            fprintf(stderr, "[FIX] FPSCLAMP asked: sys_fpsclamp %d (RECOMP_FPSCLAMP)\n", n);
+        char *end = NULL;
+        long hz = e ? strtol(e, &end, 10) : 0;
+        n = -1;
+        if (xbox_RecompFix("FPSCLAMP") && (!e || (end != e && !*end && hz >= 0 && hz <= 1000))) {
+            n = (int)hz;
+            if (n > 0) {
+                float cap = (float)n;
+                memcpy(&want, &cap, sizeof want);
+                fprintf(stderr, "[FIX] FPSCLAMP requested: %d FPS\n", n);
+            } else {
+                want = 0x7F800000u; /* +infinity in the Xbox timer's float */
+            }
         }
     }
-    if (!n) return;
-    if (BRIDGE_MEM32(0x004F1AA0u) == 0x42F00000u) {
+    if (n < 0) return;
+    if (n && BRIDGE_MEM32(0x004F1AA0u) == 0x42F00000u) {
         BRIDGE_MEM32(0x004F1AA0u) = want;
         if (!said_cvar) { said_cvar = 1; fprintf(stderr, "[FIX] sys_fpsclamp 120 -> %d (cvar)\n", n); }
     }
     obj = BRIDGE_MEM32(0x00481684u);
-    if (obj < 0x10000u || obj >= 0x04000000u) return;
+    if (obj < 0x10000u || obj > 0x04000000u - 0x48u) return;
     tmr = BRIDGE_MEM32(obj + 0x44u);
-    if (tmr < 0x10000u || tmr >= 0x04000000u) return;
+    if (tmr < 0x10000u || tmr > 0x04000000u - 0x30u) return;
     if (BRIDGE_MEM32(tmr + 0x2Cu) == 0x42F00000u) {
         BRIDGE_MEM32(tmr + 0x2Cu) = want;
-        if (!said_timer) { said_timer = 1; fprintf(stderr, "[FIX] frame timer 120 -> %d (timer 0x%08X)\n", n, tmr); }
+        if (!said_timer) {
+            said_timer = 1;
+            if (n) fprintf(stderr, "[FIX] frame timer 120 -> %d (timer 0x%08X)\n", n, tmr);
+            else fprintf(stderr, "[FIX] frame timer 120 -> unlimited (timer 0x%08X)\n", tmr);
+        }
     }
 }
 
@@ -11568,7 +11553,11 @@ static void kernel_thunk_dispatch_body(void)
         fflush(stderr);
     }
 
-    {
+    /* A guest polling a fence or reading its clock can call millions of
+     * thunks per second. Keep the call counts and sample the log timer
+     * separately on each guest thread. */
+    static RECOMP_TLS unsigned summary_calls;
+    if ((++summary_calls & 1023u) == 1) {
         static DWORD last_summary_tick = 0;
         DWORD now = GetTickCount();
         if (last_summary_tick == 0) last_summary_tick = now;

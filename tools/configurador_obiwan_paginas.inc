@@ -184,7 +184,7 @@ static int listo_para_jugar(void)
 enum { A_ELEGIR, A_JUGAR_MEDIR, A_COMPROBAR, A_ABRIR_LOG, A_ABRIR_LOGS, A_PROBAR_SONIDO, A_PROBAR_MANDO,
        A_IMPORTAR, A_ABRIR_PARTIDAS, A_ABRIR_JUEGO, A_COPIAR, A_RESTAURAR, A_MEDIR, A_DIAG, A_VERIFICAR,
        A_CACHE, A_GUARDAR_PERFIL, A_CARGAR_PERFIL, A_RESET_PAGE, A_VER_ENTORNO,
-       A_CREDITOS_MODDB, A_CREDITOS_YOUTUBE, A_CREDITOS_KOFI, A_CREDITOS_PATREON };
+       A_CREDITOS_MODDB, A_CREDITOS_YOUTUBE, A_CREDITOS_KOFI, A_CREDITOS_PATREON, A_CREDITOS_FUENTES };
 
 static int g_x0, g_y, g_ancho, g_bx;
 static void empezar(void)
@@ -254,6 +254,11 @@ static HWND edit_en(const wchar_t *s, int x, int y, int w, int h, DWORD extra, i
 /* teclas                                                              */
 /* ------------------------------------------------------------------ */
 static const struct { int vk; const char *nombres[N_IDIOMAS]; } k_teclas[] = {
+    { VK_LBUTTON, { "Ratón: botón izquierdo", "Mouse: left button", "Souris : bouton gauche", "Maus: linke Taste", "Mouse: pulsante sinistro" } },
+    { VK_RBUTTON, { "Ratón: botón derecho", "Mouse: right button", "Souris : bouton droit", "Maus: rechte Taste", "Mouse: pulsante destro" } },
+    { VK_MBUTTON, { "Ratón: botón central", "Mouse: middle button", "Souris : bouton du milieu", "Maus: mittlere Taste", "Mouse: pulsante centrale" } },
+    { VK_XBUTTON1, { "Ratón: lateral 1", "Mouse: side 1", "Souris : latéral 1", "Maus: Seitentaste 1", "Mouse: laterale 1" } },
+    { VK_XBUTTON2, { "Ratón: lateral 2", "Mouse: side 2", "Souris : latéral 2", "Maus: Seitentaste 2", "Mouse: laterale 2" } },
     { VK_SPACE, { "Espacio", "Space", "Espace", "Leertaste", "Spazio" } },
     { VK_RETURN, { "Intro", "Enter", "Entrée", "Eingabe", "Invio" } },
     { VK_ESCAPE, { "Esc", "Esc", "Échap", "Esc", "Esc" } },
@@ -301,11 +306,11 @@ static int lista_teclas(int *o, int max)
     for (i = 'A'; i <= 'Z' && n < max; i++) o[n++] = i;
     for (i = '0'; i <= '9' && n < max; i++) o[n++] = i;
     for (i = 0; i < (int)(sizeof k_teclas / sizeof k_teclas[0]) && n < max; i++) o[n++] = k_teclas[i].vk;
-    for (i = VK_F1; i <= VK_F24 && n < max; i++) if (i != VK_F9 && i != VK_F11 && i != VK_F12) o[n++] = i;
+    for (i = VK_F1; i <= VK_F24 && n < max; i++) if (i != VK_F7 && i != VK_F9 && i != VK_F11 && i != VK_F12) o[n++] = i;
     for (i = VK_NUMPAD0; i <= VK_NUMPAD9 && n < max; i++) o[n++] = i;
     comunes = n;
     for (i = 1; i <= 254 && n < max; i++) {
-        if (i == VK_F9 || i == VK_F11 || i == VK_F12) continue;
+        if (i == VK_F7 || i == VK_F9 || i == VK_F11 || i == VK_F12 || i == VK_CANCEL) continue;
         for (k = 0; k < comunes && o[k] != i; k++) {}
         if (k == comunes) o[n++] = i;
     }
@@ -972,6 +977,7 @@ static const struct { int texto; const wchar_t *url; } k_creditos_enlaces[] = {
     { T_CREDITOS_YOUTUBE, L"https://www.youtube.com/@The128ReBits" },
     { T_CREDITOS_KOFI,    L"https://ko-fi.com/the128rebits" },
     { T_CREDITOS_PATREON, L"https://www.patreon.com/The128ReBits" },
+    { T_CREDITOS_FUENTES, L"https://github.com/The128ReBits/obiwan-pc-port#credits" },
 };
 
 static void pagina_creditos(void)
@@ -1658,7 +1664,7 @@ static void accion(int sub, int aj)
     case A_PROBAR_SONIDO: accion_sonido(); break;
     case A_PROBAR_MANDO:
         if (g_mando_activo) { KillTimer(g_pagina, TIMER_MANDO); g_mando_activo = 0; }
-        else if (juego_abierto()) poner_estado(C_AVISO, L"%s", T(T_MANDO_JUEGO));
+        else if (juego_abierto() && !g_menu) poner_estado(C_AVISO, L"%s", T(T_MANDO_JUEGO));
         else { g_mando_activo = 1; g_mando_ticks = 0; SetTimer(g_pagina, TIMER_MANDO, 50, NULL); }
         pedir_rehacer();
         break;
@@ -1700,7 +1706,8 @@ static void accion(int sub, int aj)
     case A_CARGAR_PERFIL: accion_cargar_perfil(); break;
     case A_RESET_PAGE: restablecer_pagina(); break;
     case A_VER_ENTORNO: accion_entorno(); break;
-    case A_CREDITOS_MODDB: case A_CREDITOS_YOUTUBE: case A_CREDITOS_KOFI: case A_CREDITOS_PATREON:
+    case A_CREDITOS_MODDB: case A_CREDITOS_YOUTUBE: case A_CREDITOS_KOFI:
+    case A_CREDITOS_PATREON: case A_CREDITOS_FUENTES:
         abrir(k_creditos_enlaces[sub - A_CREDITOS_MODDB].url);
         break;
     default: break;
@@ -1818,7 +1825,7 @@ static void temporizador_mando(void)
 {
     wchar_t s[400], ant[400]; int k; XINPUT_STATE st;
     if (!g_mando_activo || !g_h_mando || !IsWindow(g_h_mando)) return;
-    if (++g_mando_ticks % 20 == 0 && juego_abierto()) {
+    if (++g_mando_ticks % 20 == 0 && juego_abierto() && !g_menu) {
         KillTimer(g_pagina, TIMER_MANDO); g_mando_activo = 0;
         poner_estado(C_AVISO, L"%s", T(T_MANDO_JUEGO));
         pedir_rehacer();

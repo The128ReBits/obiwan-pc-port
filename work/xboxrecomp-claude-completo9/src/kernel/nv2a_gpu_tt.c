@@ -484,7 +484,6 @@ void nv2a_gpu_tt_present(void)
     cap_on_flip();
     g_nv2a_flips++;
     unsigned frame = g_present_n;
-    { extern void xbox_MaxShadowsOnFlip(void); xbox_MaxShadowsOnFlip(); }   /* (Claude completo-8) RECOMP_MAXSHADOWS */
     { extern void xbox_FpsClampOnFlip(void); xbox_FpsClampOnFlip(); }   /* (Claude completo-9) RECOMP_FPSCLAMP */
     obiwan_ShadowTraceFlip();   /* (Claude, Jin'ha 5 h) RECOMP_SHADOW_TRACE, game side: src/sombras.c */
     if (prefer_color_draw < 0) prefer_color_draw = xbox_RecompFix("PRESENT_COLOR_DRAW");

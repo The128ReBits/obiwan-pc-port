@@ -72,7 +72,7 @@ def main():
     seeds=ROOT/'tools/seeds'/('table_slots_'+target['sha256'][:8]+'.json')
     seed_args=['--seed-functions',str(seeds)] if seeds.exists() else []
     jobs=[('parse',['tools.xbe_parser',str(xbe),'--quiet','--json',str(WORK/'default_analysis.json')]),
-          ('disasm',['tools.disasm',str(xbe),'--text-only','--extra-sections','D3D,D3DX,XGRPH,DSOUND,XPP',*seed_args,'-o',str(dis)]),
+          ('disasm',['tools.disasm',str(xbe),'--force','--text-only','--extra-sections','D3D,D3DX,XGRPH,DSOUND,XPP',*seed_args,'-o',str(dis)]),
           ('identify',['tools.func_id',str(xbe),'--functions',str(dis/'functions.json'),'--strings',str(dis/'strings.json'),'--xrefs',str(dis/'xrefs.json'),'--output',str(ids)]),
           ('abi',['tools.abi_analysis',str(xbe),'--disasm-dir',str(dis),'--func-id-dir',str(ids),'--output-dir',str(abi)]),
           ('generate',['tools.recomp',str(xbe),'--all','--split','100','--disasm-dir',str(dis),'--func-id-dir',str(ids),'--abi-dir',str(abi),'--gen-dir',str(GEN)])]
@@ -139,8 +139,6 @@ def main():
             report['named_script_registration_stubs']=registration_count
             (WORK/'pipeline.json').write_text(json.dumps(report,indent=2)+'\n')
             print(f'applied {len(annotations)} confirmed function names, including {registration_count} named script registration stubs',flush=True)
-    # Before the observed-entries file: the installer treats that file as "generation finished",
-    # so an interrupted run must not leave it next to untranslated fences.
     report['legacy_fence_translations'] = fix_legacy_fences(GEN)
     subprocess.run([sys.executable, str(ROOT/'tools/make_obiwan_entry_stub.py')], check=True)
     subprocess.run([sys.executable, str(ROOT/'tools/generate_observed_entries.py'),

@@ -114,12 +114,12 @@ static const AjDef aj_defs[] = {
   NULL, NULL, "2", "Es el valor que ya usa el juego." },
 { "Display", "aspecto", AJ_ELEGIR,
   "4:3;16:10>RECOMP_ASPECT=1.6;16:9>RECOMP_ASPECT=1.7778;21:9>RECOMP_ASPECT=2.3333", "4:3", NULL,
-  D3D ":1398 (atof; acepta 1.34-6)", AJP_PANTALLA, 0,
+  "xbox_GfxAspect", AJP_PANTALLA, 0,
   "Forma de la imagen", "Picture shape",
-  "4:3 es la original. Las panorámicas enseñan más a los lados; algún menú o efecto puede verse raro.",
-  "4:3 is the original. Widescreen shows more at the sides; some menu or effect may look odd.",
+  "4:3 es el formato original. Los formatos panorámicos son experimentales y pueden presentar fallos en efectos e interfaz.",
+  "4:3 is the original aspect ratio. Widescreen is experimental and may show effects and interface glitches.",
   "4:3 (original);16:10;16:9;21:9", "4:3 (original);16:10;16:9;21:9", "4:3",
-  "Original. Se pasa como número porque la línea 1398 usa atof (\"16:9\" daría 16 y se ignoraría)." },
+  "Formato original." },
 { "Display", "camara_panoramica", AJ_ELEGIR, "si;no>RECOMP_FIX_PANORAMICA=0", "si", NULL,
   "src/panoramica.c (cámara 0x2F7A0)", AJP_PANTALLA, 0,
   "Cámara panorámica de verdad", "True widescreen camera",
@@ -145,11 +145,12 @@ static const AjDef aj_defs[] = {
   "Yes: fills the window even if distorted. No: keeps the shape with black bars.",
   "No;Sí", "No;Yes", "no", "Mantener la forma es lo que hace hoy." },
 { "Display", "hud", AJ_ELEGIR, "4:3;estirado>RECOMP_HUD_STRETCH=1", "4:3", NULL,
-  D3D ":3003 y :3056", AJP_PANTALLA, 0,
-  "Marcador (HUD) en panorámica", "HUD in widescreen",
-  "Solo importa con forma panorámica. 4:3: el marcador queda en su sitio. Estirado: se ensancha con la imagen.",
-  "Only matters in widescreen. 4:3: the HUD stays in place. Stretched: it widens with the picture.",
-  "4:3;Estirado", "4:3;Stretched", "4:3", "Comportamiento actual del runtime." },
+  D3D " (HUD layout)", AJP_PANTALLA, 0,
+  "Interfaz (HUD) en panorámica", "HUD in widescreen",
+  "Original conserva las proporciones de los iconos. Estirada ensancha la interfaz con la imagen.",
+  "Original preserves icon proportions. Stretched widens the interface with the picture.",
+  "Proporciones originales;Estirada", "Original proportions;Stretched", "4:3",
+  "Proporciones originales." },
 { "Display", "videos", AJ_ELEGIR, "original;ampliar>RECOMP_MOVIE_FILL=1;estirar>RECOMP_MOVIE_FILL=2", "original", NULL,
   D3D ":160 (movie_fill) y src/kernel/nv2a_gpu_tt_shims.c (GFX_MOVIEFILL)", AJP_PANTALLA, 0,
   "Cinemáticas en pantalla ancha", "Widescreen cutscenes",
@@ -179,12 +180,12 @@ static const AjDef aj_defs[] = {
   "0 desactiva este límite adicional. Puedes fijar un tope, por ejemplo 144 o 480 FPS.",
   "0 disables this additional cap. You can set a ceiling, for example 144 or 480 FPS.",
   NULL, NULL, "0", "Presentación libre." },
-{ "Display", "fps_motor", AJ_NUM, "60..1000", "120", "RECOMP_FPSCLAMP",
+{ "Display", "fps_motor", AJ_NUM, "0..1000", "0", "RECOMP_FPSCLAMP",
   "src/kernel/kernel_bridge.c (xbox_FpsClampOnFlip)", AJP_RENDIMIENTO, 0,
   "Límite de FPS del motor", "Engine FPS cap",
-  "120 es el valor original del motor. Sube a 480 o 1000 para que el motor pueda rendir más.",
-  "120 is the original engine ceiling. Raise it to 480 or 1000 to let the engine run faster.",
-  NULL, NULL, "120", "Límite interno original." },
+  "0 quita el tope interno. Selecciona 120 para recuperar el ritmo original del motor.",
+  "0 removes the engine cap. Select 120 to restore the original engine pacing.",
+  NULL, NULL, "0", "Sin tope interno." },
 { "Display", "tearing", AJ_ELEGIR, "si;no>RECOMP_NO_TEARING=1", "si", NULL,
   D3D ":3831", AJP_RENDIMIENTO, 0,
   "Permitir cortes (tearing) sin vsync", "Allow tearing without vsync",
@@ -267,12 +268,6 @@ static const AjDef aj_defs[] = {
   "Ajusta el brillo del blanco cuando la salida HDR está activa.",
   "Controls white brightness while HDR output is active.",
   NULL, NULL, "200", "Blanco de referencia predeterminado." },
-{ "Graphics", "sombras_personajes", AJ_NUM, "1..16", "1", "RECOMP_MAXSHADOWS",
-  "src/kernel/kernel_bridge.c (xbox_MaxShadowsOnFlip)", AJP_SOMBRAS, 0,
-  "Personajes con sombra", "Characters casting shadows",
-  "1 conserva el límite original. Al subirlo, más personajes cercanos pueden proyectar sombras.",
-  "1 keeps the original limit. Higher values let more nearby characters cast shadows.",
-  NULL, NULL, "1", "Límite original." },
 { "Graphics", "filtro_sombras", AJ_ELEGIR, "rapido;fino>RECOMP_FIX_SHADOW_PCF4=0", "rapido", NULL,
   D3D, AJP_SOMBRAS, 0, "Filtro de sombras", "Shadow filtering",
   "Ambas opciones aplican el mismo suavizado. Rápido combina cuatro lecturas agrupadas y Referencia usa nueve.",
@@ -376,9 +371,15 @@ static const AjDef aj_defs[] = {
   "Ratón como stick izquierdo", "Mouse as left stick",
   "Sí: el ratón mueve al personaje y WASD el sable.", "Yes: the mouse moves the character and WASD the saber.",
   "No;Sí", "No;Yes", "no", "Como antes." },
+{ "Input", "raton_retencion", AJ_NUM, "0..200", "20", "RECOMP_MKB_HOLD_MS",
+  MKB " (hold_ms, 0.4.3)", AJP_CONTROLES, 0,
+  "Retención del sable (ms)", "Saber hold (ms)",
+  "Cuánto se mantiene el último movimiento del ratón entre dos lecturas. Evita que el sable vuelva al centro a tirones con ratones de 125 Hz. 0 = como antes.",
+  "How long the last mouse movement is kept between two reads. Stops the saber snapping back to the centre with 125 Hz mice. 0 = as before.",
+  NULL, NULL, "20", "0.4.3: nuevo (antes 0)." },
 #define AJ_TECLA_DEF(k, rt, d, es, en) \
   { "Input", "tecla_" k, AJ_TECLA, "key_" k, d, "RECOMP_MKB_KEYS", MKB ":130 (RECOMP_MKB_KEYS, key_" k "; por defecto :" rt ")", AJP_CONTROLES, 0, \
-    es, en, "Tecla para esta acción. F9, F11 y F12 están reservadas.", "Key for this action. F9, F11 and F12 are reserved.", \
+    es, en, "Tecla o botón del ratón para esta acción. F7, F9, F11 y F12 están reservadas.", "Key or mouse button for this action. F7, F9, F11 and F12 are reserved.", \
     NULL, NULL, d, "Tecla fija de los lanzadores 1-5 (mkb_input.c:62)." }
 AJ_TECLA_DEF("up",    "62", "87",  "Mover arriba (stick izq.)", "Move up (left stick)"),
 AJ_TECLA_DEF("down",  "62", "83",  "Mover abajo",               "Move down"),
@@ -399,6 +400,8 @@ AJ_TECLA_DEF("dup",   "62", "38",  "Cruceta arriba",            "D-pad up"),
 AJ_TECLA_DEF("ddown", "62", "40",  "Cruceta abajo",             "D-pad down"),
 AJ_TECLA_DEF("dleft", "62", "37",  "Cruceta izquierda",         "D-pad left"),
 AJ_TECLA_DEF("dright","62", "39",  "Cruceta derecha",           "D-pad right"),
+AJ_TECLA_DEF("lt",    "62", "2",   "Gatillo izquierdo",         "Left trigger"),
+AJ_TECLA_DEF("rt",    "62", "1",   "Gatillo derecho",           "Right trigger"),
 #undef AJ_TECLA_DEF
 /* ---------------- [Developer] (solo con activo = si) ---------------- */
 { "Developer", "activo", AJ_ELEGIR, "no;si", "no", NULL,
@@ -808,6 +811,8 @@ static int aj_cargar(const wchar_t *ruta, AjConf *c)
             if (!_stricmp(k, "ini_version")) { c->version = atoi(v); continue; }
             i = aj_indice(sec, k);
             if (i < 0) {
+                if (!_stricmp(sec, "Graphics") && !_stricmp(k, "sombras_personajes"))
+                    continue;  /* Removed option in configurations from 0.4.0/0.4.1. */
                 size_t l = strlen(c->desconocidas);
                 aj_aviso(c, "linea %d: [%s] %s no existe: la ignoro", linea, sec, k);
                 _snprintf_s(c->desconocidas + l, sizeof c->desconocidas - l, _TRUNCATE, "%s.%s = %s\n", sec, k, v);

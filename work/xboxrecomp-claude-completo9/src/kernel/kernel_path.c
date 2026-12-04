@@ -435,6 +435,14 @@ static BOOL xbox_partition_device_path(const char *xbox_path, WCHAR *out, DWORD 
     return TRUE;
 }
 
+static const WCHAR *s_dvd_override_relative, *s_dvd_override_host_path;
+
+void xbox_path_set_dvd_override(const WCHAR *relative, const WCHAR *host_path)
+{
+    s_dvd_override_relative = relative;
+    s_dvd_override_host_path = host_path;
+}
+
 void xbox_path_init(const char* game_dir, const char* save_dir)
 {
     WCHAR save_base[MAX_PATH];
@@ -708,6 +716,13 @@ translate:
                 && !(fa & FILE_ATTRIBUTE_DIRECTORY)) {
                 fprintf(stderr, "  [PATH] %s -> overlay %S\n", xbox_path, alt);
                 wcscpy_s(host_path_buf, buf_size, alt);
+            } else if (s_dvd_override_relative && s_dvd_override_host_path
+                       && !_wcsicmp(remainder_wide, s_dvd_override_relative)
+                       && wcslen(s_dvd_override_host_path) < (size_t)buf_size
+                       && (fa = GetFileAttributesW(s_dvd_override_host_path)) != INVALID_FILE_ATTRIBUTES
+                       && !(fa & FILE_ATTRIBUTE_DIRECTORY)) {
+                fprintf(stderr, "  [PATH] %s -> title override %S\n", xbox_path, s_dvd_override_host_path);
+                wcscpy_s(host_path_buf, buf_size, s_dvd_override_host_path);
             }
         }
 

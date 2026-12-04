@@ -98,7 +98,13 @@ static int install_handlers(void) {
     SymSetOptions(SYMOPT_DEFERRED_LOADS|SYMOPT_UNDNAME);
     SymInitialize(GetCurrentProcess(),NULL,TRUE);
     SetUnhandledExceptionFilter(fault);
-    return AddVectoredExceptionHandler(1,mmio_veh)!=NULL;
+    if(!AddVectoredExceptionHandler(1,mmio_veh))return 0;
+    /* (0.4.3) The first guest thread runs inline, so the runtime's lazy
+     * install on thread spawn never ran. Installed now, after mmio_veh, so
+     * RECOMP_EXC_DIAG (first in the VEH chain) also counts the MMIO traps,
+     * and the crash filter chains to the title's. */
+    { extern void xbox_CrashDiagInstall(void); xbox_CrashDiagInstall(); }
+    return 1;
 }
 static int sha256_hex(const void *data,size_t size,char text[65]) {
     unsigned char md[32];
@@ -106,6 +112,106 @@ static int sha256_hex(const void *data,size_t size,char text[65]) {
     for(unsigned i=0;i<32;i++)snprintf(text+2*i,3,"%02x",md[i]);
     return 1;
 }
+
+static size_t read_opening_script(const wchar_t *path, char *bytes, size_t capacity)
+{
+    FILE *file = _wfopen(path, L"rb");
+    if (!file) return 0;
+    size_t got = fread(bytes, 1, capacity, file);
+    fclose(file);
+    return got;
+}
+
+static int opening_has_destination(void)
+{
+    wchar_t path[MAX_PATH];
+    unsigned char record[4 + 32];
+    if (!xbox_translate_path("\\Device\\Harddisk0\\Partition5\\DesiredWorld", path, MAX_PATH))
+        return 0;
+    size_t size = read_opening_script(path, (char *)record, sizeof record);
+    /* The game writes a 32-bit little-endian string length, then the world ID. */
+    if (size <= 4 || size == sizeof record || record[0] != size - 4 ||
+        record[1] || record[2] || record[3])
+        return 0;
+    record[size] = 0;
+    const char *level = (const char *)record + 4;
+    return strspn(level, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") == size - 4 &&
+           _stricmp(level, "L01_1") != 0;
+}
+
+static int save_opening_script(const wchar_t *dir, const wchar_t *path, const char *bytes, size_t size)
+{
+    wchar_t temporary[MAX_PATH];
+    if (!GetTempFileNameW(dir, L"obi", 0, temporary)) return 0;
+    FILE *file = _wfopen(temporary, L"wb");
+    int saved = 0;
+    if (file) {
+        size_t written = fwrite(bytes, 1, size, file);
+        saved = fclose(file) == 0 && written == size;
+    }
+    if (saved && MoveFileExW(temporary, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return 1;
+    DeleteFileW(temporary);
+    return 0;
+}
+
+/* Xbox uses the first mission as a loading screen while it extracts the
+ * audio cache for a different mission. Wait for the same copy and keep the
+ * original world change, skipping the crawl in that specific branch. */
+static void prepare_opening_script(void)
+{
+    enum { STOCK_SIZE = 63657 };
+    static const char stock_sha256[] = "597bdc162e32a7c2f19cb468ff6c82206f97d00e195e19142340c93afb4963c6";
+    static const wchar_t relative[] = L"data\\scripts\\L01_1.script";
+    static const char anchor[] = "\tif (= playTextCrawl 1)  \r\n";
+    static const char bypass[] =
+        "\tif (= copyingSoundData 1)\r\n"
+        "\t{\r\n"
+        "\t\tif (= newGame 0)\r\n"
+        "\t\t{\r\n"
+        "\t\t\tBeginCutScene\r\n"
+        "\t\t\twhile (IsCopyingSoundData)\r\n"
+        "\t\t\t{\r\n"
+        "\t\t\t\tPause 0.01\r\n"
+        "\t\t\t}\r\n"
+        "\t\t\tEndCutScene\r\n"
+        "\t\t\tLoadDesiredWorld\r\n"
+        "\t\t\tEndScript \"Opening Cutscene\"\r\n"
+        "\t\t}\r\n"
+        "\t}\r\n\r\n";
+    static wchar_t destination[MAX_PATH];
+    wchar_t game[MAX_PATH], saves[MAX_PATH], dir[MAX_PATH], source[MAX_PATH];
+    char script[STOCK_SIZE + sizeof bypass], patched[STOCK_SIZE + sizeof bypass - 1], hash[65];
+    const char *where;
+    size_t prefix;
+    extern int xbox_RecompFix(const char *name);
+
+    if (!xbox_RecompFix("OPENING_DIVERSION") || !opening_has_destination() ||
+        !MultiByteToWideChar(CP_UTF8, 0, game_dir, -1, game, MAX_PATH) ||
+        !MultiByteToWideChar(CP_UTF8, 0, save_dir, -1, saves, MAX_PATH) ||
+        swprintf_s(source, MAX_PATH, L"%ls\\%ls", game, relative) < 0 ||
+        read_opening_script(source, script, STOCK_SIZE + 1) != STOCK_SIZE ||
+        !sha256_hex(script, STOCK_SIZE, hash) || strcmp(hash, stock_sha256))
+        return;
+    script[STOCK_SIZE] = 0;
+    where = strstr(script, anchor);
+    if (!where) return;
+    prefix = (size_t)(where - script);
+    memcpy(patched, script, prefix);
+    memcpy(patched + prefix, bypass, sizeof bypass - 1);
+    memcpy(patched + prefix + sizeof bypass - 1, where, STOCK_SIZE - prefix);
+
+    if (swprintf_s(dir, MAX_PATH, L"%ls\\ObiWanPatches", saves) < 0 ||
+        swprintf_s(destination, MAX_PATH, L"%ls\\L01_1-opening.script", dir) < 0 ||
+        (!CreateDirectoryW(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS))
+        return;
+    if ((read_opening_script(destination, script, sizeof script) != sizeof patched ||
+         memcmp(script, patched, sizeof patched)) &&
+        !save_opening_script(dir, destination, patched, sizeof patched))
+        return;
+    xbox_path_set_dvd_override(relative, destination);
+}
+
 static char *full_directory(const char *path,char *out) {
     struct _stat st;
     if(!_fullpath(out,path,PATH_MAX)){errno=ENAMETOOLONG;return NULL;}
@@ -178,11 +284,12 @@ static int load_and_check(void) {
  *   Audio, per second: [AUDIO-HOST] (samples handed to XAudio2 against
  *   samples played, starves, front-end trap spells), [APU-RING] (music rings
  *   the title wrote too late, replayed laps); every 5 s: [APU-IRQ]
- *   se_frames, which must rise 7500 (1500 frames of 32 samples a second). */
+ *   se_frames, which must rise 7500 (1500 frames of 32 samples a second).
+ *   [MANDO] traces the guest XAPI read before and after a level relaunch. */
 static void medir_env(void) {
     static const char *const vars[]={"RECOMP_GPU_TIMING","RECOMP_GATE_STATS",
         "RECOMP_TEX_STATS","RECOMP_STALL_SITES","RECOMP_AUDIO_HOST","RECOMP_APU_RING",
-        "RECOMP_START_TRACE"};
+        "RECOMP_START_TRACE","RECOMP_MANDO_TRACE"};
     const char *v=getenv("RECOMP_MEDIR");
     size_t i;
     if(!v || *v!='1') return;
@@ -193,7 +300,7 @@ static void medir_env(void) {
         setenv(vars[i],"1",1);
 #endif
     }
-    fprintf(stderr,"[MEDIR] on: GPU_TIMING GATE_STATS TEX_STATS STALL_SITES AUDIO_HOST APU_RING START_TRACE\n");
+    fprintf(stderr,"[MEDIR] on: GPU_TIMING GATE_STATS TEX_STATS STALL_SITES AUDIO_HOST APU_RING START_TRACE MANDO_TRACE\n");
 }
 static int guest_main(void) {
     medir_env();
@@ -227,6 +334,9 @@ static int guest_main(void) {
      * memory reused (RECOMP_CONTIG_RECLAIM) the word is elsewhere. */
     nv2a_pb_set_semaphore_pointer(g_ed->d3d_device + 0x3F0u);
     xbox_kernel_init();xbox_path_init(game_dir,save_dir);xbox_kernel_bridge_init();
+#ifdef _WIN32
+    if (!init_only) prepare_opening_script();
+#endif
     /* D3D's two-entry swap throttle compares submitted (+0x2B60) against
      * GPU-completed (+0x2518) on the device pointer at 0x00379C30. The
      * software executor consumes commands synchronously, so mirror that

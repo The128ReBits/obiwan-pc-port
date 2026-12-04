@@ -111,6 +111,7 @@ static void rs_fit(void)
 volatile uint64_t g_ws_cam_tick;
 volatile int xbox_opening_crawl;
 static int g_frame_3d, g_wide_prev;
+static int g_dialogue_hud;
 static unsigned g_present_n;
 static unsigned g_inspect_frame = UINT32_MAX;
 
@@ -4136,6 +4137,35 @@ static int gpu_hud_piece_bounds(float left, float right, float top, float bottom
     return width > 0 && height > 0 && width < 400.0f && width * height < 0.2f * 640.0f * 480.0f;
 }
 
+static int gpu_hud_control_hint_icon(float left, float right, float top, float bottom)
+{
+    /* The tutorial draws the control icon on a 64x64 quad at (64, 48)
+     * in the Xbox viewport. The visible ring occupies only part of it.
+     * Keep its authored X relative to the caption and narrow the quad
+     * about that center. Edge grouping slides the ring onto the border. */
+    return fabsf(left - 64.0f) < 1.0f && fabsf(right - 128.0f) < 1.0f &&
+           fabsf(top - 48.0f) < 1.0f && fabsf(bottom - 112.0f) < 1.0f;
+}
+
+static int gpu_wide_hud(void)
+{
+    extern volatile int xbox_frontend_hint;
+    return g_aspect > 1.34f && !xbox_opening_crawl && xbox_frontend_hint != 1 &&
+           (g_wide_prev || (g_frame_3d && g_ws_cam_tick != 0));
+}
+
+static int gpu_dialogue_hud_piece(float left, float right, float top, float bottom)
+{
+    /* The radio starts with the left half of its icon. Its panel then grows
+     * across the centre as text is revealed. All parts share the 4:3 centre
+     * anchor from the first draw, including the wide panel background. */
+    if (!g_dialogue_hud && fabsf(left - 35.4f) < 1.0f && fabsf(right - 93.0f) < 1.0f &&
+        fabsf(top - 65.0f) < 1.0f && fabsf(bottom - 129.0f) < 1.0f)
+        g_dialogue_hud = 1;
+    return g_dialogue_hud && left >= 34.0f && right <= 592.0f &&
+           top >= 60.0f && bottom <= 135.0f;
+}
+
 static void gpu_batch(void)
 {
     uint32_t i, n = s_gpu.idx_count, nverts = 0;
@@ -4239,7 +4269,7 @@ static void gpu_batch(void)
         if (hud < 0) hud = getenv("RECOMP_HUD_STRETCH") == NULL;
         if (dbg < 0) dbg = gpu_cached_option(10) || getenv("RECOMP_BIGTRI") || getenv("RECOMP_GPU_SPLIT_VI");
         if (nul < 0) nul = getenv("RECOMP_GPU_NULL") != NULL;
-        if (!dbg && !nul && !(hud && g_wide_prev && s_vpd_len <= 3 && g_aspect > 1.34f)) {
+        if (!dbg && !nul && !(hud && s_vpd_len <= 3 && gpu_wide_hud())) {
             uint32_t va0 = s_gpu.attr[0].offset | 0x80000000u;
             HwVp *hv = (xbox_gpu_cpu_hi && va0 >= xbox_gpu_cpu_lo && va0 < xbox_gpu_cpu_hi) ? NULL : hwvp_lookup();
             if (hv) {
@@ -4289,14 +4319,13 @@ static void gpu_batch(void)
     if (s_3d.mode == 2 && s_vpd_len > 3) g_frame_3d = 1;
     /* Obi-Wan's HUD also uses the fixed-function screen-space matrix.
      * Check its basis and the depth state before touching any 2D vertices. */
-    if (g_wide_prev && g_aspect > 1.34f &&
-        ((s_3d.mode == 2 && s_vpd_len <= 3) ||
+    if (((s_3d.mode == 2 && s_vpd_len <= 3) ||
          (s_3d.mode == 0 && !need_depth && !s_ffr[0x0314 / 4] &&
           s_3d.composite[0] == 1.0f && s_3d.composite[5] == 1.0f &&
           s_3d.composite[1] == 0.0f && s_3d.composite[2] == 0.0f &&
           s_3d.composite[4] == 0.0f && s_3d.composite[6] == 0.0f &&
           s_3d.composite[12] == 0.0f && s_3d.composite[13] == 0.0f &&
-          s_3d.composite[14] == 0.0f && s_3d.composite[15] == 1.0f))) {
+          s_3d.composite[14] == 0.0f && s_3d.composite[15] == 1.0f)) && gpu_wide_hud()) {
         static int hud = -1;
         if (hud < 0) hud = getenv("RECOMP_HUD_STRETCH") == NULL;
         if (hud) {
@@ -4312,8 +4341,10 @@ static void gpu_batch(void)
             /* HUD-sized pieces only: big screen-space quads are effects
              * (fog, blur, fades, often drawn in strips) and must keep
              * covering the frame they were made for. */
+            int dialogue = g_cur_rt && g_cur_rt->w >= 640 &&
+                           gpu_dialogue_hud_piece(mnx, mxx, mny, mxy);
             int move_piece = g_cur_rt && g_cur_rt->w >= 640 &&
-                             gpu_hud_piece_bounds(mnx, mxx, mny, mxy);
+                             (dialogue || gpu_hud_piece_bounds(mnx, mxx, mny, mxy));
             /* ...and not screen-space effects that sample a rendered frame
              * at their own position (lava heat haze): moving those would
              * show the wrong part of the picture. */
@@ -4323,11 +4354,20 @@ static void gpu_batch(void)
                     move_piece = 0;
             }
             if (move_piece) {
-                s_hud_own = n > 0 && hud_own_piece(vertex_color(s_gpu.idx[0]), mnx, mxx, mny, mxy);
-                hud_note(mnx, mxx, mny, mxy);
+                const int control_icon = gpu_hud_control_hint_icon(mnx, mxx, mny, mxy);
+                const float cx = (mnx + mxx) * 0.5f, cy = (mny + mxy) * 0.5f;
+                if (gpu_cached_option(10) && g_present_n % 300 == 150)
+                    fprintf(stderr, "  [HUD-SHAPE] frame %u draw %u x %.2f..%.2f y %.2f..%.2f hint %d\n",
+                            g_present_n, s_3d.batches, mnx, mxx, mny, mxy, control_icon);
+                if (!dialogue && !control_icon) {
+                    s_hud_own = n > 0 && hud_own_piece(vertex_color(s_gpu.idx[0]), mnx, mxx, mny, mxy);
+                    hud_note(mnx, mxx, mny, mxy);
+                }
                 for (k = 0; k < nverts; k++) if (g_vok[k]) {
                     float w = g_verts[k].p[3], x = g_verts[k].p[0] / w;
-                    g_verts[k].p[0] = hud_wide_x(x, (mnx + mxx) * 0.5f, (mny + mxy) * 0.5f, kk) * w;
+                    float hud_x = dialogue ? 320.0f + (x - 320.0f) / kk :
+                                  control_icon ? cx + (x - cx) / kk : hud_wide_x(x, cx, cy, kk);
+                    g_verts[k].p[0] = hud_x * w;
                 }
                 s_hud_own = 0;   /* (the overlay's quads use hud_wide_x too) */
             }
@@ -5191,6 +5231,7 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
     int wide = g_aspect > 1.34f && g_frame_3d && !movie && !crawl && g_ws_cam_tick != 0;
     gpu_mb_flush();
     hud_frame_end();   /* this frame's HUD pieces, grouped (hud_wide_x) */
+    g_dialogue_hud = 0;
     HWND hwnd = xbox_FramebufferHwnd();
     GSurf *s = view ? view : gsurf_present_view(base);
     D3D11_VIEWPORT vp;

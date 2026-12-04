@@ -156,10 +156,10 @@ TX(T_FIX_FF_LIGHT2, "Activa el cálculo de iluminación de función fija por vé
     "Active l’éclairage à fonction fixe par sommet.",
     "Aktiviert die Fixed-Function-Beleuchtung pro Vertex.",
     "Attiva l’illuminazione a funzione fissa per vertice.")
-TX(T_FIX_FPSCLAMP, "Permite cambiar el límite interno de simulación si se define RECOMP_FPSCLAMP (60–1000).", "Allows the internal simulation clamp to change when RECOMP_FPSCLAMP is set (60–1000).",
-    "Permet de modifier la limite de simulation interne avec RECOMP_FPSCLAMP (60–1000).",
-    "Erlaubt es, das interne Simulationslimit mit RECOMP_FPSCLAMP (60–1000) zu ändern.",
-    "Consente di modificare il limite interno della simulazione con RECOMP_FPSCLAMP (60–1000).")
+TX(T_FIX_FPSCLAMP, "Permite cambiar el límite interno del motor. 0 deja el motor sin tope.", "Allows the engine cap to be changed. 0 uncaps the engine.",
+    "Permet de modifier la limite interne du moteur. 0 supprime la limite.",
+    "Erlaubt das Ändern der internen Bildratenbegrenzung. 0 hebt die Begrenzung auf.",
+    "Consente di modificare il limite interno del motore. 0 rimuove il limite.")
 TX(T_FIX_GPU_CONTIG_FIRST, "Da prioridad a la ventana contigua para direcciones asignadas a esa memoria.", "Prioritizes the contiguous window for addresses mapped to that memory.",
     "Donne la priorité à la fenêtre contiguë pour les adresses mappées sur cette mémoire.",
     "Bevorzugt den zusammenhängenden Speicherbereich bei Adressen, die dorthin abgebildet sind.",
@@ -180,10 +180,6 @@ TX(T_FIX_LAST_SAMPLE, "Conserva la última muestra de una voz al cerrar su bloqu
     "Conserve le dernier échantillon d’une voix à la fin de son bloc.",
     "Behält das letzte Sample einer Stimme am Ende ihres Blocks bei.",
     "Conserva l’ultimo campione di una voce alla fine del suo blocco.")
-TX(T_FIX_MAXSHADOWS, "Permite ampliar el número de personajes con sombra si se define RECOMP_MAXSHADOWS (2–16).", "Allows more characters to cast shadows when RECOMP_MAXSHADOWS is set (2–16).",
-    "Permet à davantage de personnages de projeter une ombre avec RECOMP_MAXSHADOWS (2–16).",
-    "Mit RECOMP_MAXSHADOWS (2–16) können mehr Figuren Schatten werfen.",
-    "Consente a più personaggi di proiettare ombre con RECOMP_MAXSHADOWS (2–16).")
 TX(T_FIX_MKB_LR, "Distingue los modificadores izquierdo y derecho del teclado.", "Distinguishes left and right keyboard modifiers.",
     "Distingue les touches de modification de gauche et de droite.",
     "Unterscheidet linke und rechte Modifikatortasten.",
@@ -423,6 +419,28 @@ TX(T_JUGAR,             "Jugar", "Play",
     "Jouer",
     "Spielen",
     "Gioca")
+TX(T_VOLVER_JUEGO,      "Volver al juego (F7)", "Back to the game (F7)",
+    "Retour au jeu (F7)",
+    "Zurück zum Spiel (F7)",
+    "Torna al gioco (F7)")
+TX(T_MENU_PAUSA,        "Juego en pausa. F7, Esc, el botón de abajo o B/Start en el mando para volver. Cruceta: moverse; A: pulsar; LB/RB: página.",
+                        "Game paused. F7, Esc, the button below or B/Start on the pad to go back. D-pad: move; A: press; LB/RB: page.",
+    "Jeu en pause. F7, Échap, le bouton ci-dessous ou B/Start sur la manette pour revenir. Croix : se déplacer ; A : valider ; LB/RB : page.",
+    "Spiel pausiert. F7, Esc, die Schaltfläche unten oder B/Start am Controller, um zurückzukehren. Steuerkreuz: bewegen; A: drücken; LB/RB: Seite.",
+    "Gioco in pausa. F7, Esc, il pulsante in basso o B/Start sul controller per tornare. Croce: muoversi; A: premere; LB/RB: pagina.")
+TX(T_MENU_GUARDAR,      "Hay cambios sin guardar. ¿Guardarlos?", "There are unsaved changes. Save them?",
+    "Des modifications ne sont pas enregistrées. Les enregistrer ?",
+    "Es gibt ungespeicherte Änderungen. Speichern?",
+    "Ci sono modifiche non salvate. Salvarle?")
+TX(T_MENU_REINICIAR,    "El juego lee los ajustes al arrancar. ¿Reiniciarlo ahora para aplicarlos? Se pierde lo jugado desde la última partida guardada.\n\nNo: seguir jugando y aplicarlos la próxima vez.",
+                        "The game reads its settings when it starts. Restart it now to apply them? Progress since your last save is lost.\n\nNo: keep playing and apply them next time.",
+    "Le jeu lit ses réglages au démarrage. Le redémarrer maintenant pour les appliquer ? La progression depuis la dernière sauvegarde sera perdue.\n\nNon : continuer et les appliquer la prochaine fois.",
+    "Das Spiel liest die Einstellungen beim Start. Jetzt neu starten, um sie zu übernehmen? Der Fortschritt seit dem letzten Speichern geht verloren.\n\nNein: weiterspielen und sie beim nächsten Mal übernehmen.",
+    "Il gioco legge le impostazioni all’avvio. Riavviarlo ora per applicarle? I progressi dall’ultimo salvataggio andranno persi.\n\nNo: continuare a giocare e applicarle la prossima volta.")
+TX(T_MENU_REINICIANDO,  "Reiniciando el juego con los ajustes nuevos…", "Restarting the game with the new settings…",
+    "Redémarrage du jeu avec les nouveaux réglages…",
+    "Spiel wird mit den neuen Einstellungen neu gestartet …",
+    "Riavvio del gioco con le nuove impostazioni…")
 TX(T_JUGAR_MEDIR,       "Jugar y medir", "Play and measure",
     "Jouer et mesurer",
     "Spielen und messen",
@@ -649,11 +667,11 @@ TX(T_ABIERTO_OK,        "Abierto «%ls».", "Opened “%ls”.",
     "«%ls» aperto.")
 
 /* ---- Pantalla ---- */
-TX(T_NOTA_PANTALLA,     "No existe pantalla completa exclusiva en este port: «Pantalla completa sin bordes» cubre todo el monitor y es lo más parecido. En el juego, F11 o Alt+Intro cambian entre ventana y pantalla completa. Por defecto el juego marca su propio ritmo, como hasta ahora.",
-                        "This port has no exclusive fullscreen: “Borderless fullscreen” covers the whole monitor and is the closest thing. In game, F11 or Alt+Enter switch between window and fullscreen. By default the game keeps its own pacing, as until now.",
-    "Le portage ne propose pas de plein écran exclusif. L’option « Plein écran sans bordure » couvre tout le moniteur. En jeu, F11 ou Alt+Entrée bascule entre fenêtre et plein écran. Par défaut, le jeu conserve son rythme habituel.",
-    "Diese Portierung bietet keinen exklusiven Vollbildmodus. „Randloses Vollbild“ füllt den ganzen Monitor aus. Im Spiel wechseln F11 oder Alt+Eingabe zwischen Fenster und Vollbild. Standardmäßig gibt das Spiel sein gewohntes Tempo vor.",
-    "Il porting non offre uno schermo intero esclusivo. «Schermo intero senza bordi» occupa tutto il monitor. In gioco, F11 o Alt+Invio passa da finestra a schermo intero e viceversa. Per impostazione predefinita il gioco mantiene il suo ritmo abituale.")
+TX(T_NOTA_PANTALLA,     "Pantalla completa sin bordes ocupa todo el monitor. F11 o Alt+Intro cambian de modo. Al cargar un nivel, la ventana conserva su modo y posición.",
+                        "Borderless fullscreen covers the entire monitor. F11 or Alt+Enter switches modes. The window keeps its mode and position when a level loads.",
+    "Le plein écran sans bordure occupe tout le moniteur. F11 ou Alt+Entrée change de mode. La fenêtre conserve son mode et sa position au chargement d’un niveau.",
+    "Randloses Vollbild füllt den ganzen Monitor aus. F11 oder Alt+Eingabe wechselt den Modus. Beim Laden eines Levels behält das Fenster seinen Modus und seine Position.",
+    "Lo schermo intero senza bordi occupa tutto il monitor. F11 o Alt+Invio cambia modalità. La finestra mantiene modalità e posizione al caricamento di un livello.")
 TX(T_MONITORES,         "Monitores que ve Windows: %ls", "Monitors Windows sees: %ls",
     "Moniteurs détectés par Windows : %ls",
     "Von Windows erkannte Monitore: %ls",
@@ -770,11 +788,11 @@ TX(T_MKB_INI,           "Hay un mkb.ini en %ls. El juego lo lee después de esto
     "Un fichier mkb.ini se trouve dans %ls. Le jeu le lit en dernier et lui donne la priorité. Les réglages de cette page pour le clavier et la souris peuvent donc être ignorés. Supprimez ou renommez ce fichier pour utiliser cette page.",
     "In %ls liegt eine mkb.ini. Das Spiel liest sie zuletzt und gibt ihr Vorrang. Änderungen an Tastatur und Maus auf dieser Seite können daher wirkungslos bleiben. Lösche die Datei oder benenne sie um, um diese Seite zu verwenden.",
     "In %ls c’è un file mkb.ini. Il gioco lo legge per ultimo e gli dà la precedenza. Le modifiche a tastiera e mouse in questa pagina potrebbero non avere effetto. Elimina o rinomina il file per usare questa pagina.")
-TX(T_NOTA_TECLAS,       "F9, F11 y F12 están reservadas. Los botones del ratón son fijos: izquierdo = gatillo derecho, derecho = gatillo izquierdo, central o rueda = Y, laterales = blanco y negro.",
-                        "F9, F11 and F12 are reserved. Mouse buttons are fixed: left = right trigger, right = left trigger, middle or wheel = Y, side buttons = white and black.",
-    "F9, F11 et F12 sont réservées. Les boutons de la souris sont fixes : gauche = gâchette droite, droit = gâchette gauche, milieu ou molette = Y, latéraux = blanc et noir.",
-    "F9, F11 und F12 sind reserviert. Die Maustasten sind fest belegt: links = rechter Trigger, rechts = linker Trigger, Mitte oder Rad = Y, Seitentasten = Weiß und Schwarz.",
-    "F9, F11 e F12 sono riservati. I pulsanti del mouse sono fissi: sinistro = grilletto destro, destro = grilletto sinistro, centrale o rotellina = Y, laterali = bianco e nero.")
+TX(T_NOTA_TECLAS,       "F7 (menú), F9, F11 y F12 están reservadas. Los botones del ratón también se pueden asignar; por defecto: izquierdo = gatillo derecho, derecho = gatillo izquierdo, central o rueda = Y, laterales = blanco y negro. En partida, F7, Ctrl+Mayús+M o Back+Start (Tab+Intro) durante 1 s abre este menú.",
+                        "F7 (menu), F9, F11 and F12 are reserved. Mouse buttons can be assigned too; by default: left = right trigger, right = left trigger, middle or wheel = Y, side buttons = white and black. In game, F7, Ctrl+Shift+M or Back+Start (Tab+Enter) held for 1 s opens this menu.",
+    "F7 (menu), F9, F11 et F12 sont réservées. Les boutons de la souris peuvent aussi être attribués ; par défaut : gauche = gâchette droite, droit = gâchette gauche, milieu ou molette = Y, latéraux = blanc et noir. En jeu, F7, Ctrl+Maj+M ou Back+Start (Tab+Entrée) maintenus 1 s ouvrent ce menu.",
+    "F7 (Menü), F9, F11 und F12 sind reserviert. Auch die Maustasten lassen sich belegen; Standard: links = rechter Trigger, rechts = linker Trigger, Mitte oder Rad = Y, Seitentasten = Weiß und Schwarz. Im Spiel öffnet F7, Strg+Umschalt+M oder Back+Start (Tab+Eingabe) 1 s lang gedrückt dieses Menü.",
+    "F7 (menu), F9, F11 e F12 sono riservati. Anche i pulsanti del mouse si possono assegnare; predefiniti: sinistro = grilletto destro, destro = grilletto sinistro, centrale o rotellina = Y, laterali = bianco e nero. In gioco, F7, Ctrl+Maiusc+M o Back+Start (Tab+Invio) tenuti per 1 s aprono questo menu.")
 
 /* ---- Idioma ---- */
 TX(T_SEC_EDICIONES,     "Ediciones del juego", "Game editions",
@@ -1150,46 +1168,52 @@ TX(T_CREDITOS_MODDB,    "ModDB", "ModDB", "ModDB", "ModDB", "ModDB")
 TX(T_CREDITOS_YOUTUBE,  "YouTube", "YouTube", "YouTube", "YouTube", "YouTube")
 TX(T_CREDITOS_KOFI,     "Ko-fi", "Ko-fi", "Ko-fi", "Ko-fi", "Ko-fi")
 TX(T_CREDITOS_PATREON,  "Patreon", "Patreon", "Patreon", "Patreon", "Patreon")
+TX(T_CREDITOS_FUENTES,  "Código y autores", "Source and authors", "Code et auteurs", "Quellcode und Autoren", "Codice e autori")
 TX(T_CREDITOS_TEXTO,    "Port de PC de Star Wars: Obi-Wan (Xbox, 2001) por recompilación estática del ejecutable original. Necesitas tu propia copia del juego: aquí no hay datos del juego.\r\n\r\n"
                         "Piezas y licencias (el texto completo de cada una está debajo):\r\n"
-                        "· obiwan-recomp, el proyecto del port: GPL-3.0.\r\n"
-                        "· xboxrecomp (runtime: kernel, vídeo, audio y entrada): MIT.\r\n"
-                        "· Partes del render tomadas de Two Towers Recompiled (gpu_tt): MIT, con sus créditos en cada archivo.\r\n"
+                        "· soltros, proyecto original de Obi-Wan (GPL-3.0).\r\n"
+                        "· sp00nz y colaboradores de xboxrecomp, traductor a C y runtime de Xbox (MIT).\r\n"
+                        "· Gumpolas y colaboradores de TooTawersRecomp, renderer D3D11 (MIT).\r\n"
+                        "· goodthanksdev, Star Wars: Obi Comp, idea del campo de visión panorámico.\r\n"
                         "· Partes de xemu (sonido MCPX APU y registros NV2A): LGPL-2.1 o posterior. Autores en NOTICE: espes, Jannik Vogel y Matt Borgerson.\r\n"
                         "· SDL2 (mandos): licencia zlib.\r\n"
                         "· Port, lanzador, configurador e instalador: The128ReBits, desarrollados con ayuda de IA (Claude y Codex).",
                         "PC port of Star Wars: Obi-Wan (Xbox, 2001) by static recompilation of the original executable. You need your own copy of the game: no game data is included.\r\n\r\n"
                         "Parts and licences (each full text is below):\r\n"
-                        "· obiwan-recomp, the port project: GPL-3.0.\r\n"
-                        "· xboxrecomp (runtime: kernel, video, audio and input): MIT.\r\n"
-                        "· Render parts taken from Two Towers Recompiled (gpu_tt): MIT, credited in each file.\r\n"
+                        "· soltros, original Obi-Wan title project (GPL-3.0).\r\n"
+                        "· sp00nz and xboxrecomp contributors, C recompiler and Xbox runtime (MIT).\r\n"
+                        "· Gumpolas and TooTawersRecomp contributors, D3D11 renderer (MIT).\r\n"
+                        "· goodthanksdev, Star Wars: Obi Comp, widescreen field-of-view idea.\r\n"
                         "· Parts of xemu (MCPX APU sound and NV2A registers): LGPL-2.1 or later. Authors in NOTICE: espes, Jannik Vogel and Matt Borgerson.\r\n"
                         "· SDL2 (controllers): zlib licence.\r\n"
                         "· Port, launcher, configurator and installer: The128ReBits, developed with AI assistance (Claude and Codex).",
     "Portage PC de Star Wars: Obi-Wan (Xbox, 2001) par recompilation statique de l’exécutable d’origine. Vous devez disposer de votre propre copie du jeu. Aucune donnée du jeu n’est fournie.\r\n"
     "\r\n"
     "Composants et licences (les textes intégraux figurent ci-dessous) :\r\n"
-    "· obiwan-recomp, le projet du portage : GPL-3.0.\r\n"
-    "· xboxrecomp (environnement d’exécution : noyau, vidéo, audio et entrées) : MIT.\r\n"
-    "· Éléments du rendu repris de Two Towers Recompiled (gpu_tt) : MIT, crédits dans chaque fichier.\r\n"
+    "· soltros, projet Obi-Wan d’origine (GPL-3.0).\r\n"
+    "· sp00nz et les contributeurs de xboxrecomp, recompilateur C et environnement Xbox (MIT).\r\n"
+    "· Gumpolas et les contributeurs de TooTawersRecomp, moteur de rendu D3D11 (MIT).\r\n"
+    "· goodthanksdev, Star Wars: Obi Comp, idée du champ de vision panoramique.\r\n"
     "· Éléments de xemu (son MCPX APU et registres NV2A) : LGPL-2.1 ou ultérieure. Auteurs indiqués dans NOTICE : espes, Jannik Vogel et Matt Borgerson.\r\n"
     "· SDL2 (manettes) : licence zlib.\r\n"
     "· Portage, lanceur, outil de configuration et installateur : The128ReBits, développés avec l’aide de l’IA (Claude et Codex).",
     "PC-Portierung von Star Wars: Obi-Wan (Xbox, 2001) durch statische Neukompilierung der Originalprogrammdatei. Du brauchst eine eigene Kopie des Spiels. Spieldaten sind nicht enthalten.\r\n"
     "\r\n"
     "Komponenten und Lizenzen (vollständige Texte siehe unten):\r\n"
-    "· obiwan-recomp, das Portierungsprojekt: GPL-3.0.\r\n"
-    "· xboxrecomp (Laufzeitumgebung: Kernel, Video, Audio und Eingabe): MIT.\r\n"
-    "· Rendering-Komponenten aus Two Towers Recompiled (gpu_tt): MIT, Mitwirkende in den jeweiligen Dateien.\r\n"
+    "· soltros, ursprüngliches Obi-Wan-Projekt (GPL-3.0).\r\n"
+    "· sp00nz und Mitwirkende von xboxrecomp, C-Recompiler und Xbox-Laufzeitumgebung (MIT).\r\n"
+    "· Gumpolas und Mitwirkende von TooTawersRecomp, D3D11-Renderer (MIT).\r\n"
+    "· goodthanksdev, Star Wars: Obi Comp, Idee für das Breitbild-Sichtfeld.\r\n"
     "· Teile von xemu (MCPX-APU-Audio und NV2A-Register): LGPL-2.1 oder neuer. Autoren in NOTICE: espes, Jannik Vogel und Matt Borgerson.\r\n"
     "· SDL2 (Controller): zlib-Lizenz.\r\n"
     "· Portierung, Launcher, Konfigurationsprogramm und Installationsprogramm: The128ReBits, mit KI-Unterstützung entwickelt (Claude und Codex).",
     "Porting per PC di Star Wars: Obi-Wan (Xbox, 2001) ottenuto tramite ricompilazione statica dell’eseguibile originale. Serve una copia del gioco di tua proprietà. I dati del gioco non sono inclusi.\r\n"
     "\r\n"
     "Componenti e licenze (i testi integrali sono riportati sotto):\r\n"
-    "· obiwan-recomp, il progetto del porting: GPL-3.0.\r\n"
-    "· xboxrecomp (ambiente di esecuzione: kernel, video, audio e input): MIT.\r\n"
-    "· Parti del rendering tratte da Two Towers Recompiled (gpu_tt): MIT, con i crediti in ogni file.\r\n"
+    "· soltros, progetto originale di Obi-Wan (GPL-3.0).\r\n"
+    "· sp00nz e i contributori di xboxrecomp, ricompilatore C e ambiente Xbox (MIT).\r\n"
+    "· Gumpolas e i contributori di TooTawersRecomp, renderer D3D11 (MIT).\r\n"
+    "· goodthanksdev, Star Wars: Obi Comp, idea del campo visivo panoramico.\r\n"
     "· Parti di xemu (audio MCPX APU e registri NV2A): LGPL-2.1 o successiva. Autori in NOTICE: espes, Jannik Vogel e Matt Borgerson.\r\n"
     "· SDL2 (controller): licenza zlib.\r\n"
     "· Porting, avviatore, strumento di configurazione e programma di installazione: The128ReBits, sviluppati con l’aiuto dell’IA (Claude e Codex).")

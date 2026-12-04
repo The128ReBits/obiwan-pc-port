@@ -277,6 +277,7 @@ static void tema_ventana(HWND h)
 
 static HWND g_main, g_nav, g_pagina, g_estado, g_sucio, g_b_guardar, g_b_descartar, g_b_jugar, g_b_reset;
 static int g_pag, g_scroll, g_alto, g_construyendo, g_rehacer_pendiente, g_todo_pendiente;
+static int g_menu;   /* (0.4.3) menú F7 abierto sobre el juego en pausa */
 static wchar_t g_msg[1024];   /* último mensaje de la barra de abajo */
 static int g_msg_color = C_GRIS;
 
@@ -638,7 +639,7 @@ static void colocar(void)
     SetWindowPos(g_pagina, NULL, nw(), hh(), W_ - nw(), H_ - hh() - bh(), SWP_NOZORDER | SWP_NOACTIVATE);
     wg = ancho_boton(T(T_GUARDAR), g_f_normal);
     wd = ancho_boton(T(T_DESCARTAR), g_f_normal);
-    wj = ancho_boton(T(T_JUGAR), g_f_semi) + S(14);
+    wj = ancho_boton(T(g_menu ? T_VOLVER_JUEGO : T_JUGAR), g_f_semi) + S(14);
     wr = ancho_boton(T(T_RESET_ALL), g_f_normal);
     SetWindowPos(g_b_reset, NULL, W_ - S(24) - wr, (hh() - alto) / 2, wr, alto, SWP_NOZORDER | SWP_NOACTIVATE);
     y = H_ - bh() + (bh() - alto) / 2;
@@ -676,7 +677,7 @@ static void rehacer_todo(void)
     SendMessageW(g_nav, LB_SETCURSEL, (WPARAM)g_pag, 0);
     SetWindowTextW(g_b_guardar, T(T_GUARDAR));
     SetWindowTextW(g_b_descartar, T(T_DESCARTAR));
-    SetWindowTextW(g_b_jugar, T(T_JUGAR));
+    SetWindowTextW(g_b_jugar, T(g_menu ? T_VOLVER_JUEGO : T_JUGAR));
     SetWindowTextW(g_b_reset, T(T_RESET_ALL));
     tema_ventana(g_main);
     tema_control(g_nav, L"DarkMode_Explorer", L"Explorer");
@@ -762,24 +763,38 @@ static LRESULT CALLBACK principal_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         if ((HWND)w == g_sesion.view) ventana_pantalla_completa(&g_sesion);
         return 0;
     case OBIWAN_HOST_TITLE:
-        if ((HWND)w == g_sesion.view) {
+        if ((HWND)w == g_sesion.view && !g_menu) {
             wchar_t title[160];
             if (GetWindowTextW(g_sesion.view, title, ARRAYSIZE(title))) SetWindowTextW(h, title);
         }
         return 0;
+    case OBIWAN_HOST_MENU:
+        if ((HWND)w == g_sesion.view && !g_menu &&
+            (!g_menu_ultimo || GetTickCount64() - g_menu_ultimo >= 500))
+            sesion_menu_abrir();
+        return 0;
+    case OBIWAN_HOST_MENU_PAD:
+        if ((HWND)w == g_sesion.view) sesion_menu_mando((WORD)l);
+        return 0;
     case WM_ACTIVATE:
-        if (LOWORD(w) != WA_INACTIVE && g_sesion.view)
+        if (LOWORD(w) != WA_INACTIVE && g_sesion.view && !g_menu)
             PostMessageW(g_sesion.view, OBIWAN_HOST_FOCUS, 0, 0);
         break;
     case WM_TIMER:
         if (w == TIMER_SESION) { sesion_comprobar(); return 0; }
+        break;
+    case WM_KEYDOWN: case WM_SYSKEYDOWN:
+        if (g_sesion_proceso && obiwan_fullscreen_shortcut(m, w, l)) {
+            ventana_pantalla_completa(&g_sesion);
+            return 0;
+        }
         break;
 #endif
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
 #ifdef OBIWAN_FUSION
-        if (g_sesion.view) FillRect(dc, &ps.rcPaint, GetSysColorBrush(COLOR_WINDOWTEXT));
+        if (g_sesion.view && !g_menu) FillRect(dc, &ps.rcPaint, GetSysColorBrush(COLOR_WINDOWTEXT));
         else
 #endif
         pintar_cabecera(dc);
@@ -821,6 +836,10 @@ static LRESULT CALLBACK principal_proc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (g_lang != lang_antes) rehacer_todo(); else { actualizar_sucio(); rehacer_pagina(1); }
             return 0;
         }
+#ifdef OBIWAN_FUSION
+        if (id == ID_JUGAR && cod == BN_CLICKED && g_menu) { sesion_menu_cerrar(); return 0; }
+        if (id == IDCANCEL && g_menu) { sesion_menu_cerrar(); return 0; }
+#endif
         if (id == ID_JUGAR && cod == BN_CLICKED) { lanzar(0); return 0; }
         if (id == ID_RESET_ALL && cod == BN_CLICKED) { accion_restablecer(); return 0; }
         if (id == IDCANCEL) { PostMessageW(h, WM_CLOSE, 0, 0); return 0; }
@@ -838,7 +857,7 @@ static LRESULT CALLBACK principal_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_APP_PROGRESO: case WM_APP_FIN: tarea_terminada(w, l | (m == WM_APP_FIN ? 0x10000 : 0)); return 0;
     case WM_SIZE:
 #ifdef OBIWAN_FUSION
-        if (g_sesion.view) { ventana_ajustar_vista(h, g_sesion.view); return 0; }
+        if (g_sesion.view && !g_menu) { ventana_ajustar_vista(h, g_sesion.view); return 0; }
 #endif
         if (g_nav) { colocar(); pedir_rehacer(); }
         return 0;
@@ -865,8 +884,10 @@ static LRESULT CALLBACK principal_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_CLOSE:
 #ifdef OBIWAN_FUSION
         if (g_sesion_proceso) {
+            sesion_menu_soltar();
+            g_relanzar = 0;
             g_sesion_cerrar = 1;
-            SetEvent(g_sesion_stop);
+            sesion_detener();
             return 0;
         }
 #endif
@@ -960,7 +981,12 @@ static int bucle(void)
     MSG msg; HWND foco_antes = NULL;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
 #ifdef OBIWAN_FUSION
-        if (g_sesion.view) {
+        if (g_sesion.view && obiwan_menu_shortcut(msg.message, msg.wParam, msg.lParam)) {
+            g_menu_tecla = sesion_tecla_menu();
+            sesion_menu_alternar();
+            continue;
+        }
+        if (g_sesion.view && !g_menu) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             continue;

@@ -39,6 +39,9 @@
  * is the thing that receives the keys, so that is what has to remember
  * them. */
 #include "keyboard.h"   /* src/input */
+#include "mkb_input.h"
+#include <xinput.h>
+#pragma comment(lib, "synchronization.lib")
 #include "gpu_present.h"
 #include "fb_host_window.h"
 #include "../kernel/gpu_tt/video/gfx_menu.h"
@@ -109,6 +112,74 @@ static LONG_PTR s_fb_windowed_style;
 static FbRelaunchState s_relaunch_out, s_relaunch_in;
 static HANDLE s_relaunch_ready;
 static HWND s_fb_host;
+static volatile LONG s_menu_paused, s_menu_parked;
+static volatile LONG s_menu_pad_held;
+
+int xbox_HostMenuPaused(void)
+{
+    return s_menu_paused != 0;
+}
+
+int xbox_HostMenuFrameParked(void)
+{
+    return s_menu_paused && s_menu_parked != 0;
+}
+
+WORD xbox_HostMenuHeldButtons(void)
+{
+    return (WORD)s_menu_pad_held;
+}
+
+void xbox_HostMenuWaitAtFrameEnd(void)
+{
+    LONG paused = 1;
+    if (!s_menu_paused) return;
+    InterlockedIncrement(&s_menu_parked);
+    while (s_menu_paused)
+        WaitOnAddress(&s_menu_paused, &paused, sizeof paused, INFINITE);
+    InterlockedDecrement(&s_menu_parked);
+}
+
+static void fb_menu_poll(HWND hwnd, HWND foreground)
+{
+    static ULONGLONG next, since[2 * XBOX_MAX_CONTROLLERS + 1];
+    static unsigned char sent[ARRAYSIZE(since)];
+    WORD buttons[ARRAYSIZE(since)], combined = 0;
+    const WORD both = XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_START;
+    ULONGLONG now = GetTickCount64();
+    if (now < next) return;
+    next = now + 30;
+    if (!s_menu_paused && foreground != s_fb_host) {
+        memset(since, 0, sizeof since);
+        return;
+    }
+
+    if (!xbox_InputMenuRead(buttons)) return;
+    /* Tab+Intro sigue disponible incluso si el juego no está leyendo el mando. */
+    buttons[ARRAYSIZE(since) - 1] = foreground == s_fb_host &&
+        GetAsyncKeyState(VK_TAB) < 0 && GetAsyncKeyState(VK_RETURN) < 0 ? both : 0;
+    for (size_t i = 0; i < ARRAYSIZE(since); ++i) {
+        if (i < 2 * XBOX_MAX_CONTROLLERS) combined |= buttons[i];
+        if ((buttons[i] & both) != both) {
+            since[i] = 0;
+            sent[i] = 0;
+        } else if (s_menu_paused) {
+            sent[i] = 1;
+        } else if (!since[i]) {
+            since[i] = now;
+        } else if (!sent[i] && now - since[i] >= 1000 &&
+                   PostMessageW(s_fb_host, OBIWAN_HOST_MENU, (WPARAM)hwnd, 0)) {
+            sent[i] = 1;
+        }
+    }
+
+    if (s_menu_paused) {
+        InterlockedExchange(&s_menu_pad_held, combined);
+        PostMessageW(s_fb_host, OBIWAN_HOST_MENU_PAD, (WPARAM)hwnd, (LPARAM)combined);
+    } else if (s_menu_pad_held) {
+        InterlockedAnd(&s_menu_pad_held, combined);
+    }
+}
 
 static int fb_relaunch_snapshot(HWND hwnd)
 {
@@ -118,7 +189,7 @@ static int fb_relaunch_snapshot(HWND hwnd)
 
     memset(state, 0, sizeof *state);
     state->placement.length = sizeof state->placement;
-    if (!IsWindowVisible(hwnd) || !GetWindowRect(hwnd, &state->bounds) ||
+    if ((!IsWindowVisible(hwnd) && !s_menu_paused) || !GetWindowRect(hwnd, &state->bounds) ||
         !GetWindowPlacement(hwnd, &state->placement) ||
         !GetMonitorInfoA(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi))
         return 0;
@@ -231,6 +302,8 @@ static HWND fb_relaunch_old_window(void)
 static int fb_relaunch_show(HWND hwnd)
 {
     if (s_fb_host) {
+        if (GetPropW(s_fb_host, OBIWAN_HOST_PAUSE_PROP))
+            return PostMessageW(s_fb_host, OBIWAN_HOST_ATTACH, (WPARAM)hwnd, 0) != 0;
         if (!SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW))
             return 0;
@@ -257,8 +330,9 @@ static void fb_relaunch_finish(HWND hwnd, const char *reason, int confirmed)
             FB_RELAUNCH_FOCUSED)
         focused = SetForegroundWindow(hwnd);
     InterlockedExchange(&s_relaunch_stage, FB_RELAUNCH_IDLE);
-    fprintf(stderr, "  [HANDOFF] child pid %lu: %s; foreground=%d\n",
-            (unsigned long)GetCurrentProcessId(), reason, (int)focused);
+    fprintf(stderr, "  [HANDOFF] child pid %lu: %s after %llu ms; foreground=%d\n",
+            (unsigned long)GetCurrentProcessId(), reason,
+            (unsigned long long)(GetTickCount64() - s_relaunch_in.tick), (int)focused);
     fflush(stderr);
     if (s_relaunch_ready) {
         if (confirmed) {
@@ -277,12 +351,19 @@ LONG xbox_FramebufferRelaunchPresentStage(void)
     return s_relaunch_stage;
 }
 
+static int fb_relaunch_minimized(void)
+{
+    return s_fb_host ? IsIconic(s_fb_host) != 0
+                     : (s_relaunch_in.flags & FB_RELAUNCH_MINIMIZED) != 0;
+}
+
 void xbox_FramebufferRelaunchPresented(HWND hwnd, LONG stage, HRESULT result)
 {
     LONG queued;
     if (stage == FB_RELAUNCH_HIDDEN && (result == S_OK || result == DXGI_STATUS_OCCLUDED))
         queued = FB_RELAUNCH_SHOW_QUEUED;
-    else if (stage == FB_RELAUNCH_VISIBLE && result == S_OK)
+    else if (stage == FB_RELAUNCH_VISIBLE &&
+             (result == S_OK || (result == DXGI_STATUS_OCCLUDED && fb_relaunch_minimized())))
         queued = FB_RELAUNCH_ACK_QUEUED;
     else
         return;
@@ -490,7 +571,31 @@ static void fb_toggle_fullscreen(HWND h)
 
 static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
-    if (m == OBIWAN_HOST_FOCUS && s_fb_host && GetForegroundWindow() == s_fb_host) {
+    if (m == OBIWAN_HOST_STOP && s_fb_host) m = WM_CLOSE;
+    if (m == OBIWAN_HOST_RESIZE && s_fb_host) {
+        RECT client;
+        if (!IsIconic(s_fb_host) && GetClientRect(s_fb_host, &client))
+            SetWindowPos(h, NULL, 0, 0, client.right, client.bottom, SWP_NOACTIVATE | SWP_NOZORDER);
+        return 0;
+    }
+    if (m == OBIWAN_HOST_PAUSE && s_fb_host) {
+        if (w && GetPropW(s_fb_host, OBIWAN_HOST_PAUSE_PROP)) {
+            InterlockedExchange(&s_menu_paused, 1);
+            xbox_InputKeysClear();
+            mkb_update_capture(h, 0);
+            if (GetCapture() == h) ReleaseCapture();
+            ShowWindow(h, SW_HIDE);
+            if (s_relaunch_stage != FB_RELAUNCH_IDLE)
+                fb_relaunch_finish(h, "vista lista con el menú abierto", 1);
+        } else if (!w && !GetPropW(s_fb_host, OBIWAN_HOST_PAUSE_PROP)) {
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+            if (GetForegroundWindow() == s_fb_host) SetFocus(h);
+            InterlockedExchange(&s_menu_paused, 0);
+            WakeByAddressAll((PVOID)&s_menu_paused);
+        }
+        return 0;
+    }
+    if (m == OBIWAN_HOST_FOCUS && s_fb_host && !s_menu_paused && GetForegroundWindow() == s_fb_host) {
         SetFocus(h);
         return 0;
     }
@@ -500,7 +605,7 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (w == FB_RELAUNCH_SHOW_QUEUED && s_relaunch_stage == FB_RELAUNCH_SHOW_QUEUED) {
             if (!fb_relaunch_show(h)) {
                 InterlockedExchange(&s_relaunch_stage, FB_RELAUNCH_HIDDEN);
-            } else if (s_relaunch_in.flags & FB_RELAUNCH_MINIMIZED) {
+            } else if (fb_relaunch_minimized()) {
                 fb_relaunch_finish(h, "minimized window ready", 1);
             } else {
                 fprintf(stderr, "  [HANDOFF] child window shown after hidden Present (0x%08lX)\n",
@@ -508,7 +613,8 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
                 InterlockedExchange(&s_relaunch_stage, FB_RELAUNCH_VISIBLE);
             }
         } else if (w == FB_RELAUNCH_ACK_QUEUED && s_relaunch_stage == FB_RELAUNCH_ACK_QUEUED) {
-            fb_relaunch_finish(h, "first visible Present ready", 1);
+            fb_relaunch_finish(h, l == DXGI_STATUS_OCCLUDED ? "minimized window ready"
+                                                          : "first visible Present ready", 1);
         }
         return 0;
     }
@@ -517,14 +623,21 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         return DefWindowProcA(h, m, w, l);
     /* First press only (bit 30: the key was already down), and with Alt held
      * (bit 29) for Enter; neither reaches the key table. */
-    if ((m == WM_SYSKEYDOWN && w == VK_RETURN && (l & (1 << 29)) && !(l & (1 << 30)))
-        || (m == WM_KEYDOWN && w == VK_F11 && !(l & (1 << 30)))) {
+    if (obiwan_fullscreen_shortcut(m, w, l)) {
         if (s_fb_host) PostMessageW(s_fb_host, OBIWAN_HOST_FULLSCREEN, (WPARAM)h, 0);
         else fb_toggle_fullscreen(h);
         return 0;
     }
     if (m == WM_SYSKEYDOWN && w == VK_RETURN)
         return 0;                       /* auto-repeat of Alt+Enter */
+    if (s_fb_host && obiwan_menu_shortcut(m, w, l)) {
+        if (!s_menu_paused) PostMessageW(s_fb_host, OBIWAN_HOST_MENU, (WPARAM)h, 0);
+        return 0;
+    }
+    if (m == WM_SETCURSOR && LOWORD(l) == HTCLIENT && mkb_cursor_captured()) {
+        SetCursor(NULL);
+        return TRUE;
+    }
     /* (Claude completo-4) RECOMP_CAPTURA_FRAME: F12 asks for the same capture.
      * F9 is also MKB's mouse/keyboard capture toggle (mkb_input.c,
      * MKB_TOGGLE_VK, read on the input thread), so with RECOMP_MKB=1 -- which
@@ -544,6 +657,7 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     switch (m) {
     case WM_CLOSE:
     case WM_DESTROY:
+        mkb_update_capture(h, 0);
         /* Closing the window ends the run. Only stopping this thread left
          * every other one running -- audio played on, and the process had
          * to be ended from Task Manager. The guest has no exit path of its
@@ -758,7 +872,7 @@ static int fb_show(HWND hwnd, HDC hdc, const BITMAPINFO *bi, int complete_frame)
          * hidden, then show and blit on the same window-thread turn. */
         if (!fb_relaunch_show(hwnd))
             return 0;
-        if (s_relaunch_in.flags & FB_RELAUNCH_MINIMIZED) {
+        if (fb_relaunch_minimized()) {
             fb_relaunch_finish(hwnd, "minimized window ready", 1);
             return 0;
         }
@@ -896,6 +1010,15 @@ static DWORD WINAPI fb_thread(LPVOID unused)
     int relaunch = fb_relaunch_read();
     s_fb_host = obiwan_host_from_env();
     if (s_fb_host && GetClientRect(s_fb_host, &r)) {
+        /* A minimized host has no client area. A zero-sized child can't
+         * present, and the host only resizes it after the first Present. */
+        if (r.right <= 0 || r.bottom <= 0) {
+            if (relaunch)
+                SetRect(&r, 0, 0, s_relaunch_in.bounds.right - s_relaunch_in.bounds.left,
+                                s_relaunch_in.bounds.bottom - s_relaunch_in.bounds.top);
+            else
+                SetRect(&r, 0, 0, s_fb_width, s_fb_height);
+        }
         hwnd = CreateWindowExA(0, "XboxRecompFramebuffer", "Star Wars Obi-Wan",
                               WS_CHILD | WS_CLIPSIBLINGS, 0, 0, r.right, r.bottom,
                               s_fb_host, NULL, GetModuleHandleA(NULL), NULL);
@@ -987,6 +1110,21 @@ static DWORD WINAPI fb_thread(LPVOID unused)
             if (IsWindowVisible(hwnd) || fb_relaunch_show(hwnd))
                 fb_relaunch_finish(hwnd, "timeout; using visible window", 0);
         }
+        {
+            HWND fg = GetForegroundWindow();
+            int activa = !s_fb_retiring && !s_menu_paused && IsWindowVisible(hwnd) &&
+                         (s_fb_host ? fg == s_fb_host &&
+                          (DWORD)(UINT_PTR)GetPropW(s_fb_host, OBIWAN_HOST_PID_PROP) == GetCurrentProcessId()
+                          : fg == hwnd);
+            mkb_update_capture(hwnd, activa);
+            if (s_fb_host && !s_fb_retiring &&
+                (DWORD)(UINT_PTR)GetPropW(s_fb_host, OBIWAN_HOST_PID_PROP) == GetCurrentProcessId())
+                fb_menu_poll(hwnd, fg);
+        }
+        if (s_menu_paused) {
+            MsgWaitForMultipleObjectsEx(0, NULL, 16, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            continue;
+        }
         if (s_fb_retiring) {
             if (!s_fb_gpu && s_rgb && (s_present_idx >= 0 || (s_fb_va && s_fb_pitch)))
                 fb_show(hwnd, hdc, &bi, 1);
@@ -1059,6 +1197,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
             Sleep(16);                  /* D3D11's Present waited for vsync */
     }
 
+    mkb_update_capture(hwnd, 0);
     s_fb_hwnd = NULL;
     InterlockedExchange(&s_relaunch_stage, FB_RELAUNCH_IDLE);
     if (s_relaunch_ready) {

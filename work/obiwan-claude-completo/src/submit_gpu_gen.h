@@ -32,4 +32,9 @@ void obiwan_vblock_orig(void);
 #define OBIWAN_VBLOCK_void obiwan_vblock_orig(void)
 #define OBIWAN_VBLOCK_ (sub_0036B1D0)()
 #define sub_0036B1D0(arg) OBIWAN_VBLOCK_##arg
+void sub_0036AFA0(void);
+void obiwan_swap_orig(void);
+#define OBIWAN_SWAP_void obiwan_swap_orig(void)
+#define OBIWAN_SWAP_ (sub_0036AFA0)()
+#define sub_0036AFA0(arg) OBIWAN_SWAP_##arg
 #endif

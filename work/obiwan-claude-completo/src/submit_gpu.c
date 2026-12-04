@@ -12,12 +12,16 @@ void obiwan_lock2d_orig(void);
 void sub_003711E0(void);
 void obiwan_vblock_orig(void);
 void sub_0036B1D0(void);
+void obiwan_swap_orig(void);
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "fb_host_window.h"
 
 int xbox_ObiWanSubmitPushbuffer(uint32_t flush, uint32_t put_register, uint32_t put);
 int xbox_ObiWanFlushCpuWrites(uint32_t flush, uint32_t *requested);
@@ -42,6 +46,16 @@ static int obiwan_try_kickoff(uint32_t device, uint32_t target, uint32_t user)
     return 1;
 }
 #endif
+
+/* D3D Swap ya ha enviado el trabajo y soltado su cerrojo al volver.
+ * La espera solo afecta al hilo invitado que produce los fotogramas. */
+void sub_0036AFA0(void)
+{
+    obiwan_swap_orig();
+#ifdef _WIN32
+    xbox_HostMenuWaitAtFrameEnd();
+#endif
+}
 
 /* The standalone PFB flush orders writes to already published commands.
  * Finish that ordering without polling a synthetic hardware bit. The

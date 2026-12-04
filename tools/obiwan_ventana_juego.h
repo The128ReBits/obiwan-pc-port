@@ -76,10 +76,7 @@ static RECT ventana_inicio(int *fullscreen)
 
 static void ventana_ajustar_vista(HWND hwnd, HWND view)
 {
-    RECT r;
-    if (view && !IsIconic(hwnd) && GetClientRect(hwnd, &r))
-        SetWindowPos(view, NULL, 0, 0, r.right, r.bottom,
-                     SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS);
+    if (view && !IsIconic(hwnd)) PostMessageW(view, OBIWAN_HOST_RESIZE, 0, 0);
 }
 
 static void ventana_pantalla_completa(VentanaJuego *v)
@@ -139,6 +136,12 @@ static LRESULT CALLBACK ventana_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(w) != WA_INACTIVE && v->view) PostMessageW(v->view, OBIWAN_HOST_FOCUS, 0, 0);
+        break;
+    case WM_KEYDOWN: case WM_SYSKEYDOWN:
+        if (obiwan_fullscreen_shortcut(msg, w, l)) {
+            ventana_pantalla_completa(v);
+            return 0;
+        }
         break;
     case WM_CLOSE:
         TerminateJobObject(v->job, 0);

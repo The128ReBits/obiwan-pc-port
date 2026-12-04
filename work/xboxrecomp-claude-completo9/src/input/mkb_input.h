@@ -37,6 +37,11 @@ extern "C" {
 
 /* True when the layer is enabled (RECOMP_MKB not "0"). Cheap; cached. */
 int mkb_enabled(void);
+#ifdef _WIN32
+/* Solo el hilo de la vista cambia el cursor y su confinamiento. */
+void mkb_update_capture(HWND view, int focused);
+int mkb_cursor_captured(void);
+#endif
 
 /*
  * Merge the mouse+keyboard virtual pad on top of *pState, in place.

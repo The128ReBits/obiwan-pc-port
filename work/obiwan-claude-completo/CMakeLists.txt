@@ -18,10 +18,54 @@ set(XBOXRECOMP_DIR "${_runtime_default}" CACHE PATH "Path to separately cloned X
 if(NOT WIN32)
   find_package(OpenSSL REQUIRED)
 endif()
+# (0.4.3) Full link. RelWithDebInfo links incrementally, which routes every
+# call between functions through a jump thunk (the incremental link table),
+# and the generated game code is nothing but such calls. A release build
+# does not need the incremental link. OBIWAN_FULL_LINK=OFF links as before.
+option(OBIWAN_FULL_LINK "Non-incremental link for RelWithDebInfo" ON)
+if(MSVC AND OBIWAN_FULL_LINK)
+  string(REPLACE "/INCREMENTAL" "/INCREMENTAL:NO" CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO}")
+endif()
 add_subdirectory("${XBOXRECOMP_DIR}" "${CMAKE_BINARY_DIR}/runtime")
 file(GLOB GENERATED CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen/*.c")
 if(NOT GENERATED)
   message(FATAL_ERROR "Run tools/generate_obiwan.py before configuring this project")
+endif()
+# (0.4.3) APU fast path. The APU window is unmapped, so every guest access
+# to an APU register is a host exception that the VEH decodes and emulates;
+# L05_7 counted ~45 000 a second on the game thread (DirectSound voice
+# updates). The generated code names those registers by constant address
+# (-24641536..-25165824 as signed decimals), so the files that have such
+# accesses are compiled from a copy where MEM32(<constant>) = v becomes
+# obiwan_apu_wr32() and other MEM32(<constant>) reads obiwan_apu_rd32()
+# (src/apu_rapido.c): the same register model, without the exception.
+# Constants of that form outside the APU window keep the plain access there.
+# OBIWAN_APU_FAST=OFF compiles the generated files unchanged.
+option(OBIWAN_APU_FAST "Call the APU model directly for constant APU registers" ON)
+if(OBIWAN_APU_FAST)
+  set(_apu_const "-2(4[6-9]|5[01])[0-9][0-9][0-9][0-9][0-9]")
+  set(_apu_out "${CMAKE_CURRENT_BINARY_DIR}/apu_rapido")
+  file(MAKE_DIRECTORY "${_apu_out}")
+  set(_apu_files "")
+  foreach(_g IN LISTS GENERATED)
+    file(STRINGS "${_g}" _apu_hit REGEX "MEM32\\(${_apu_const}\\)" LIMIT_COUNT 1)
+    if(_apu_hit)
+      file(READ "${_g}" _apu_text)
+      string(REGEX REPLACE "MEM32\\((${_apu_const})\\) = ([^;]+);"
+             "obiwan_apu_wr32((uint32_t)(\\1), (uint32_t)(\\3));" _apu_text "${_apu_text}")
+      string(REGEX REPLACE "MEM32\\((${_apu_const})\\)"
+             "obiwan_apu_rd32((uint32_t)(\\1))" _apu_text "${_apu_text}")
+      get_filename_component(_apu_name "${_g}" NAME)
+      file(WRITE "${_apu_out}/${_apu_name}.new"
+           "/* APU fast path: copy of src/recomp/gen/${_apu_name} (CMakeLists.txt) */\n#include <stdint.h>\nuint32_t obiwan_apu_rd32(uint32_t va);\nvoid obiwan_apu_wr32(uint32_t va, uint32_t v);\n${_apu_text}")
+      file(COPY_FILE "${_apu_out}/${_apu_name}.new" "${_apu_out}/${_apu_name}" ONLY_IF_DIFFERENT)
+      file(REMOVE "${_apu_out}/${_apu_name}.new")
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_g}")
+      list(APPEND _apu_files "${_apu_name}")
+      list(TRANSFORM GENERATED REPLACE "^${_g}$" "${_apu_out}/${_apu_name}")
+    endif()
+  endforeach()
+  message(STATUS "APU fast path: ${_apu_files}")
 endif()
 # (2026-11-29) Real widescreen: the generated camera field-of-view function
 # (0x2F7A0) and the projection builder (0x118540) are compiled under other
@@ -32,7 +76,7 @@ endif()
 set(_wrapped_symbols
   sub_0002F7A0 sub_00118540 sub_00036750 sub_0007F550
   LoadProfileSavegame sub_00370460 sub_00062AB0 sub_0036B1D0 sub_00233350
-  sub_0009B700)
+  sub_0009B700 Xbe_XInputGetState sub_0036AFA0)
 list(JOIN _wrapped_symbols "|" _wrapped_pattern)
 foreach(_g IN LISTS GENERATED)
   file(STRINGS "${_g}" _wrapped_body REGEX "^void (${_wrapped_pattern})\\(void\\)$")
@@ -68,8 +112,10 @@ obiwan_rename_gen(sub_0002F7A0 obiwan_fov_orig "camera field of view")
 obiwan_rename_gen(sub_00118540 obiwan_proj_orig "projection builder")
 obiwan_rename_gen(sub_00036750 obiwan_frustum_orig "camera clipping planes")
 obiwan_rename_gen(sub_0007F550 obiwan_letterbox_orig "cinematic letterbox overlay")
-# (0.4.1) "Controller removed" for an emulated pad that is still arriving: src/mando.c.
+# Keep the title's XAPI and its polling code. src/mando.c filters the level
+# startup notification and traces the state that the title actually reads.
 obiwan_rename_gen(sub_0009B700 obiwan_quitado_orig "controller removed event")
+obiwan_rename_gen(Xbe_XInputGetState obiwan_pad_read_orig "XInputGetState")
 # (2026-11-29) Every level unlocked: the file that holds LoadProfileSavegame
 # and RunFrontEndFlow also calls them, so instead of a rename it gets
 # src/desbloqueo_gen.h forced in, which renames only the two definitions;
@@ -86,6 +132,7 @@ endfunction()
 obiwan_force_include_gen(LoadProfileSavegame "${CMAKE_CURRENT_SOURCE_DIR}/src/desbloqueo_gen.h" "profile savegame load")
 obiwan_force_include_gen(sub_00370460 "${CMAKE_CURRENT_SOURCE_DIR}/src/submit_gpu_gen.h" "NV2A pushbuffer submission")
 obiwan_force_include_gen(sub_0036B1D0 "${CMAKE_CURRENT_SOURCE_DIR}/src/submit_gpu_gen.h" "D3D vertex buffer lock")
+obiwan_force_include_gen(sub_0036AFA0 "${CMAKE_CURRENT_SOURCE_DIR}/src/submit_gpu_gen.h" "D3D Swap")
 obiwan_force_include_gen(sub_00062AB0 "${CMAKE_CURRENT_SOURCE_DIR}/src/sombras_gen.h" "shadow caster draw")
 obiwan_force_include_gen(sub_00233350 "${CMAKE_CURRENT_SOURCE_DIR}/src/sombras_blob_gen.h" "blob shadow build")
 if(MSVC AND DEFINED ENV{OBIWAN_BUILD_PYTHON} AND NOT "$ENV{RECOMP_FIX_BUILD_SPLIT}" STREQUAL "0")
@@ -110,7 +157,7 @@ if(MSVC AND DEFINED ENV{OBIWAN_BUILD_PYTHON} AND NOT "$ENV{RECOMP_FIX_BUILD_SPLI
     endif()
   endif()
 endif()
-add_executable(obiwan_recomp src/main.c src/manual.c src/perfil.c src/panoramica.c src/desbloqueo.c src/mando.c src/submit_gpu.c src/sombras.c ${GENERATED})
+add_executable(obiwan_recomp src/main.c src/manual.c src/perfil.c src/panoramica.c src/desbloqueo.c src/apu_rapido.c src/mando.c src/submit_gpu.c src/sombras.c ${GENERATED})
 target_include_directories(obiwan_recomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen")
 if(WIN32)
   # CNG hashes the XBE; dbghelp names the host function in a fatal report.

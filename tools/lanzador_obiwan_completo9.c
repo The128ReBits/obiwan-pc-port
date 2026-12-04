@@ -183,12 +183,20 @@ static DWORD esperar_job(HANDLE job, HANDLE port, HANDLE first, DWORD first_pid,
     DWORD last = 0, message;
     ULONG_PTR key;
     LPOVERLAPPED value;
-    int cancelled = 0;
+    int cancelled = 0, forced = 0;
+    ULONGLONG stop_started = 0;
 
     for (;;) {
         if (host && !cancelled && (!IsWindow(host) || WaitForSingleObject(stop, 0) == WAIT_OBJECT_0)) {
-            TerminateJobObject(job, 0);
             cancelled = 1;
+            stop_started = GetTickCount64();
+        }
+        /* La vista recibe primero su cierre normal desde el anfitrión.
+         * El job sigue cubriendo un arranque sin vista o un cierre bloqueado. */
+        if (cancelled && !forced && GetTickCount64() - stop_started >= 3000) {
+            sal("[LAUNCH] cierre de respaldo tras agotar la espera\r\n");
+            TerminateJobObject(job, 0);
+            forced = 1;
         }
         if (!GetQueuedCompletionStatus(port, &message, &key, &value, host ? 100 : INFINITE)) {
             if (GetLastError() == WAIT_TIMEOUT) continue;

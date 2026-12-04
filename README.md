@@ -19,7 +19,10 @@ in combat. Measurements and notes are in `docs/` (Spanish).
 
 [![Star Wars: Obi-Wan native PC port 0.4.0 - stability test video](https://img.youtube.com/vi/vvkBOKREKyI/maxresdefault.jpg)](https://youtu.be/vvkBOKREKyI)
 
-**Latest: 0.4.1** (pre-alpha): fixes the false "Controller removed" on level loads, DualSense / DualShock / Switch
+**0.4.5** (pre-alpha): controller fix on level entry, in-game settings menu (F7) with pause, keyboard and mouse
+updates and widescreen HUD fixes. See [`docs/NOTAS_0.4.5.md`](docs/NOTAS_0.4.5.md).
+
+**0.4.1** (pre-alpha): fixes the false "Controller removed" on level loads, DualSense / DualShock / Switch
 controllers now work, levels are no longer all unlocked. See [`docs/NOTAS_0.4.1.md`](docs/NOTAS_0.4.1.md).
 
 **0.4.0**: installer and settings in 5 languages, install in about 15 minutes instead of about an
@@ -64,6 +67,19 @@ permission once, several GB, Internet needed). Then it creates Start menu / desk
 *Installed apps* to uninstall it. About 4 GB free are needed for the game itself.
 
 The installer and settings tool are available in Spanish (es), English (en), French (fr), German (de) and Italian (it).
+In **Performance**, an engine FPS cap of **0** runs without the title's 120 FPS ceiling. Set it to **120** to restore
+the original pacing. The presentation cap and vertical sync still follow their own settings.
+
+**In-game settings menu:** press **F7** or **Ctrl+Shift+M**, or hold **Back+Start** (**Tab+Enter** on the keyboard)
+for a second. The settings open in the same window with the game paused and the mouse released. On an XInput or
+SDL2 controller, use the D-pad to navigate, A to select and LB/RB to change pages. Press F7, Ctrl+Shift+M, Esc or
+B/Start, or click **Return to game (F7)**, to leave the menu. The launcher offers a restart when saved settings
+differ from those used to start the game. Mouse buttons can be assigned to actions in **Controls**.
+
+The opening crawl plays when starting a new campaign. When the game temporarily loads the first level to
+build its audio cache for an existing campaign, the port waits for the copy and goes straight to the selected mission.
+The widescreen HUD uses the selected proportions as soon as it draws. With original proportions, the radio icon
+and dialogue panel stay aligned while the panel opens and the text appears.
 
 - Windows SmartScreen will say *unknown publisher* because the exe is not signed: *More info → Run anyway*.
 - With *Controlled folder access* on, Documents and Desktop are protected: install to the default folder.
@@ -71,6 +87,9 @@ The installer and settings tool are available in Spanish (es), English (en), Fre
   saves and your ISO are kept.
 
 To build the installer yourself: `tools\build_setup_obiwan.cmd` (needs MSVC 2022 and Python 3.12 with capstone 5.0.9).
+
+Updates can reuse code already translated from your own ISO. The installer verifies the inputs and every generated
+C file and header before reusing them. An installation created before these checks needs one fresh translation.
 
 ### By hand: `Instalar Obi-Wan.cmd`
 
@@ -97,12 +116,37 @@ it only XInput (Xbox-style) gamepads and the keyboard work.
 
 ## Credits
 
-- [xboxrecomp](work/xboxrecomp-claude-completo9/README.md) (MIT, sp00nz and contributors) — the recompilation toolkit
-  and runtime this port is built on.
-- [soltros/obiwan-recomp](https://github.com/soltros/obiwan-recomp) (GPL-3.0) — the original title project.
-- [xemu](https://github.com/xemu-project/xemu) (LGPL-2.1+) — APU and NV2A register code, see `NOTICE`.
-- [Star Wars: Obi Comp](https://github.com/onedeck-launcher/star-wars-obi-comp) — another Obi-Wan PC port (HLE,
-  D3D12); several ideas in `docs/` came from reading it.
+**Code included in this port** (each under its own licence, see the linked NOTICE files):
+
+- **Original title project.** soltros created the GPL-3.0 title project this Windows port builds on. [obiwan-recomp](https://github.com/soltros/obiwan-recomp)
+- **XBE translation and Xbox runtime.** sp00nz and the xboxrecomp contributors wrote the disassembler, C
+  recompiler and runtime underlying this port, including the USB OHCI and XID implementation. This fork is pinned to
+  v0.16.0 and adds the Obi-Wan level-load controller fix. [xboxrecomp](https://github.com/sp00nznet/xboxrecomp/tree/f0f8a461496a4f23d9b0aeaa284b8d70ba7ab82b) · [Contributors](work/xboxrecomp-claude-completo9/CONTRIBUTORS.md)
+- **Direct3D 11 renderer.** The renderer under `gpu_tt` comes from Gumpolas and the TooTawersRecomp
+  contributors, whose port uses xboxrecomp v0.12.0. The Obi-Wan fork connects it to the v0.16 command
+  executor and adapts HUD placement, including the training prompt. [TooTawersRecomp, revision 81d11ad](https://github.com/Gumpolas/TooTawersRecomp/tree/81d11ad)
+- **Xbox sound and graphics hardware.** The runtime includes MCPX APU and NV2A register code from xemu, with
+  contributions by espes, Jannik Vogel and Matt Borgerson. The individual origins and licence terms are recorded
+  in [the runtime NOTICE](work/xboxrecomp-claude-completo9/NOTICE).
+- **Libraries shipped with the installer.** The SDL contributors' SDL2 handles DualSense, Switch and other
+  non-XInput controllers. Capstone supplies the x86 decoder and CPython runs the installation and generation scripts.
+  [SDL2](https://github.com/libsdl-org/SDL/tree/release-2.32.10) · [Capstone](https://github.com/capstone-engine/capstone) · [CPython](https://www.python.org/)
+
+**Research references only** (read or compared; no code copied from them):
+
+- **Camera field of view.** The widened camera idea came from goodthanksdev's independent Star Wars: Obi Comp.
+  The widescreen patch for this port was written separately in `panoramica.c`. [Obi Comp camera hooks](https://github.com/onedeck-launcher/star-wars-obi-comp/blob/main/src/game/hooks.cpp)
+- **Other Xbox ports.** We compared the shared Xbox runtime with sp00nz's Burnout 3 and read TGP482's
+  BLACK recompile for its HUD placement. [Burnout 3](https://github.com/sp00nznet/burnout3) · [BLACK HUD](https://github.com/TGP482/BLACK-XBERecomp/blob/main/src/game/hud.cpp)
+- **Hardware documentation.** xemu, Cxbx-Reloaded and XboxDevWiki for APU, NV2A and controller behaviour.
+  [xemu](https://github.com/xemu-project/xemu) · [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded) · [XboxDevWiki](https://xboxdevwiki.net/)
+
+**Port, fixes and thanks:**
+
+- The128ReBits maintains this port, launcher, settings tool and installer, developed with assistance from Claude
+  and Codex. Thanks to **leonkyo2-png** for reporting the controller failure after entering the level and
+  **fransisigoswho** for the training HUD screenshot and installer logs.
+  [Controller](https://github.com/The128ReBits/obiwan-pc-port/issues/4) · [HUD](https://github.com/The128ReBits/obiwan-pc-port/issues/3) · [Installer](https://github.com/The128ReBits/obiwan-pc-port/issues/1)
 
 *Star Wars: Obi-Wan* is © Lucasfilm / LucasArts. This is an unofficial fan project, not affiliated with them.
 
@@ -125,7 +169,10 @@ tramo tranquilo de otro nivel. Las notas están en `docs/`.
 
 [![Star Wars: Obi-Wan native PC port 0.4.0 - stability test video](https://img.youtube.com/vi/vvkBOKREKyI/maxresdefault.jpg)](https://youtu.be/vvkBOKREKyI)
 
-**Última: 0.4.1** (pre-alpha): arreglado el falso «Controller removed» al cargar nivel, ya funcionan los mandos
+**0.4.5** (pre-alfa): arreglo del mando al entrar en nivel, menú de ajustes en partida (F7) con pausa, mejoras de
+teclado y ratón y arreglos del HUD panorámico. Ver [`docs/NOTAS_0.4.5.md`](docs/NOTAS_0.4.5.md).
+
+**0.4.1** (pre-alpha): arreglado el falso «Controller removed» al cargar nivel, ya funcionan los mandos
 DualSense / DualShock / Switch y los niveles ya no salen todos desbloqueados. Ver [`docs/NOTAS_0.4.1.md`](docs/NOTAS_0.4.1.md).
 
 **0.4.0**: instalador y ajustes en 5 idiomas, instalación en unos 15 minutos en vez de cerca de
@@ -153,6 +200,22 @@ tu PC. Trae su propio Python pequeño; si falta el compilador de C++ de Microsof
 ofrece descargarlo de Microsoft, comprueba la firma de Microsoft y lo instala (permiso de administrador una vez, varios
 GB, hace falta Internet). Al final crea accesos directos en el menú Inicio / escritorio y una entrada en *Aplicaciones
 instaladas* para desinstalarlo. Para el juego hacen falta unos 4 GB libres.
+En **Rendimiento**, un límite de FPS del motor de **0** quita el tope interno de 120 FPS. Usa **120** para
+recuperar el ritmo original. El límite de presentación y la sincronización vertical tienen sus propios ajustes.
+
+**Menú de ajustes en partida.** Pulsa **F7** o **Ctrl+Mayús+M**, o mantén **Back+Start** (**Tab+Intro** en el teclado)
+durante un segundo. Los ajustes se abren en la misma ventana con el juego en pausa y el ratón libre. En mandos
+XInput y SDL2, la cruceta navega, A selecciona y LB/RB cambia de página. Para volver, pulsa F7, Ctrl+Mayús+M, Esc o
+B/Start, o usa el botón **Volver al juego (F7)**. El lanzador ofrece reiniciar si los ajustes guardados difieren
+de los usados al arrancar. En **Controles** se pueden asignar los botones del ratón a las acciones.
+
+La intro se conserva al empezar una campaña nueva. Si el juego usa temporalmente el primer nivel para crear
+la caché de audio de una campaña existente, ahora termina la copia y pasa directamente a la misión elegida.
+El HUD en panorámica usa las proporciones seleccionadas desde que aparece. Con las proporciones originales,
+el icono de radio y el panel de diálogo quedan alineados mientras se abre el panel y aparece el texto.
+
+Al actualizar, el instalador puede reutilizar el código traducido desde tu ISO. Comprueba los datos de entrada y
+todos los archivos C y sus cabeceras. Las instalaciones anteriores a esta comprobación se traducen una vez más.
 
 - SmartScreen de Windows dirá *editor desconocido* porque el exe no está firmado: *Más información → Ejecutar de todas formas*.
 - Con *Acceso controlado a carpetas* activado, Documentos y Escritorio están protegidos: instala en la carpeta que sale por defecto.
@@ -172,3 +235,30 @@ instaladas* para desinstalarlo. Para el juego hacen falta unos 4 GB libres.
 
 Opcional: si pones el código de SDL2 (etiqueta `release-2.32.10`) en `upstream\SDL2` antes del paso 3, funcionan
 también mandos que no son de Xbox; sin él, solo mandos XInput (tipo Xbox) y teclado.
+
+### Créditos
+
+**Código incluido en el port** (cada uno con su licencia, ver los avisos enlazados):
+
+- **Base del juego y recompilación.** soltros creó el proyecto original de Obi-Wan. El desensamblador, el
+  generador de C y el runtime de Xbox, incluida la base USB del mando, vienen de xboxrecomp, de sp00nz y sus
+  colaboradores. [obiwan-recomp](https://github.com/soltros/obiwan-recomp) · [xboxrecomp](https://github.com/sp00nznet/xboxrecomp)
+- **Gráficos.** El renderer D3D11 viene de Gumpolas y los colaboradores de TooTawersRecomp. Este port lo
+  integra con xboxrecomp v0.16 y adapta el HUD. [TooTawersRecomp](https://github.com/Gumpolas/TooTawersRecomp/tree/81d11ad)
+- **Sonido y registros.** Las partes del APU y los registros NV2A procedentes de xemu se detallan en el aviso
+  de licencias. [Aviso del runtime](work/xboxrecomp-claude-completo9/NOTICE)
+- **Bibliotecas que lleva el instalador.** SDL2 aporta el soporte para DualSense, Switch y otros mandos sin
+  XInput; Capstone, el decodificador x86; CPython ejecuta la instalación. [SDL2](https://github.com/libsdl-org/SDL/tree/release-2.32.10) · [Capstone](https://github.com/capstone-engine/capstone) · [CPython](https://www.python.org/)
+
+**Solo referencias de investigación** (leídas o comparadas; no se copió código):
+
+- **Cámara.** La idea de ampliar el campo de visión viene del port Obi Comp de goodthanksdev; el parche
+  panorámico de este port está escrito aparte en `panoramica.c`. [Obi Comp](https://github.com/onedeck-launcher/star-wars-obi-comp/blob/main/src/game/hooks.cpp)
+- **Otros ports de Xbox.** Burnout 3 de sp00nz (comparado el runtime compartido) y el HUD de BLACK de TGP482. [Burnout 3](https://github.com/sp00nznet/burnout3) · [BLACK HUD](https://github.com/TGP482/BLACK-XBERecomp/blob/main/src/game/hud.cpp)
+- **Documentación del hardware.** xemu, Cxbx-Reloaded y XboxDevWiki. [xemu](https://github.com/xemu-project/xemu) · [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded) · [XboxDevWiki](https://xboxdevwiki.net/)
+
+**Port, arreglos y agradecimientos:**
+
+- The128ReBits mantiene el port, el lanzador, el configurador y el instalador, con ayuda de Claude y Codex.
+  Gracias a **leonkyo2-png** por el caso del mando al entrar al nivel y a **fransisigoswho** por la captura del
+  HUD y los registros de instalación. [Mando](https://github.com/The128ReBits/obiwan-pc-port/issues/4) · [HUD](https://github.com/The128ReBits/obiwan-pc-port/issues/3) · [Instalador](https://github.com/The128ReBits/obiwan-pc-port/issues/1)

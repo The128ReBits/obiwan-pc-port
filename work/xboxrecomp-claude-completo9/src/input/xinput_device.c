@@ -11,6 +11,7 @@
  *   POSIX  -> SDL2 GameController
  */
 
+#define _CRT_SECURE_NO_WARNINGS
 #include "xinput_xbox.h"
 #include "keyboard.h"
 #include "mkb_input.h"
@@ -18,6 +19,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#ifdef _WIN32
+#include "../video/fb_host_window.h"
+#endif
 
 #if !defined(_WIN32) || defined(XBOXRECOMP_SDL_PADS)
 #define SDL_MAIN_HANDLED
@@ -272,6 +276,12 @@ static SDL_GameController *sdl_pad_for_port(DWORD dwPort, DWORD *slot)
     return k < XBOX_MAX_CONTROLLERS ? g_sdl_pads[k] : NULL;
 }
 
+static void sdl_pads_refresh(void)
+{
+    SDL_GameControllerUpdate();
+    if (GetTickCount() - g_sdl_scanned >= 1000) sdl_pads_scan();
+}
+
 static int sdl_pads_get_state(DWORD dwPort, XBOX_INPUT_STATE *pState)
 {
     SDL_GameController *c;
@@ -280,9 +290,7 @@ static int sdl_pads_get_state(DWORD dwPort, XBOX_INPUT_STATE *pState)
 
     AcquireSRWLockExclusive(&g_sdl_lock);
     if (sdl_pads_up()) {
-        SDL_GameControllerUpdate();
-        if (GetTickCount() - g_sdl_scanned >= 1000)
-            sdl_pads_scan();
+        sdl_pads_refresh();
         c = sdl_pad_for_port(dwPort, &slot);
         if (c && SDL_GameControllerGetAttached(c)) {
             sdl_pad_read(c, ++g_sdl_packet[slot], pState);
@@ -321,6 +329,45 @@ static int sdl_pads_present(DWORD dwPort)
     return on;
 }
 #endif /* XBOXRECOMP_SDL_PADS */
+
+int xbox_InputMenuRead(WORD *buttons)
+{
+    memset(buttons, 0, 2 * XBOX_MAX_CONTROLLERS * sizeof buttons[0]);
+    for (DWORD i = 0; i < XBOX_MAX_CONTROLLERS; ++i) {
+        XINPUT_STATE state;
+        if (XInputGetState(i, &state) == ERROR_SUCCESS)
+            buttons[i] = state.Gamepad.wButtons;
+    }
+#if defined(XBOXRECOMP_SDL_PADS)
+    /* El hilo de la ventana debe poder atender mensajes aunque el invitado
+     * esté consultando o enumerando dispositivos en este momento. */
+    if (!TryAcquireSRWLockExclusive(&g_sdl_lock)) return 0;
+    if (sdl_pads_up()) {
+        static const struct { SDL_GameControllerButton button; WORD bit; } mapping[] = {
+            { SDL_CONTROLLER_BUTTON_DPAD_UP, XINPUT_GAMEPAD_DPAD_UP },
+            { SDL_CONTROLLER_BUTTON_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_DOWN },
+            { SDL_CONTROLLER_BUTTON_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_LEFT },
+            { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, XINPUT_GAMEPAD_DPAD_RIGHT },
+            { SDL_CONTROLLER_BUTTON_BACK, XINPUT_GAMEPAD_BACK },
+            { SDL_CONTROLLER_BUTTON_START, XINPUT_GAMEPAD_START },
+            { SDL_CONTROLLER_BUTTON_A, XINPUT_GAMEPAD_A },
+            { SDL_CONTROLLER_BUTTON_B, XINPUT_GAMEPAD_B },
+            { SDL_CONTROLLER_BUTTON_LEFTSHOULDER, XINPUT_GAMEPAD_LEFT_SHOULDER },
+            { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER },
+        };
+        sdl_pads_refresh();
+        for (DWORD i = 0; i < XBOX_MAX_CONTROLLERS; ++i) {
+            SDL_GameController *pad = g_sdl_pads[i];
+            if (!pad || !SDL_GameControllerGetAttached(pad)) continue;
+            for (size_t j = 0; j < sizeof mapping / sizeof mapping[0]; ++j)
+                if (SDL_GameControllerGetButton(pad, mapping[j].button))
+                    buttons[XBOX_MAX_CONTROLLERS + i] |= mapping[j].bit;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_sdl_lock);
+#endif
+    return 1;
+}
 
 void xbox_InputInit(void)
 {
@@ -420,7 +467,22 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
 {
     static int on = -1;
     static XBOX_GAMEPAD last[XBOX_MAX_CONTROLLERS];
-    DWORD r = input_get_state(dwPort, pState);
+    DWORD r;
+    if (dwPort < XBOX_MAX_CONTROLLERS && pState && xbox_HostMenuPaused()) {
+        memset(pState, 0, sizeof *pState);
+        return ERROR_SUCCESS;
+    }
+    r = input_get_state(dwPort, pState);
+    if (r == ERROR_SUCCESS) {
+        WORD held = xbox_HostMenuHeldButtons();
+        pState->Gamepad.wButtons &= (WORD)~(held & (XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_BACK |
+            XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN |
+            XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT));
+        if (held & XINPUT_GAMEPAD_A) pState->Gamepad.bAnalogButtons[XBOX_BUTTON_A] = 0;
+        if (held & XINPUT_GAMEPAD_B) pState->Gamepad.bAnalogButtons[XBOX_BUTTON_B] = 0;
+        if (held & XINPUT_GAMEPAD_LEFT_SHOULDER) pState->Gamepad.bAnalogButtons[XBOX_BUTTON_BLACK] = 0;
+        if (held & XINPUT_GAMEPAD_RIGHT_SHOULDER) pState->Gamepad.bAnalogButtons[XBOX_BUTTON_WHITE] = 0;
+    }
     if (on < 0) {
         const char *e = getenv("RECOMP_FRAMETIME");
         on = e && *e && *e != '0';

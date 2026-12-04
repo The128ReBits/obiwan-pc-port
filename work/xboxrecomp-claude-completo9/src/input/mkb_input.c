@@ -47,9 +47,15 @@ typedef struct {
     long   full;        /* mouse counts for full throw, per poll     */
     int    invert_y;    /* invert the vertical aim axis              */
     int    swap_sticks; /* mouse aims with the left stick instead    */
+    int    hold_ms;     /* keep the last aim this long without input */
 } MkbConfig;
 
-static MkbConfig s_cfg = { 1.0, 0.18, 1.0, 8, 0, 0 };
+/* (0.4.3) hold_ms: the game polls the pad every frame, 150+ times a second,
+ * and a 125 Hz mouse reports less often than that, so with no hold the aim
+ * stick dropped to the centre on the frames between two reports while the
+ * mouse was still moving, and the saber read the stick as let go. A short
+ * hold bridges those gaps; 0 is the old behaviour. */
+static MkbConfig s_cfg = { 1.0, 0.18, 1.0, 8, 0, 0, 20 };
 
 /* (Claude completo-4, option) The keys, one per pad control, as Windows
  * virtual-key numbers (0 = no key). The defaults are the keys this file
@@ -58,17 +64,20 @@ static MkbConfig s_cfg = { 1.0, 0.18, 1.0, 8, 0, 0 };
 enum {
     MKK_UP, MKK_DOWN, MKK_LEFT, MKK_RIGHT, MKK_A, MKK_B, MKK_X, MKK_Y,
     MKK_WHITE, MKK_BLACK, MKK_START, MKK_START2, MKK_BACK, MKK_LTHUMB,
-    MKK_RTHUMB, MKK_DUP, MKK_DDOWN, MKK_DLEFT, MKK_DRIGHT, MKK_COUNT
+    MKK_RTHUMB, MKK_DUP, MKK_DDOWN, MKK_DLEFT, MKK_DRIGHT, MKK_LT, MKK_RT, MKK_COUNT
 };
+/* (0.4.3) The mouse buttons are keys too (VK_LBUTTON 1, VK_RBUTTON 2,
+ * VK_MBUTTON 4, VK_XBUTTON1 5, VK_XBUTTON2 6), so any action can take one,
+ * and the triggers are bindable, with the buttons they always had. */
 static int s_key[MKK_COUNT] = {
     'W', 'S', 'A', 'D', VK_SPACE, 'E', 'R', 0,
     'Q', 'F', VK_RETURN, VK_ESCAPE, VK_TAB, VK_LSHIFT,
-    VK_LCONTROL, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT
+    VK_LCONTROL, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RBUTTON, VK_LBUTTON
 };
 static const char *const s_key_name[MKK_COUNT] = {
     "key_up", "key_down", "key_left", "key_right", "key_a", "key_b", "key_x", "key_y",
     "key_white", "key_black", "key_start", "key_start2", "key_back", "key_lthumb",
-    "key_rthumb", "key_dup", "key_ddown", "key_dleft", "key_dright"
+    "key_rthumb", "key_dup", "key_ddown", "key_dleft", "key_dright", "key_lt", "key_rt"
 };
 
 /* One "key=value" line; returns 1 when the key was recognised. */
@@ -81,7 +90,7 @@ static int mkb_apply_kv(const char *key, const char *val)
     for (i = 0; i < MKK_COUNT; i++) {
         if (!strcmp(key, s_key_name[i])) {
             l = strtol(val, NULL, 0);
-            if (l >= 0 && l < 256 && l != VK_F9)   /* F9: MKB_TOGGLE_VK */
+            if (l >= 0 && l < 256 && l != VK_F7 && l != VK_F9 && l != VK_F11 && l != VK_F12)
                 s_key[i] = (int)l;
             return 1;
         }
@@ -98,6 +107,8 @@ static int mkb_apply_kv(const char *key, const char *val)
         s_cfg.invert_y = atoi(val) != 0;
     } else if (!strcmp(key, "swap_sticks")) {
         s_cfg.swap_sticks = atoi(val) != 0;
+    } else if (!strcmp(key, "hold_ms")) {
+        l = strtol(val, NULL, 0); if (l >= 0 && l <= 200) s_cfg.hold_ms = (int)l;
     } else {
         return 0;
     }
@@ -113,6 +124,7 @@ static void mkb_load_config(void)
         "RECOMP_MKB_FULL", "full",
         "RECOMP_MKB_INVERT_Y",  "invert_y",
         "RECOMP_MKB_SWAP_STICKS", "swap_sticks",
+        "RECOMP_MKB_HOLD_MS", "hold_ms",
         NULL
     };
     char path[MAX_PATH];
@@ -177,105 +189,99 @@ static void mkb_load_config(void)
 
 /* ---- raw input thread -------------------------------------------------- */
 
-/* Accumulators, written by the input thread and drained by the poll.
- * InterlockedExchange is the whole protocol: the input thread adds
- * with InterlockedAdd, the poll takes everything with Exchange(0). */
-static volatile LONG s_dx, s_dy;
-static volatile LONG s_wheel;        /* wheel steps since last poll   */
-static volatile LONG s_mouse_btn;    /* 1 L, 2 R, 4 M, 8 X1, 16 X2    */
-static volatile unsigned char s_vk_down[256];
-
-/* Claude completo-4 (2026-11-06), RECOMP_FIX_MKB_LR. Raw Input gives the
- * legacy key code in RAWKEYBOARD.VKey: VK_SHIFT, VK_CONTROL or VK_MENU for
- * either key of the pair, never VK_LSHIFT/VK_LCONTROL. The default keys of
- * the stick clicks are VK_LSHIFT and VK_LCONTROL (s_key above), so those two
- * could never be pressed. With the fix the left or right code is marked too
- * (scan code 0x36 = right Shift, RI_KEY_E0 = right Ctrl/Alt), besides the
- * generic one. RECOMP_FIX_MKB_LR=0: only the generic code, as before. */
-extern int xbox_RecompFix(const char *name);
-static int s_fix_lr = 1;
-
-static volatile LONG s_active = 1;   /* F9 toggles this               */
+/* Las pulsaciones cortas y el estado mantenido comparten una instantánea.
+ * El hilo de la vista vacía ambos al ceder el control al menú o a otra app. */
+static SRWLOCK s_raw_lock = SRWLOCK_INIT;
+static ULONG s_physical[8], s_down[8], s_pressed[8];
+static LONG s_dx, s_dy, s_wheel, s_wheel_remainder;
+static SHORT s_hold_x, s_hold_y;
+static ULONGLONG s_hold_until;
+static volatile LONG s_packet;
+static int s_focused, s_capture, s_active = 1;
 static volatile LONG s_thread_up;
+static ULONG s_mouse_bound;
+static int s_fix_lr = 1;
+extern int xbox_RecompFix(const char *name);
 
-/* F9 is read on the input thread, so the toggle works even while the
- * game is stalled on the poll side. */
-#define MKB_TOGGLE_VK  VK_F9
+static int mkb_mark(UINT vk, int down)
+{
+    ULONG mask = 1u << (vk & 31);
+    UINT slot = vk >> 5;
+    int was_down = (s_physical[slot] & mask) != 0;
+
+    if (!down) {
+        s_physical[slot] &= ~mask;
+        s_down[slot] &= ~mask;
+    } else {
+        s_physical[slot] |= mask;
+        if (!was_down && s_capture) {
+            s_down[slot] |= mask;
+            s_pressed[slot] |= mask;
+        }
+    }
+    return down && !was_down;
+}
 
 static void mkb_handle_raw(HRAWINPUT h)
 {
-    BYTE buf[sizeof(RAWINPUT) + 64];
-    UINT size = sizeof buf;
-    RAWINPUT *ri = (RAWINPUT *)buf;
-
-    if (GetRawInputData(h, RID_INPUT, buf, &size, sizeof(RAWINPUTHEADER))
-            == (UINT)-1)
+    union { RAWINPUT input; BYTE bytes[sizeof(RAWINPUT) + 64]; } raw;
+    UINT size = sizeof raw.bytes;
+    RAWINPUT *ri = &raw.input;
+    if (GetRawInputData(h, RID_INPUT, raw.bytes, &size, sizeof(RAWINPUTHEADER)) == (UINT)-1)
         return;
 
+    AcquireSRWLockExclusive(&s_raw_lock);
     if (ri->header.dwType == RIM_TYPEMOUSE) {
         const RAWMOUSE *m = &ri->data.mouse;
-
-        if (!(m->usFlags & MOUSE_MOVE_ABSOLUTE)) {
-            if (m->lLastX) InterlockedAdd(&s_dx, m->lLastX);
-            if (m->lLastY) InterlockedAdd(&s_dy, m->lLastY);
+        static const struct { USHORT dn, up; UINT vk; } buttons[] = {
+            { RI_MOUSE_LEFT_BUTTON_DOWN,   RI_MOUSE_LEFT_BUTTON_UP,   VK_LBUTTON },
+            { RI_MOUSE_RIGHT_BUTTON_DOWN,  RI_MOUSE_RIGHT_BUTTON_UP,  VK_RBUTTON },
+            { RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP, VK_MBUTTON },
+            { RI_MOUSE_BUTTON_4_DOWN,      RI_MOUSE_BUTTON_4_UP,      VK_XBUTTON1 },
+            { RI_MOUSE_BUTTON_5_DOWN,      RI_MOUSE_BUTTON_5_UP,      VK_XBUTTON2 },
+        };
+        for (size_t i = 0; i < ARRAYSIZE(buttons); ++i) {
+            if (m->usButtonFlags & buttons[i].dn) mkb_mark(buttons[i].vk, 1);
+            if (m->usButtonFlags & buttons[i].up) mkb_mark(buttons[i].vk, 0);
         }
-        if (m->usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN)
-            InterlockedOr(&s_mouse_btn, 1);
-        if (m->usButtonFlags & RI_MOUSE_LEFT_BUTTON_UP)
-            InterlockedAnd(&s_mouse_btn, ~1);
-        if (m->usButtonFlags & RI_MOUSE_RIGHT_BUTTON_DOWN)
-            InterlockedOr(&s_mouse_btn, 2);
-        if (m->usButtonFlags & RI_MOUSE_RIGHT_BUTTON_UP)
-            InterlockedAnd(&s_mouse_btn, ~2);
-        if (m->usButtonFlags & RI_MOUSE_MIDDLE_BUTTON_DOWN)
-            InterlockedOr(&s_mouse_btn, 4);
-        if (m->usButtonFlags & RI_MOUSE_MIDDLE_BUTTON_UP)
-            InterlockedAnd(&s_mouse_btn, ~4);
-        if (m->usButtonFlags & RI_MOUSE_BUTTON_4_DOWN)
-            InterlockedOr(&s_mouse_btn, 8);
-        if (m->usButtonFlags & RI_MOUSE_BUTTON_4_UP)
-            InterlockedAnd(&s_mouse_btn, ~8);
-        if (m->usButtonFlags & RI_MOUSE_BUTTON_5_DOWN)
-            InterlockedOr(&s_mouse_btn, 16);
-        if (m->usButtonFlags & RI_MOUSE_BUTTON_5_UP)
-            InterlockedAnd(&s_mouse_btn, ~16);
-        if (m->usButtonFlags & RI_MOUSE_WHEEL) {
-            SHORT d = (SHORT)m->usButtonData;
-            InterlockedAdd(&s_wheel, d / WHEEL_DELTA);
+        if (s_capture) {
+            if (!(m->usFlags & MOUSE_MOVE_ABSOLUTE)) {
+                s_dx += m->lLastX;
+                s_dy += m->lLastY;
+            }
+            if (m->usButtonFlags & RI_MOUSE_WHEEL) {
+                s_wheel_remainder += (SHORT)m->usButtonData;
+                s_wheel += s_wheel_remainder / WHEEL_DELTA;
+                s_wheel_remainder %= WHEEL_DELTA;
+            }
         }
     } else if (ri->header.dwType == RIM_TYPEKEYBOARD) {
         const RAWKEYBOARD *k = &ri->data.keyboard;
         UINT vk = k->VKey;
-
-        if (vk == MKB_TOGGLE_VK) {
-            if (k->Message == WM_KEYDOWN && !s_vk_down[vk & 0xFF]) {
-                LONG now = !s_active;
-                InterlockedExchange(&s_active, now);
-                fprintf(stderr, "  [MKB] %s\n", now ? "captured"
-                                                    : "released (F9)");
-                fflush(stderr);
+        int down = !(k->Flags & RI_KEY_BREAK);
+        if (vk > VK_XBUTTON2 && vk < 255) {
+            int pressed;
+            if (s_fix_lr && (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU)) {
+                UINT left = vk == VK_SHIFT ? VK_LSHIFT : vk == VK_CONTROL ? VK_LCONTROL : VK_LMENU;
+                UINT right = left + 1;
+                UINT side = (vk == VK_SHIFT ? k->MakeCode == 0x36 : (k->Flags & RI_KEY_E0) != 0)
+                    ? right : left;
+                mkb_mark(side, down);
+                down = ((s_physical[left >> 5] >> (left & 31)) |
+                        (s_physical[right >> 5] >> (right & 31))) & 1u;
             }
-        }
-        if (vk && vk < 256) {
-            if (k->Message == WM_KEYDOWN || k->Message == WM_SYSKEYDOWN)
-                s_vk_down[vk] = 1;
-            else
-                s_vk_down[vk] = 0;
-        }
-        if (s_fix_lr && (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU)) {
-            UINT lr = vk == VK_SHIFT ? (k->MakeCode == 0x36 ? VK_RSHIFT : VK_LSHIFT)
-                    : vk == VK_CONTROL ? ((k->Flags & RI_KEY_E0) ? VK_RCONTROL : VK_LCONTROL)
-                    : ((k->Flags & RI_KEY_E0) ? VK_RMENU : VK_LMENU);
-            s_vk_down[lr] = (k->Message == WM_KEYDOWN || k->Message == WM_SYSKEYDOWN);
+            pressed = mkb_mark(vk, down);
+            if (vk == VK_F9 && pressed && s_focused) s_active = !s_active;
         }
     }
+    ReleaseSRWLockExclusive(&s_raw_lock);
 }
 
 static LRESULT CALLBACK mkb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_INPUT) {
         mkb_handle_raw((HRAWINPUT)l);
-        return 0;
+        return DefWindowProcA(h, m, w, l);
     }
     if (m == WM_CLOSE || m == WM_DESTROY)
         return 0;
@@ -334,73 +340,78 @@ static DWORD WINAPI mkb_thread(LPVOID unused)
 
 /* ---- poll side --------------------------------------------------------- */
 
-int mkb_enabled(void)
+static BOOL CALLBACK mkb_init(PINIT_ONCE once, PVOID param, PVOID *context)
 {
-    static int on = -1;
-    if (on < 0) {
-        /* Opt-in, like RECOMP_KEYBOARD: a keyboard silently acting as
-         * player 1 is surprising when a real pad is what you meant to use.
-         * RECOMP_MKB=1 turns the layer on. */
-        const char *v = getenv("RECOMP_MKB");
-        on = v && *v && *v != '0';
-        if (on) {
-            mkb_load_config();
-            s_fix_lr = xbox_RecompFix("MKB_LR");
-            if (InterlockedCompareExchange(&s_thread_up, 0, 0) == 0) {
-                static LONG started = 0;
-                if (InterlockedCompareExchange(&started, 1, 0) == 0)
-                    CloseHandle(CreateThread(NULL, 0, mkb_thread,
-                                             NULL, 0, NULL));
-            }
+    const char *v = getenv("RECOMP_MKB");
+    (void)once; (void)param;
+    if (v && *v && *v != '0') {
+        HANDLE thread;
+        mkb_load_config();
+        for (int i = 0; i < MKK_COUNT; ++i)
+            if (s_key[i] > 0 && s_key[i] <= VK_XBUTTON2)
+                s_mouse_bound |= 1u << s_key[i];
+        s_fix_lr = xbox_RecompFix("MKB_LR");
+        thread = CreateThread(NULL, 0, mkb_thread, NULL, 0, NULL);
+        if (thread) {
+            CloseHandle(thread);
+            *context = (PVOID)(UINT_PTR)4;
         }
     }
-    return on;
+    return TRUE;
 }
 
-/* The recompiled game's process is the foreground one. Raw input with
- * INPUTSINK keeps arriving while the user is in another app, and the
- * mouse must go on behaving normally there. */
-static int game_is_foreground(void)
+int mkb_enabled(void)
 {
-    static HWND host;
-    static int host_checked;
-    DWORD pid = 0;
-    HWND fg = GetForegroundWindow();
-    if (!host_checked) {
-        host = obiwan_host_from_env();
-        host_checked = 1;
-    }
-    if (!fg)
-        return 0;
-    GetWindowThreadProcessId(fg, &pid);
-    if (pid == GetCurrentProcessId()) return 1;
-    return fg == host &&
-           (DWORD)(UINT_PTR)GetPropW(host, OBIWAN_HOST_PID_PROP) == GetCurrentProcessId();
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    PVOID context = NULL;
+    InitOnceExecuteOnce(&once, mkb_init, NULL, &context);
+    return context != NULL;
 }
 
-/* Hide and confine the pointer while captured. Aiming with raw deltas
- * does not move the pointer by itself, but Windows still moves it from
- * the same physical movement, so it would wander across the screen and
- * end up clicking other apps' title bars. */
-static void mkb_manage_cursor(int capture)
+int mkb_cursor_captured(void)
 {
-    static int hidden;          /* how many ShowCursor(FALSE) we owe  */
-    static unsigned long last;
+    /* WM_SETCURSOR y mkb_update_capture se ejecutan en el mismo hilo. */
+    return s_capture;
+}
 
-    unsigned long now = GetTickCount();
-    if (now - last < 500 && (capture ? hidden : !hidden) == 0)
+void mkb_update_capture(HWND view, int focused)
+{
+    static RECT previous;
+    RECT rect;
+    POINT origin = {0, 0};
+    int capture, changed;
+    if (!focused && !s_capture) {
+        /* F9 solo actúa en la vista del juego, incluso con captura desactivada. */
+        AcquireSRWLockExclusive(&s_raw_lock);
+        s_focused = 0;
+        ReleaseSRWLockExclusive(&s_raw_lock);
         return;
-    last = now;
-
+    }
+    if (!mkb_enabled() || !s_thread_up) return;
+    capture = focused && GetClientRect(view, &rect) && !IsRectEmpty(&rect) &&
+              ClientToScreen(view, &origin);
+    if (capture) OffsetRect(&rect, origin.x, origin.y);
+    AcquireSRWLockExclusive(&s_raw_lock);
+    s_focused = focused;
+    capture = capture && s_active;
+    changed = s_capture != capture;
+    if (changed) {
+        s_capture = capture;
+        memset(s_down, 0, sizeof s_down);
+        memset(s_pressed, 0, sizeof s_pressed);
+        s_dx = s_dy = s_wheel = s_wheel_remainder = 0;
+        s_hold_x = s_hold_y = 0;
+    }
+    ReleaseSRWLockExclusive(&s_raw_lock);
     if (capture) {
-        RECT r;
-        HWND fg = GetForegroundWindow();
-        if (fg && GetWindowRect(fg, &r))
-            ClipCursor(&r);
-        if (hidden < 5) { ShowCursor(FALSE); hidden++; }
-    } else {
-        if (hidden > 0) { ShowCursor(TRUE); hidden--; }
+        if (changed || !EqualRect(&rect, &previous)) {
+            ClipCursor(&rect);
+            SetCursor(NULL);
+            previous = rect;
+        }
+    } else if (changed) {
         ClipCursor(NULL);
+        SetCursor(LoadCursorA(NULL, IDC_ARROW));
     }
 }
 
@@ -410,23 +421,23 @@ static void mkb_manage_cursor(int capture)
 static void mkb_aim_vector(double ax, double ay, SHORT *out_x, SHORT *out_y)
 {
     double r = sqrt(ax * ax + ay * ay);
-    double len, fx, fy;
+    double radius, len, fx, fy;
     long v;
 
     if (r <= 0.0) { *out_x = 0; *out_y = 0; return; }
-    if (r > 1.0) r = 1.0;
-    len = s_cfg.dz + (1.0 - s_cfg.dz) * pow(r, s_cfg.acc);
+    radius = r > 1.0 ? 1.0 : r;
+    len = s_cfg.dz + (1.0 - s_cfg.dz) * (s_cfg.acc == 1.0 ? radius : pow(radius, s_cfg.acc));
     len *= s_cfg.sens;
     if (len > 1.0) len = 1.0;
-    fx = ax * len / sqrt(ax * ax + ay * ay);
-    fy = ay * len / sqrt(ax * ax + ay * ay);
+    fx = ax * len / r;
+    fy = ay * len / r;
     v = (long)(fx * 32767.0);
     *out_x = (SHORT)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
     v = (long)(fy * 32767.0);
     *out_y = (SHORT)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
 }
 
-#define MK_VK(k)  ((unsigned)(k) < 256 && s_vk_down[(k)])
+#define MK_VK(k) ((keys[(k) >> 5] >> ((k) & 31)) & 1u)
 #define MK_KEY(i) (s_key[(i)] && MK_VK(s_key[(i)]))
 
 int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
@@ -434,41 +445,45 @@ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
     SHORT aim_x = 0, aim_y = 0, mov_x = 0, mov_y = 0;
     WORD b = 0;
     BYTE analog[8];
-    LONG dx, dy, wheel, btn;
+    LONG dx, dy, wheel;
     int any = 0, i;
-    static DWORD packet;
+    ULONG keys[8];
 
-    if (!pState || dwPort != 0 || !mkb_enabled())
-        return 0;
-    if (!s_thread_up)
-        return 0;
-
-    if (!s_active) {
-        mkb_manage_cursor(0);
+    if (!pState || dwPort != 0 || !mkb_enabled()) return 0;
+    AcquireSRWLockExclusive(&s_raw_lock);
+    if (!s_capture) {
+        ReleaseSRWLockExclusive(&s_raw_lock);
         return 0;
     }
 
-    /* Foreground gate: while the user is elsewhere the mouse belongs to
-     * whoever has it, and the game should read a pad at rest. */
-    if (!game_is_foreground()) {
-        mkb_manage_cursor(0);
-        InterlockedExchange(&s_dx, 0);
-        InterlockedExchange(&s_dy, 0);
-        return 0;
+    dx = s_dx;
+    dy = s_dy;
+    wheel = s_wheel;
+    s_dx = s_dy = s_wheel = 0;
+    for (i = 0; i < 8; ++i) {
+        keys[i] = s_down[i] | s_pressed[i];
+        s_pressed[i] = 0;
     }
-    mkb_manage_cursor(1);
-
-    dx    = InterlockedExchange(&s_dx, 0);
-    dy    = InterlockedExchange(&s_dy, 0);
-    wheel = InterlockedExchange(&s_wheel, 0);
-    btn   = InterlockedExchange(&s_mouse_btn, 0);
+    if (dx || dy) {
+        double ax = (double)dx / (double)s_cfg.full;
+        double ay = (s_cfg.invert_y ? (double)dy : -(double)dy) / (double)s_cfg.full;
+        mkb_aim_vector(ax, ay, &aim_x, &aim_y);
+        s_hold_x = aim_x;
+        s_hold_y = aim_y;
+        if (s_cfg.hold_ms) s_hold_until = GetTickCount64() + (ULONGLONG)s_cfg.hold_ms;
+    } else if (s_cfg.hold_ms && (s_hold_x || s_hold_y) && GetTickCount64() < s_hold_until) {
+        aim_x = s_hold_x;
+        aim_y = s_hold_y;
+    } else {
+        s_hold_x = s_hold_y = 0;
+    }
+    ReleaseSRWLockExclusive(&s_raw_lock);
 
     memset(analog, 0, sizeof analog);
 
-    /* ---- mouse buttons, as the Xbox pad sees them ---- */
-    if (btn & 0x01) analog[XBOX_BUTTON_RTRIGGER] = 255;  /* fire      */
-    if (btn & 0x02) analog[XBOX_BUTTON_LTRIGGER] = 255;  /* ADS/aim   */
-    if (btn & 0x04) b |= 0;                              /* M: below  */
+    /* ---- triggers (by default the left and right mouse buttons) ---- */
+    if (MK_KEY(MKK_RT)) analog[XBOX_BUTTON_RTRIGGER] = 255;
+    if (MK_KEY(MKK_LT)) analog[XBOX_BUTTON_LTRIGGER] = 255;
 
     /* ---- keyboard: WASD movement ---- */
     {
@@ -477,16 +492,9 @@ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
         if (MK_KEY(MKK_DOWN)) my -= 1;
         if (MK_KEY(MKK_LEFT)) mx -= 1;
         if (MK_KEY(MKK_RIGHT)) mx += 1;
-        if (mx && my) { mx = (int)(mx * 70.71); my = (int)(my * 70.71); }
-        if (mx || my) mkb_aim_vector(mx / 100.0, my / 100.0, &mov_x, &mov_y);
-    }
-
-    /* ---- mouse: aim ---- */
-    if (dx || dy) {
-        double ax =  (double)dx / (double)s_cfg.full;
-        double ay = -(double)dy / (double)s_cfg.full;
-        if (s_cfg.invert_y) ay = -ay;
-        mkb_aim_vector(ax, ay, &aim_x, &aim_y);
+        int alcance = mx && my ? 23170 : 32767;
+        mov_x = (SHORT)(mx * alcance);
+        mov_y = (SHORT)(my * alcance);
     }
 
     /* ---- keyboard: buttons (Black's layout) ---- */
@@ -495,8 +503,8 @@ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
     if (MK_KEY(MKK_B))    analog[XBOX_BUTTON_B]     = 255; /* alt use   */
     if (MK_KEY(MKK_WHITE)) analog[XBOX_BUTTON_WHITE] = 255; /* grenade   */
     if (MK_KEY(MKK_BLACK)) analog[XBOX_BUTTON_BLACK] = 255; /* alt gren. */
-    if (btn & 0x08)       analog[XBOX_BUTTON_WHITE] = 255; /* X1        */
-    if (btn & 0x10)       analog[XBOX_BUTTON_BLACK] = 255; /* X2        */
+    if (MK_VK(VK_XBUTTON1) && !(s_mouse_bound & (1u << VK_XBUTTON1))) analog[XBOX_BUTTON_WHITE] = 255; /* X1 */
+    if (MK_VK(VK_XBUTTON2) && !(s_mouse_bound & (1u << VK_XBUTTON2))) analog[XBOX_BUTTON_BLACK] = 255; /* X2 */
     if (MK_KEY(MKK_START) || MK_KEY(MKK_START2)) b |= XBOX_GAMEPAD_START;
     if (MK_KEY(MKK_BACK))                       b |= XBOX_GAMEPAD_BACK;
     if (MK_KEY(MKK_LTHUMB))                     b |= XBOX_GAMEPAD_LEFT_THUMB;
@@ -507,7 +515,7 @@ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
     if (MK_KEY(MKK_DRIGHT)) b |= XBOX_GAMEPAD_DPAD_RIGHT;
 
     /* ---- wheel / middle button: cycle weapon ---- */
-    if (wheel || (btn & 0x04) || MK_KEY(MKK_Y))
+    if (wheel || (MK_VK(VK_MBUTTON) && !(s_mouse_bound & (1u << VK_MBUTTON))) || MK_KEY(MKK_Y))
         analog[XBOX_BUTTON_Y] = 255;
 
     /* ---- merge on top of whatever the host pad produced ---- */
@@ -543,6 +551,6 @@ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
     /* Edge detection: a title polling for changes ignores a state whose
      * packet number did not move. */
     if (any)
-        pState->dwPacketNumber = ++packet;
+        pState->dwPacketNumber = (DWORD)InterlockedIncrement(&s_packet);
     return any;
 }

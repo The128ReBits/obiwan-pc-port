@@ -541,6 +541,11 @@ void xbox_kernel_set_ordinal_remap(const unsigned short *map, int count);
 /* Initialize path translation with base directories */
 void xbox_path_init(const char* game_dir, const char* save_dir);
 
+#if defined(_WIN32)
+/* Optional title-owned DVD substitute. Both strings live for the process. */
+void xbox_path_set_dvd_override(const WCHAR *relative, const WCHAR *host_path);
+#endif
+
 /*
  * Character type of a translated host path. The Win32 file APIs take wide
  * chars; POSIX takes bytes. kernel_path.c and kernel_file.c are split on

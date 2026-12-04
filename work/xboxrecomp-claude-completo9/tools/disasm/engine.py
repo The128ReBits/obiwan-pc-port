@@ -1052,7 +1052,7 @@ class DisasmEngine:
         section = self.image.get_section_at_va(addr)
         if section is None or not section.executable:
             return False
-        data = self.image.get_section_data(section)
+        data = self._section_bytes(section)
         if not data:
             return False
         offset = addr - section.virtual_addr
@@ -1145,7 +1145,7 @@ class DisasmEngine:
         section = self.image.get_section_at_va(addr)
         if section is None or not section.executable:
             return False
-        data = self.image.get_section_data(section)
+        data = self._section_bytes(section)
         if not data:
             return False
         offset = addr - section.virtual_addr
@@ -1193,7 +1193,7 @@ class DisasmEngine:
         section = self.image.get_section_at_va(addr)
         if section is None or not section.executable:
             return False
-        data = self.image.get_section_data(section)
+        data = self._section_bytes(section)
         if not data:
             return False
 

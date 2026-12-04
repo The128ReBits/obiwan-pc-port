@@ -22,6 +22,9 @@
 #include "apu_state.h"
 #include "apu.h"
 #include "apu_xaudio2.h"
+#ifdef _WIN32
+#include "../video/fb_host_window.h"
+#endif
 #include "apu_wav.h"
 #include "fpconv.h"
 #include "../kernel/xbox_memory_layout.h"   /* XBOX_WORKER_STACK_TOP */
@@ -1230,6 +1233,7 @@ static void *mcpx_apu_frame_thread(void *arg)
     MCPXAPUState *d = MCPX_APU_DEVICE(arg);
     HANDLE pace_timer = NULL;
 #ifdef _WIN32
+    int menu_paused = 0;
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
@@ -1239,6 +1243,23 @@ static void *mcpx_apu_frame_thread(void *arg)
     qemu_mutex_lock(&d->lock);
 
     while (!qatomic_read(&d->exiting)) {
+#ifdef _WIN32
+        if (xbox_HostMenuFrameParked()) {
+            if (!menu_paused) {
+                xa2_pause_output(1);
+                menu_paused = 1;
+            }
+            qemu_mutex_unlock(&d->lock);
+            Sleep(16);
+            qemu_mutex_lock(&d->lock);
+            continue;
+        }
+        if (menu_paused) {
+            hs_rebase();
+            xa2_pause_output(0);
+            menu_paused = 0;
+        }
+#endif
         if (d->pause_requested && !g_test_tone.active && !g_mixer_active_count) {
             d->is_idle = true;
             if (xa2_is_active())

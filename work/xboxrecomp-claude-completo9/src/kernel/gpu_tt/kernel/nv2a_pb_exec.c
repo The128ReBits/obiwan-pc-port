@@ -3052,7 +3052,21 @@ void nv2a_pb_exec_block(uint32_t hdr, const uint32_t *w, uint32_t n, uint32_t at
             uint32_t k = s_gpu.idx_count, room = k <= NV_MAX_INDICES ? (NV_MAX_INDICES - k) / 2 : 0, m = n < room ? n : room;
             uint32_t *d = &s_gpu.idx[k];
             blockres_note_index_words(w, m);
-            for (i = 0; i < m; i++) { d[2 * i] = w[i] & 0xFFFFu; d[2 * i + 1] = w[i] >> 16; }
+            i = 0;
+#if defined(_WIN32)
+            /* Each packet DWORD holds two unsigned 16-bit indices. Expand
+             * four words without reading past a short packet or the draw. */
+            const __m128i zero = _mm_setzero_si128();
+            for (; m - i >= 4; i += 4) {
+                __m128i packed = _mm_loadu_si128((const __m128i *)(w + i));
+                _mm_storeu_si128((__m128i *)(d + 2 * i), _mm_unpacklo_epi16(packed, zero));
+                _mm_storeu_si128((__m128i *)(d + 2 * i + 4), _mm_unpackhi_epi16(packed, zero));
+            }
+#endif
+            for (; i < m; i++) {
+                d[2 * i] = w[i] & 0xFFFFu;
+                d[2 * i + 1] = w[i] >> 16;
+            }
             s_gpu.idx_count = k + 2 * m;
         }
         PT_ADD(PT_INDICES, t0);

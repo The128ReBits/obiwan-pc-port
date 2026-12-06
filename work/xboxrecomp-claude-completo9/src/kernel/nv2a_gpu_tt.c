@@ -160,10 +160,12 @@ static void gpu_report_timing(void)
     ++frames;
     if (now.QuadPart - first.QuadPart < hz.QuadPart) return;
     double ms_per_tick = 1000.0 / (double)hz.QuadPart;
-    fprintf(stderr, "  [PORTPERF] pid %lu ms %.1f frames %u batch %u hwvp %u walk_ms %.2f present_ms %.2f segs %ld\n",
+    static uint32_t packed_draws;
+    fprintf(stderr, "  [PORTPERF] pid %lu ms %.1f frames %u batch %u hwvp %u walk_ms %.2f present_ms %.2f segs %ld cmp_draws %u\n",
             (unsigned long)GetCurrentProcessId(), (now.QuadPart - first.QuadPart) * ms_per_tick, frames,
             s_3d.batches - draws, g_hwvp_stat_hw - native_draws, (g_perf_rt_ticks - walks) * ms_per_tick,
-            (g_perf_present_ticks - present) * ms_per_tick, g_pb_segments - segs);
+            (g_perf_present_ticks - present) * ms_per_tick, g_pb_segments - segs, g_hwvp_stat_packed - packed_draws);
+    packed_draws = g_hwvp_stat_packed;
     {   /* (Claude completo-7) RECOMP_PERFRT=1: the render thread's draw phases. Their
          * [PERFRT] line lives in NV097_FLIP_STALL, which this title never sends, so the
          * counters were gathered and never shown. ms per second, rdtsc calibrated against

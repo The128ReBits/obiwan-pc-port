@@ -3624,8 +3624,8 @@ drawn_uploaded:
  * every attribute of every vertex into four floats -- most of the render
  * thread's own work at a few thousand draws a frame. Strips are drawn as
  * strips; only fans and quads are turned into triangle lists (indices only).
- * Anything else -- packed normals, unnormalised shorts, three-byte inputs, a
- * title-chosen CPU model, the HUD's widening -- takes the old path.
+ * Packed 11:11:10 normals use a typed shader variant. Unnormalised shorts,
+ * three-byte inputs, forced CPU draws and the widened HUD use the fallback.
  * RECOMP_RAW_VERTS=0: the old path for everything. */
 static ID3D11Buffer *g_vconst;       /* float4(0,0,0,1): inputs the draw has no data for */
 static int g_raw_on = -1, g_raw_bgra;
@@ -3643,6 +3643,8 @@ static int raw_format(const VertexAttr *a, DXGI_FORMAT *f, uint32_t *bytes)
         if (a->size == 2) { *f = DXGI_FORMAT_R8G8_UNORM; *bytes = 2; return 1; }
         if (a->size == 4) { *f = DXGI_FORMAT_R8G8B8A8_UNORM; *bytes = 4; return 1; }
         return 0;
+    case 6:                                                                                                     /* CMP 11:11:10 */
+        *f = DXGI_FORMAT_R32_UINT; *bytes = 4; return 1;
     case 1:                                                                                                     /* signed short, normalised */
         if (a->size == 1) { *f = DXGI_FORMAT_R16_SNORM; *bytes = 2; return 1; }
         if (a->size == 2) { *f = DXGI_FORMAT_R16G16_SNORM; *bytes = 4; return 1; }
@@ -3935,13 +3937,11 @@ static int gpu_mb_state_compatible(uint32_t changes, int pooled)
 static int gpu_batch_raw(HwVp *hv)
 {
     static const uint8_t *mem;
-    uint32_t n = s_gpu.idx_count, i, lo = 0xFFFFFFFFu, stride = 0, span = 0, mn = 0xFFFFFFFFu, mx = 0, seq = 1;
-    uint32_t sig[16], nvert, vbytes, nidx = 0, isz = 2, vb_at, ib_at = 0, need;
+    uint32_t n = s_gpu.idx_count, i, lo = 0xFFFFFFFFu, stride = 0, span = 0, mn = 0xFFFFFFFFu, mx = 0;
+    uint32_t sig[16], nvert, vbytes, nidx = 0, packed_inputs = 0;
     const uint8_t *src;
-    int absent = 0, indexed, topo, pooled;
+    int absent = 0, pooled;
     ID3D11InputLayout *il;
-    D3D11_MAPPED_SUBRESOURCE ms;
-    D3D11_MAP mode = D3D11_MAP_WRITE_NO_OVERWRITE;
     if (!hv->nin || !hv->blob || n < 3) return 0;
     if (s_gpu.prim < NV_PRIM_TRIANGLES || s_gpu.prim > NV_PRIM_POLYGON) return 0;
     /* the inputs: one stream (the title's interleaved vertex), plus the constant one */
@@ -3958,6 +3958,7 @@ static int gpu_batch_raw(HwVp *hv)
         DXGI_FORMAT f; uint32_t b, o;
         if (!a->size || !a->stride) { sig[i] = (1u << 31) | DXGI_FORMAT_R32G32B32A32_FLOAT; continue; }
         if (!raw_format(a, &f, &b)) return 0;
+        if (a->type == 6) packed_inputs |= 1u << hv->inreg[i];
         o = a->offset - lo;
         if ((o & 3) || o >= stride || b > stride - o) return 0;
         if (o + b > span) span = o + b;
@@ -3968,7 +3969,6 @@ static int gpu_batch_raw(HwVp *hv)
         uint32_t x = s_gpu.idx[i];
         if (x < mn) mn = x;
         if (x > mx) mx = x;
-        if (x != s_gpu.idx[0] + i) seq = 0;
     }
     if (mx - mn >= 65536 * 4) return 0;
     nvert = mx - mn + 1;
@@ -3982,6 +3982,13 @@ static int gpu_batch_raw(HwVp *hv)
         if (!tt_guest_span_valid(at, vbytes)) return 0;
         if (!mem) mem = (const uint8_t *)xbox_GetMemoryOffset();
         src = mem + (size_t)at;
+    }
+    if (packed_inputs) {
+        static int packed_on = -1;
+        if (packed_on < 0) packed_on = xbox_RecompFix("RAW_CMP");
+        if (!packed_on) return 0;
+        hv = hwvp_lookup(packed_inputs);
+        if (!hv) return 0;
     }
     pooled = cpool_enabled() && hv->vsp && hv->blobp;
     il = pooled ? raw_layout_p(hv, sig) : NULL;
@@ -4066,10 +4073,16 @@ static int gpu_batch_raw(HwVp *hv)
         d = g_mb.ib;
 #define PUTI(v) (d[k++] = base + ((v) - mn))
         switch (s_gpu.prim) {
-        case NV_PRIM_TRIANGLES:
-            if (seq) { for (i = 0; i < nidx; i++) d[k++] = base + i; }
-            else for (i = 0; i < nidx; i++) PUTI(x[i]);
+        case NV_PRIM_TRIANGLES: {
+            const __m128i delta = _mm_set1_epi32((int)(base - mn));
+            for (i = 0; nidx - i >= 4; i += 4) {
+                __m128i indices = _mm_loadu_si128((const __m128i *)(x + i));
+                _mm_storeu_si128((__m128i *)(d + k), _mm_add_epi32(indices, delta));
+                k += 4;
+            }
+            for (; i < nidx; i++) PUTI(x[i]);
             break;
+        }
         case NV_PRIM_TRIANGLE_STRIP:
             for (i = 0; i + 2 < n; i++) {
                 if (i & 1) { PUTI(x[i+1]); PUTI(x[i]); PUTI(x[i+2]); }
@@ -4102,8 +4115,8 @@ static int gpu_batch_raw(HwVp *hv)
     s_gpu.drawn_offset = s_gpu.color_offset;
     s_3d.verts += nvert;
     g_hwvp_stat_hw++;
+    if (packed_inputs) g_hwvp_stat_packed++;
     g_pt_raw_n++;
-    (void)vb_at; (void)ib_at; (void)need; (void)ms; (void)mode; (void)isz; (void)indexed; (void)topo;
     return 1;
 }
 static int raw_enabled(void)
@@ -4241,17 +4254,6 @@ static void gpu_batch(void)
         }
         if (lo >= 0 && (int)fb >= lo && (int)fb <= hi) return;
     }
-    if (!g_slot) {
-        uint32_t *slots = (uint32_t *)calloc(SW3D_CACHE * 2, sizeof *slots);
-        uint32_t *generations = (uint32_t *)calloc(SW3D_CACHE, sizeof *generations);
-        if (!slots || !generations) {
-            free(slots);
-            free(generations);
-            return;
-        }
-        g_slot = slots;
-        g_slot_gen = generations;
-    }
     if (g_mb.on && gpu_mb_state_compatible(s_last_chg, g_mb.pooled) && s_3d.mode == 2) {
         g_mb_skip_targets = 1;   /* this draw may join without rebinding targets */
     }
@@ -4262,8 +4264,6 @@ static void gpu_batch(void)
         if (!gpu_set_raster()) return;
         PT_ADD(PT_TARGETS, pt_tg0);
     }
-    g_gen++; if (!g_gen) g_gen = 1;
-    g_nidx = 0;
     if (s_3d.mode == 2 && raw_enabled()) {
         static int hud = -1, dbg = -1, nul = -1;
         if (hud < 0) hud = getenv("RECOMP_HUD_STRETCH") == NULL;
@@ -4271,7 +4271,7 @@ static void gpu_batch(void)
         if (nul < 0) nul = getenv("RECOMP_GPU_NULL") != NULL;
         if (!dbg && !nul && !(hud && s_vpd_len <= 3 && gpu_wide_hud())) {
             uint32_t va0 = s_gpu.attr[0].offset | 0x80000000u;
-            HwVp *hv = (xbox_gpu_cpu_hi && va0 >= xbox_gpu_cpu_lo && va0 < xbox_gpu_cpu_hi) ? NULL : hwvp_lookup();
+            HwVp *hv = (xbox_gpu_cpu_hi && va0 >= xbox_gpu_cpu_lo && va0 < xbox_gpu_cpu_hi) ? NULL : hwvp_lookup(0);
             if (hv) {
                 if (s_vpd_len > 3) g_frame_3d = 1;
                 if (gpu_batch_raw(hv)) return;
@@ -4283,6 +4283,24 @@ static void gpu_batch(void)
         gpu_mb_flush();
         if (st && (!gpu_bind_targets(need_depth) || !gpu_set_raster())) return;
     }
+    if (!g_slot) {
+        uint32_t *slots = (uint32_t *)calloc(SW3D_CACHE * 2, sizeof *slots);
+        uint32_t *generations = (uint32_t *)calloc(SW3D_CACHE, sizeof *generations);
+        if (!slots || !generations) {
+            free(slots);
+            free(generations);
+            return;
+        }
+        g_slot = slots;
+        g_slot_gen = generations;
+    }
+    /* Only the legacy CPU-side index pass uses this cache. Clear the
+     * stamps on wrap instead of reusing a previous draw's slots. */
+    if (!++g_gen) {
+        memset(g_slot_gen, 0, SW3D_CACHE * sizeof *g_slot_gen);
+        g_gen = 1;
+    }
+    g_nidx = 0;
     PT_T0(pt_w0);
     switch (s_gpu.prim) {
     case NV_PRIM_TRIANGLES:
@@ -4395,7 +4413,7 @@ static void gpu_batch(void)
         /* the title may ask for some models to be transformed on the CPU
          * (xbox_gpu_cpu_lo/hi: guest addresses of their vertex data) */
         uint32_t va0 = s_gpu.attr[0].offset | 0x80000000u;
-        hv = (xbox_gpu_cpu_hi && va0 >= xbox_gpu_cpu_lo && va0 < xbox_gpu_cpu_hi) ? NULL : hwvp_lookup();
+        hv = (xbox_gpu_cpu_hi && va0 >= xbox_gpu_cpu_lo && va0 < xbox_gpu_cpu_hi) ? NULL : hwvp_lookup(0);
         if (hv) {
             if (nul < 0) nul = getenv("RECOMP_GPU_NULL") != NULL;
             if (nul) {                  /* CPU side only: the input fetch */

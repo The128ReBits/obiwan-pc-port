@@ -609,10 +609,18 @@ static void pb_segment_params(const uint32_t *data, uint32_t count,
          (noninc && (method == 0x1800u || method == 0x1808u || method == 0x1818u)))) {
         while (count) {
             uint32_t before_ack = 255u - (s_ack_tick & 255u);
-            uint32_t chunk = before_ack ? before_ack : 256u;
-            if (chunk > count) chunk = count;
+            uint32_t chunk = before_ack < count ? before_ack : count;
+            if (!chunk) {
+                /* Match the scalar order at the boundary: acknowledge
+                 * before consuming the next parameter. */
+                pb_ack_tick();
+                nv2a_pb_exec_method(subch, method, *data);
+                data++;
+                count--;
+                if (!noninc) method += 4;
+                continue;
+            }
             if (!nv2a_pb_exec_stream(method, data, chunk, noninc)) break;
-            if (!before_ack) xbox_Nv2aAckBusyBits();
             s_ack_tick += chunk;
             data += chunk;
             count -= chunk;

@@ -15,9 +15,11 @@
  */
 
 typedef struct {
-    uint32_t hash, len, state;        /* state: 0 compiling, 1 ready, 2 failed */
+    uint32_t hash, len;
+    volatile LONG state;              /* compiler publishes: 0 compiling, 1 ready, 2 failed */
     uint32_t words[VP_SLOTS][4];
     uint32_t nin;                     /* inputs the program reads */
+    uint32_t packed_inputs;           /* guest registers arriving as CMP (11:11:10) */
     uint8_t  inreg[16];               /* their attribute registers, in buffer order */
     uint32_t ncon;                    /* (1.9.5) constants it reads: 0..ncon-1 (all 192 with relative addressing) */
     ID3D11VertexShader *vs;
@@ -42,7 +44,7 @@ typedef struct {
 
 #define HWVP_MAX 512
 static HwVp *g_hwvp[HWVP_MAX];
-static int g_hwvp_n;
+static int g_hwvp_n, g_hwvp_packed_n;
 static int g_hwvp_on = -1;
 static ID3D11Buffer *g_cb_vpc;        /* b2: float4 c[192] */
 static float g_vpc_shadow[VP_CONSTS][4];
@@ -51,6 +53,7 @@ static ID3D11Buffer *g_vbx;           /* raw inputs ring */
 static UINT g_vbx_cap, g_vbx_pos;
 static float *g_xin; static uint32_t g_xin_cap;
 static uint32_t g_hwvp_stat_hw, g_hwvp_stat_cpu, g_hwvp_compiled, g_hwvp_failed;
+static uint32_t g_hwvp_stat_packed;
 
 /* background compiler */
 static HANDLE g_hwvp_ev;
@@ -67,14 +70,16 @@ static void hwvp_cat(char **p, size_t *cap, size_t *len, const char *fmt, ...)
 {
     va_list ap;
     int n;
+    if (!*p) return;
     for (;;) {
         va_start(ap, fmt);
         n = vsnprintf(*p + *len, *cap - *len, fmt, ap);
         va_end(ap);
         if (n >= 0 && (size_t)n < *cap - *len) { *len += n; return; }
         *cap *= 2;
-        *p = (char *)realloc(*p, *cap);
-        if (!*p) return;
+        char *larger = (char *)realloc(*p, *cap);
+        if (!larger) { free(*p); *p = NULL; return; }
+        *p = larger;
     }
 }
 
@@ -153,6 +158,11 @@ static char *hwvp_translate(HwVp *e)
     e->nin = 0;
     for (i = 0; i < 16; i++) if (used & (1u << i)) e->inreg[e->nin++] = (uint8_t)i;
 
+    if (e->packed_inputs) hwvp_cat(&p, &cap, &len,
+        "float4 unpack_cmp(uint v) {\n"
+        "  int3 xyz = int3(asint(v << 21) >> 21, asint(v << 10) >> 21, asint(v) >> 22);\n"
+        "  return float4(float3(xyz) / float3(1023.0, 1023.0, 511.0), 1.0);\n"
+        "}\n");
     hwvp_cat(&p, &cap, &len,
         "cbuffer VSC : register(b0) { float4 vp; };\n"
         "@@HDR@@"
@@ -166,7 +176,11 @@ static char *hwvp_translate(HwVp *e)
         "float4 vlit(float4 s) { float nl = max(s.x, 0), nh = max(s.y, 0); float pw = clamp(s.w, -127.9961, 127.9961);\n"
         "  return float4(1, nl, (s.x > 0) ? pow(nh, pw) : 0, 1); }\n"
         "struct VI {");
-    for (i = 0; i < e->nin; i++) hwvp_cat(&p, &cap, &len, " float4 v%u:TEXCOORD%u;", e->inreg[i], i);
+    for (i = 0; i < e->nin; i++) {
+        unsigned reg = e->inreg[i];
+        const char *type = (e->packed_inputs & (1u << reg)) ? "uint" : "float4";
+        hwvp_cat(&p, &cap, &len, " %s v%u:TEXCOORD%u;", type, reg, i);
+    }
     if (!e->nin) hwvp_cat(&p, &cap, &len, " uint vid:SV_VertexID;");
     hwvp_cat(&p, &cap, &len,
         "@@VI@@ };\n"
@@ -177,7 +191,13 @@ static char *hwvp_translate(HwVp *e)
         "  [unroll] for (int q = 0; q < 16; q++) R[q] = float4(0,0,0,0);\n"
         "  [unroll] for (int q2 = 0; q2 < 13; q2++) o[q2] = float4(0,0,0,1);\n"
         "  o[3] = float4(1,1,1,1);\n@@MAIN@@");
-    for (i = 0; i < e->nin; i++) hwvp_cat(&p, &cap, &len, "  float4 v%u = vin.v%u;\n", e->inreg[i], e->inreg[i]);
+    for (i = 0; i < e->nin; i++) {
+        unsigned reg = e->inreg[i];
+        if (e->packed_inputs & (1u << reg))
+            hwvp_cat(&p, &cap, &len, "  float4 v%u = unpack_cmp(vin.v%u);\n", reg, reg);
+        else
+            hwvp_cat(&p, &cap, &len, "  float4 v%u = vin.v%u;\n", reg, reg);
+    }
     for (k = 0; k < s_vpd_len; k++) {
         const VpIns *I = &s_vpd[k];
         hwvp_src_expr(&I->s[0], a, sizeof a);
@@ -262,7 +282,9 @@ static void hwvp_compile_one(HwVp *e)
     if (FAILED(ID3D11Device_CreateVertexShader(g_dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &e->vs))) {
         ID3D10Blob_Release(b); e->state = 2; return;
     }
-    if (e->nin) {
+    /* Only the regular shader accepts the float4 software-packed fallback.
+     * Raw layouts (including the CMP uint input) are built on demand. */
+    if (e->nin && !e->packed_inputs) {
         D3D11_INPUT_ELEMENT_DESC il[16];
         uint32_t i;
         for (i = 0; i < e->nin; i++) {
@@ -292,8 +314,7 @@ static void hwvp_compile_one(HwVp *e)
         if (ep) ID3D10Blob_Release(ep);
     }
     InterlockedIncrement((volatile LONG *)&g_hwvp_compiled);
-    MemoryBarrier();
-    e->state = 1;
+    InterlockedExchange(&e->state, 1);
 }
 
 static int hwps_compile_pending(void);
@@ -343,15 +364,19 @@ static int hwvp_enabled(void)
 }
 
 /* The shader for the current program, or NULL to use the CPU path. */
-static HwVp *hwvp_lookup(void)
+static HwVp *hwvp_lookup(uint32_t packed_inputs)
 {
     uint32_t h, i;
     HwVp *e;
-    static uint32_t last_gen; static HwVp *last_e;
+    static uint32_t last_gen[2];
+    static HwVp *last_e[2];
+    unsigned kind = packed_inputs != 0;
     if (!g_hwvp_user || !hwvp_enabled() || s_3d.mode != 2 || s_vp_slow || !s_vpd_len) return NULL;
     /* (1.9.5) the same program as the last draw's: its entry, without hashing
      * and comparing the program again */
-    if (last_e && last_gen == s_vpd_rev && last_e->state == 1) return last_e;
+    e = last_e[kind];
+    if (e && last_gen[kind] == s_vpd_rev && e->packed_inputs == packed_inputs)
+        return e->state == 1 ? e : NULL;
     h = hwvp_hash((const uint32_t (*)[4])s_vpd_src, s_vpd_len);
     {   /* testing: RECOMP_HWVP_DENY=hash,hash,... keeps those programs on the CPU */
         static char deny[512]; static int dl = -1;
@@ -361,16 +386,26 @@ static HwVp *hwvp_lookup(void)
     }
     for (i = 0; i < (uint32_t)g_hwvp_n; i++) {
         e = g_hwvp[i];
-        if (e->hash == h && e->len == s_vpd_len && !memcmp(e->words, s_vpd_src, s_vpd_len * 16)) {
-            if (e->state == 1) { last_e = e; last_gen = s_vpd_rev; return e; }
-            return NULL;
+        if (e->hash == h && e->packed_inputs == packed_inputs && e->len == s_vpd_len &&
+            !memcmp(e->words, s_vpd_src, s_vpd_len * 16)) {
+            last_e[kind] = e;
+            last_gen[kind] = s_vpd_rev;
+            return e->state == 1 ? e : NULL;
         }
     }
-    if (g_hwvp_n >= HWVP_MAX) return NULL;
+    if (g_hwvp_n >= HWVP_MAX || (packed_inputs && g_hwvp_packed_n >= HWVP_MAX / 4))
+        return NULL;
     e = (HwVp *)calloc(1, sizeof *e);
     if (!e) return NULL;
-    e->hash = h; e->len = s_vpd_len;
-    fprintf(stderr, "  [HWVP] program %08X (%u instructions)\n", h, s_vpd_len);
+    e->hash = h; e->len = s_vpd_len; e->packed_inputs = packed_inputs;
+    if (packed_inputs) {
+        g_hwvp_packed_n++;
+        fprintf(stderr, "  [HWVP] program %08X: CMP input mask %04X\n", h, packed_inputs);
+    } else {
+        fprintf(stderr, "  [HWVP] program %08X (%u instructions)\n", h, s_vpd_len);
+    }
+    last_e[kind] = e;
+    last_gen[kind] = s_vpd_rev;
     memcpy(e->words, s_vpd_src, s_vpd_len * 16);
     e->src = hwvp_translate(e);
     if (!e->src) e->state = 2;

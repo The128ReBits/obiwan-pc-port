@@ -39,6 +39,7 @@ static const wchar_t *const k_clear[] = {
     L"RECOMP_PAD_LIVE", L"RECOMP_WATCHDOG_SECS", L"RECOMP_PROFILE",
     L"RECOMP_PERFRT", L"RECOMP_APU_TRACE", L"RECOMP_TRACE_FILE_READS",
     L"RECOMP_AUDIO_HOST", L"RECOMP_AUDIO_WAV", L"RECOMP_PRESENT_DUMP",
+    L"RECOMP_AUDIO_LAYOUT",
     L"RECOMP_GPU_TIMING", L"RECOMP_GPU_INSPECT_DIR", L"RECOMP_GUEST_LOCK",
     L"RECOMP_GUEST_CPUS", L"RECOMP_FLIP_PACING", L"RECOMP_IRQ_SAFE_FORCE",
     L"RECOMP_KERNEL_LOG", L"RECOMP_TEX_STATS", L"RECOMP_STALL_SITES",
@@ -251,6 +252,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     static AjConf conf;
     wchar_t base[MAX_PATH], exe[MAX_PATH], game[MAX_PATH], saves[MAX_PATH], xbe[MAX_PATH];
     wchar_t logdir[MAX_PATH], log[MAX_PATH], local[MAX_PATH], dev[MAX_PATH], ini[MAX_PATH];
+    wchar_t codigo[MAX_PATH] = L"", idioma[8];
     wchar_t cmdline[4 * MAX_PATH], msg[2 * MAX_PATH], wed[32], wvar[AJ_VMAX], *slash;
     wchar_t **argv; int argc, a;
     const wchar_t *ini_arg = NULL, *perfil = NULL, *host_arg = NULL, *stop_arg = NULL;
@@ -372,7 +374,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
                 game[0] = 0;
             }
         }
-        if (!game[0] && !find_game_dir(base, wed, game, MAX_PATH)) {
+        if (!game[0] && ed->edicion_codigo &&
+            !aj_datos_edicion(base, dev, ed->id, game, MAX_PATH)) {
+            fail(L"Importa la ISO PAL de España en Idioma → Importar ISO.");
+            return 1;
+        }
+        if (!game[0] && !aj_datos_edicion(base, dev, ed->id, game, MAX_PATH) &&
+            !find_game_dir(base, wed, game, MAX_PATH)) {
             fail(L"No encuentro la carpeta del juego en private\\game.");
             return 1;
         }
@@ -387,12 +395,28 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         fail(msg);
         return 1;
     }
+    if (ed->edicion_codigo && ed_xbe != ed) {
+        fail(L"La carpeta seleccionada no contiene los datos de la edición elegida. "
+             L"Revisa la carpeta del juego en los ajustes.");
+        return 1;
+    }
     if (ed_xbe && ed_xbe != ed) {
         aj_aviso(&conf, "la carpeta del juego tiene la edicion %s (por la firma del XBE), no %s: uso %s", ed_xbe->id, ed->id, ed_xbe->id);
         ed = ed_xbe;
     }
     if (!ed_xbe)
         aj_aviso(&conf, "default.xbe con firma desconocida (%s): el juego dira si lo acepta", hex[0] ? hex : "no se pudo leer");
+
+    if (ed->edicion_codigo) {
+        char base_hex[65];
+        if (!aj_datos_edicion(base, dev, ed->edicion_codigo, codigo, MAX_PATH) ||
+            _snwprintf_s(xbe, MAX_PATH, _TRUNCATE, L"%ls\\default.xbe", codigo) < 0 ||
+            aj_edicion_xbe(xbe, base_hex) != aj_edicion(ed->edicion_codigo)) {
+            fail(L"Falta el ejecutable Xbox de la edición base de EE. UU. "
+                 L"Importa también la ISO USA para usar el castellano.");
+            return 1;
+        }
+    }
 
     /* 4. partidas */
     {
@@ -446,6 +470,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     if (g_seco) sal("ajustes del ini que cambian algo:\r\n");
     aj_entorno(&conf, poner_ini, NULL);
     if (aj_dev_activo(&conf)) sal("[AJUSTES] modo desarrollador activo\r\n");
+    _snwprintf_s(idioma, ARRAYSIZE(idioma), _TRUNCATE, L"%u", ed->idioma_xbox);
+    SetEnvironmentVariableW(L"OBIWAN_CODE_DIR", NULL);
+    if ((codigo[0] && !SetEnvironmentVariableW(L"OBIWAN_CODE_DIR", codigo)) ||
+        !SetEnvironmentVariableW(L"RECOMP_XBOX_LANGUAGE", idioma)) {
+        fail(L"No puedo preparar las rutas y el idioma del juego.");
+        return 1;
+    }
+    if (codigo[0]) sal("[LAUNCH] datos=%s codigo=%s idioma=%u\r\n",
+                       ed->id, ed->edicion_codigo, ed->idioma_xbox);
     {   /* avisos */
         const char *q = conf.avisos;
         if (g_seco) sal("avisos (%d):\r\n", conf.navisos);

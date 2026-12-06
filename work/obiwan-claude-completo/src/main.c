@@ -161,7 +161,8 @@ static int save_opening_script(const wchar_t *dir, const wchar_t *path, const ch
 static void prepare_opening_script(void)
 {
     enum { STOCK_SIZE = 63657 };
-    static const char stock_sha256[] = "597bdc162e32a7c2f19cb468ff6c82206f97d00e195e19142340c93afb4963c6";
+    static const char stock_usa[] = "597bdc162e32a7c2f19cb468ff6c82206f97d00e195e19142340c93afb4963c6";
+    static const char stock_spain[] = "b494ace36e71f8162587c7f19d8266ff22296e9f59ecad0636878be62cf87208";
     static const wchar_t relative[] = L"data\\scripts\\L01_1.script";
     static const char anchor[] = "\tif (= playTextCrawl 1)  \r\n";
     static const char bypass[] =
@@ -191,7 +192,8 @@ static void prepare_opening_script(void)
         !MultiByteToWideChar(CP_UTF8, 0, save_dir, -1, saves, MAX_PATH) ||
         swprintf_s(source, MAX_PATH, L"%ls\\%ls", game, relative) < 0 ||
         read_opening_script(source, script, STOCK_SIZE + 1) != STOCK_SIZE ||
-        !sha256_hex(script, STOCK_SIZE, hash) || strcmp(hash, stock_sha256))
+        !sha256_hex(script, STOCK_SIZE, hash) ||
+        (strcmp(hash, stock_usa) && strcmp(hash, stock_spain)))
         return;
     script[STOCK_SIZE] = 0;
     where = strstr(script, anchor);
@@ -210,6 +212,8 @@ static void prepare_opening_script(void)
         !save_opening_script(dir, destination, patched, sizeof patched))
         return;
     xbox_path_set_dvd_override(relative, destination);
+    fprintf(stderr, "[LOAD] desvio de la introduccion al cargar otro nivel (%s)\n",
+            !strcmp(hash, stock_spain) ? "es" : "en");
 }
 
 static char *full_directory(const char *path,char *out) {
@@ -250,7 +254,12 @@ static int sha256_hex(const void *data,size_t size,char text[65]) {
 #endif
 static int load_and_check(void) {
     char path[PATH_MAX];
-    if(snprintf(path,sizeof path,"%s/default.xbe",game_dir)>=(int)sizeof path)return 0;
+    /* D: sigue apuntando a los datos del idioma. La imagen que inicializa
+     * el código recompilado debe ser la edición con la que se generó. */
+    const char *code_dir = getenv("OBIWAN_CODE_DIR");
+    const char *origin = code_dir && *code_dir ? code_dir : game_dir;
+    int length_path = snprintf(path, sizeof path, "%s/default.xbe", origin);
+    if (length_path < 0 || (size_t)length_path >= sizeof path) return 0;
     FILE *f=fopen(path,"rb");if(!f){perror(path);return 0;}
     if(fseek(f,0,SEEK_END)!=0){fclose(f);return 0;}
     long length=ftell(f);

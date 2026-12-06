@@ -593,6 +593,25 @@ static int iso_sha(Iso *s, const IsoArch *e, char hex[65])
     return 1;
 }
 
+/* Comparte solo archivos idénticos y de la misma unidad. El árbol del
+ * DVD sigue completo para enumeraciones y rutas absolutas del invitado. */
+static int iso_enlazar_comun(Iso *s, const IsoArch *e, const wchar_t *base,
+                             const wchar_t *rel, const wchar_t *dest, char hex[65])
+{
+    wchar_t src[MAX_PATH * 2];
+    WIN32_FILE_ATTRIBUTE_DATA attrs;
+    char hash_base[65];
+    unsigned long long bytes;
+    if (!base[0] ||
+        _snwprintf_s(src, ARRAYSIZE(src), _TRUNCATE, L"%ls\\%ls", base, rel) < 0 ||
+        !GetFileAttributesExW(src, GetFileExInfoStandard, &attrs) ||
+        (attrs.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        attrs.nFileSizeHigh || attrs.nFileSizeLow != e->tam)
+        return 0;
+    return iso_sha(s, e, hex) && aj_sha256_archivo(src, hash_base, &bytes) &&
+           e->tam == bytes && !strcmp(hex, hash_base) && CreateHardLinkW(dest, src, NULL);
+}
+
 typedef struct {
     wchar_t iso[MAX_PATH], destino[MAX_PATH];   /* destino vacío: private\game\<edicion> */
     int solo_identificar;
@@ -619,7 +638,8 @@ static void a_papelera(const wchar_t *dir)
 static int importar_iso(Importacion *im, Progreso pr, void *ctx, volatile LONG *cancelar)
 {
     Iso s; IsoArch *a = NULL; ArchEsp *hechos = NULL; int n = 0, i, ixbe = -1, r;
-    wchar_t tmpdir[MAX_PATH], wid[32]; unsigned long long total = 0; char hex[65];
+    wchar_t tmpdir[MAX_PATH], wid[32], base_datos[MAX_PATH] = L"";
+    unsigned long long total = 0; char hex[65];
     ULARGE_INTEGER libre; Verif v;
     im->error = 0; im->winerr = 0; im->narch = 0; im->ed = NULL; im->donde[0] = 0; im->detalle[0] = 0; im->hex[0] = 0;
     if (pr) pr(ctx, 0, 1, NULL);
@@ -637,6 +657,8 @@ static int importar_iso(Importacion *im, Progreso pr, void *ctx, volatile LONG *
     im->narch = n;
     if (im->solo_identificar) goto fin;
 
+    if (im->ed->edicion_codigo)
+        aj_datos_edicion(g_base, g_local, im->ed->edicion_codigo, base_datos, ARRAYSIZE(base_datos));
     u8w(im->ed->id, wid, 32);
     if (!im->destino[0]) _snwprintf_s(im->destino, MAX_PATH, _TRUNCATE, L"%s\\private\\game\\%s", g_base, wid);
     wcsncpy_s(im->donde, MAX_PATH, im->destino, _TRUNCATE);
@@ -669,7 +691,8 @@ static int importar_iso(Importacion *im, Progreso pr, void *ctx, volatile LONG *
         wcsncpy_s(dirp, MAX_PATH * 2, dst, _TRUNCATE);
         sl = wcsrchr(dirp, L'\\'); if (sl) *sl = 0;
         if (!crear_dirs(dirp)) { im->winerr = GetLastError(); ruta_corta(dst, im->detalle, MAX_PATH); im->error = T_E_ESCRITURA; goto quitar; }
-        e = iso_copiar(&s, &a[i], dst, hex, cancelar);
+        e = iso_enlazar_comun(&s, &a[i], base_datos, rel, dst, hex) ?
+            0 : iso_copiar(&s, &a[i], dst, hex, cancelar);
         if (e == ERROR_CANCELLED) { im->error = T_CANCELADO; goto quitar; }
         if (e) { im->winerr = e; ruta_corta(dst, im->detalle, MAX_PATH); im->error = e == ERROR_READ_FAULT ? T_E_LECTURA : T_E_ESCRITURA; goto quitar; }
         strcpy_s(hechos[i].path, sizeof hechos[i].path, a[i].path);

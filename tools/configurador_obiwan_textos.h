@@ -799,10 +799,14 @@ TX(T_SEC_EDICIONES,     "Ediciones del juego", "Game editions",
     "Éditions du jeu",
     "Spieleditionen",
     "Edizioni del gioco")
-TX(T_NOTA_EDICIONES, "El lanzador reconoce la edición por la firma de default.xbe. Las ediciones PAL se pueden guardar como preferencia, pero solo está compilada la de EE. UU.", "The launcher identifies the edition from the default.xbe signature. You can save a PAL edition as your preference. The USA edition is the one with a build.",
-    "Le lanceur reconnaît l’édition à la signature de default.xbe. Vous pouvez choisir une édition PAL comme préférence. Seule l’édition américaine est compilée.",
-    "Der Launcher erkennt die Edition an der Signatur von default.xbe. Du kannst eine PAL-Edition als bevorzugte Edition speichern. Kompiliert ist nur die US-Fassung.",
-    "L’avviatore riconosce l’edizione dalla firma di default.xbe. Puoi salvare un’edizione PAL come preferenza. Solo l’edizione USA è compilata.")
+TX(T_NOTA_EDICIONES, "Para jugar en castellano, importa la ISO de España y la de EE. UU. En esta página puedes elegir la edición.", "To play in Spanish, import the Spain and USA ISOs. You can choose the edition on this page.",
+    "Pour jouer en espagnol, importez les ISO Espagne et États-Unis. Cette page permet de choisir l’édition.",
+    "Importiere die ISOs für Spanien und die USA, um auf Spanisch zu spielen. Auf dieser Seite kannst du die Edition auswählen.",
+    "Per giocare in spagnolo, importa le ISO di Spagna e Stati Uniti. Da questa pagina puoi scegliere l’edizione.")
+TX(T_ED_FALTA_BASE,    "Falta importar la edición de EE. UU.", "Import the USA edition first",
+    "Importez d’abord l’édition américaine",
+    "Importiere zuerst die US-Fassung",
+    "Importa prima l’edizione USA")
 TX(T_COL_IDIOMA,        "Idioma", "Language",
     "Langue",
     "Sprache",

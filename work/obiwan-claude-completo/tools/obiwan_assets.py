@@ -1,6 +1,6 @@
 """Inspect observed BUNDLE records without extracting or modifying assets."""
 import hashlib
-import struct
+import re, struct
 
 class BundleError(ValueError):
     pass
@@ -59,8 +59,13 @@ def inspect_laf(data):
     }
 
 def inspect_bundle(data, loose=None):
-    if data[:7] != b'BUNDLE\n':raise BundleError('unsupported bundle header')
-    pos=7;entries=[];anomaly=None
+    header = re.match(rb'BUNDLE(?: ([1-9][0-9]*) *)?\n', data[:32])
+    if not header:
+        raise BundleError('unsupported bundle header')
+    declared = int(header[1]) if header[1] else None
+    pos = header.end()
+    entries = []
+    anomaly = None
     while pos<len(data):
         end=data.find(b'\n',pos,min(pos+4096,len(data)))
         if end<0 or end+5>len(data):raise BundleError(f'truncated record header at {pos}')
@@ -78,5 +83,7 @@ def inspect_bundle(data, loose=None):
             other=loose.get(rel.casefold());row['loose_path']=other['path'] if other else None
             row['matches_loose']=row['sha256']==other['sha256'] if other else None
         entries.append(row);pos+=size
+    if anomaly is None and declared is not None and declared != len(entries):
+        anomaly = {'kind': 'entry_count', 'declared': declared, 'actual': len(entries)}
     return {'complete_entries':len(entries),'entries':entries,'anomaly':anomaly,'bytes':len(data),
             'format_status':'Observed newline path + little-endian uint32 length + payload; no loader execution yet.'}

@@ -83,7 +83,9 @@ static int carpeta_del_juego(wchar_t *o, size_t n)
     const char *cj = V("Paths", "carpeta_juego"); wchar_t wid[32], pat[MAX_PATH]; WIN32_FIND_DATAW fd; HANDLE h;
     const AjEdicion *ed = ed_actual();
     if (cj[0]) { u8w(cj, o, (int)n); if (es_dir(o)) return 1; }
-    if (GetEnvironmentVariableW(L"OBIWAN_JUEGO", o, (DWORD)n) && es_dir(o)) return 1;
+    if (!ed->edicion_codigo && GetEnvironmentVariableW(L"OBIWAN_JUEGO", o, (DWORD)n) && es_dir(o)) return 1;
+    if (aj_datos_edicion(g_base, g_local, ed->build ? ed->id : "usa", o, n)) return 1;
+    if (ed->edicion_codigo) return 0;
     u8w(ed->build ? ed->id : "usa", wid, 32);
     _snwprintf_s(o, n, _TRUNCATE, L"%s\\private\\game\\%s", g_base, wid);
     if (es_dir(o)) return 1;
@@ -117,7 +119,17 @@ static void ruta_medir(wchar_t *o, size_t n) { _snwprintf_s(o, n, _TRUNCATE, L"%
 /* ------------------------------------------------------------------ */
 /* estado del juego (página Jugar y diagnóstico)                       */
 /* ------------------------------------------------------------------ */
-enum { XBE_NO, XBE_OK, XBE_OTRA, XBE_PAL, XBE_RARA };
+enum { XBE_NO, XBE_OK, XBE_OTRA, XBE_PAL, XBE_RARA, XBE_BASE };
+
+static int edicion_tiene_base(const AjEdicion *ed)
+{
+    wchar_t dir[MAX_PATH], xbe[MAX_PATH];
+    char hash[65];
+    return !ed->edicion_codigo ||
+        (aj_datos_edicion(g_base, g_local, ed->edicion_codigo, dir, MAX_PATH) &&
+         _snwprintf_s(xbe, MAX_PATH, _TRUNCATE, L"%ls\\default.xbe", dir) >= 0 &&
+         aj_edicion_xbe(xbe, hash) == aj_edicion(ed->edicion_codigo));
+}
 typedef struct {
     int hecho;
     wchar_t lanzador[MAX_PATH]; int hay_lanzador;
@@ -157,6 +169,7 @@ static void calcular_estado(void)
             e->ed_xbe = aj_edicion_xbe(xbe, e->hex);
             if (!e->ed_xbe) e->xbe = XBE_RARA;
             else if (!e->ed_xbe->build) e->xbe = XBE_PAL;
+            else if (!edicion_tiene_base(e->ed_xbe)) e->xbe = XBE_BASE;
             else e->xbe = e->ed_xbe == ed ? XBE_OK : XBE_OTRA;
         }
         {
@@ -175,7 +188,8 @@ static void calcular_estado(void)
 }
 static int listo_para_jugar(void)
 {
-    return g_est.hay_lanzador && g_est.hay_exe && g_est.hay_juego && g_est.xbe != XBE_NO && g_est.xbe != XBE_PAL;
+    return g_est.hay_lanzador && g_est.hay_exe && g_est.hay_juego &&
+           g_est.xbe != XBE_NO && g_est.xbe != XBE_PAL && g_est.xbe != XBE_BASE;
 }
 
 /* ------------------------------------------------------------------ */
@@ -593,6 +607,7 @@ static void pagina_jugar(void)
         switch (e->xbe) {
         case XBE_OK: case XBE_OTRA: fmt(s, 1200, T_FIRMA_OK, W(ed_nombre(e->ed_xbe))); col = e->xbe == XBE_OK ? C_OK : C_AVISO; break;
         case XBE_PAL: fmt(s, 1200, T_FIRMA_PAL, W(ed_nombre(e->ed_xbe))); col = C_ERROR; break;
+        case XBE_BASE: wcsncpy_s(s, ARRAYSIZE(s), T(T_ED_FALTA_BASE), _TRUNCATE); col = C_ERROR; break;
         case XBE_RARA: wcsncpy_s(s, 1200, T(T_FIRMA_DESCONOCIDA), _TRUNCATE); col = C_AVISO; break;
         default: wcsncpy_s(s, 1200, T(T_FIRMA_NO_XBE), _TRUNCATE); col = C_ERROR;
         }
@@ -773,15 +788,18 @@ static void pagina_idioma(void)
             const AjEdicion *e = &aj_ediciones[k]; wchar_t firma[40], est[200], car[MAX_PATH + 64], d[MAX_PATH], cd[MAX_PATH];
             const wchar_t *nom = W(ed_nombre(e)); int h = S(30);
             _snwprintf_s(firma, 40, _TRUNCATE, L"%.12s…", W(e->sha256));
-            wcsncpy_s(est, 200, T(e->build ? T_ED_LISTA : T_ED_FALTA), _TRUNCATE);
-            if (edicion_importada(e, d, MAX_PATH)) { ruta_corta(d, cd, MAX_PATH); fmt(car, MAX_PATH + 64, T_ED_CARPETA_SI, cd); }
+            int importada = edicion_importada(e, d, MAX_PATH);
+            int estado = !e->build ? T_ED_FALTA : !importada ? T_ED_CARPETA_NO :
+                         !edicion_tiene_base(e) ? T_ED_FALTA_BASE : T_ED_LISTA;
+            wcsncpy_s(est, 200, T(estado), _TRUNCATE);
+            if (importada) { ruta_corta(d, cd, MAX_PATH); fmt(car, MAX_PATH + 64, T_ED_CARPETA_SI, cd); }
             else wcsncpy_s(car, MAX_PATH + 64, T(T_ED_CARPETA_NO), _TRUNCATE);
             boton(nom, B_RADIO, !_stricmp(g_conf.val[ie], e->id), g_x0, g_y, cols ? w0 - S(8) : g_ancho, S(30), K_EDICION, ie, k);
             if (cols) {
                 int t;
                 t = texto_en(x1, g_y + S(6), w1 - S(8), W(ed_idioma(e)), g_f_normal, C_TEXTO); if (t + S(6) > h) h = t + S(6);
                 t = texto_en(x2, g_y + S(6), w2 - S(8), firma, g_f_mono, C_GRIS); if (t + S(6) > h) h = t + S(6);
-                t = texto_en(x3, g_y + S(6), w3 - S(8), est, g_f_normal, e->build ? C_OK : C_AVISO); if (t + S(6) > h) h = t + S(6);
+                t = texto_en(x3, g_y + S(6), w3 - S(8), est, g_f_normal, estado == T_ED_LISTA ? C_OK : C_AVISO); if (t + S(6) > h) h = t + S(6);
                 t = texto_en(x4, g_y + S(6), w4, car, g_f_normal, C_GRIS); if (t + S(6) > h) h = t + S(6);
                 g_y += h + S(8);
             } else {
@@ -1255,8 +1273,13 @@ static void tarea_terminada(WPARAM w, LPARAM l)
             return;
         }
         if (!im->error) {
-            if (g_t.im_reintento) { char u[MAX_PATH * 3]; wu8(im->destino, u, sizeof u); poner_val(AJ("Paths", "carpeta_juego"), u); }
-            if (im->ed->build) poner_val(AJ("Language", "edicion"), im->ed->id);
+            if (im->ed->build && (im->ed->edicion_codigo || !ed_actual()->edicion_codigo)) {
+                int ruta = AJ("Paths", "carpeta_juego");
+                /* La edición importada se resuelve en su carpeta, incluso
+                 * si el importador la dejó en la ubicación de reserva. */
+                poner_val(ruta, "");
+                poner_val(AJ("Language", "edicion"), im->ed->id);
+            }
             ruta_corta(im->donde, c, MAX_PATH);
             fmt(s, 1400, T_IMP_OK, W(ed_nombre(im->ed)), im->narch, c);
             poner_estado(C_OK, L"%s", s);
@@ -1345,7 +1368,7 @@ static int diag_zip(const wchar_t *ruta, DWORD *err)
     buf_printf(&t, "edicion elegida: %s\r\n", ed_actual()->id);
     wu8(e->juego, u, sizeof u); buf_printf(&t, "carpeta del juego: %s (%s)\r\n", u, e->hay_juego ? "si" : "falta");
     buf_printf(&t, "default.xbe: %s sha256=%s edicion=%s\r\n",
-               e->xbe == XBE_NO ? "no hay" : e->xbe == XBE_OK ? "ok" : e->xbe == XBE_OTRA ? "otra edicion" : e->xbe == XBE_PAL ? "PAL sin compilar" : "desconocida",
+               e->xbe == XBE_NO ? "no hay" : e->xbe == XBE_OK ? "ok" : e->xbe == XBE_OTRA ? "otra edicion" : e->xbe == XBE_PAL ? "PAL sin compilar" : e->xbe == XBE_BASE ? "falta edición base" : "desconocida",
                e->hex[0] ? e->hex : "-", e->ed_xbe ? e->ed_xbe->id : "-");
     buf_printf(&t, "archivos (rapido): %d de %d bien%s\r\n", e->v_ok, e->v_total, e->v_sin ? " (sin EXTRACCION.json)" : "");
     wu8(e->partidas, u, sizeof u); buf_printf(&t, "partidas: %s (%d archivos)\r\n", u, e->npartidas);

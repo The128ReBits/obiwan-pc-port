@@ -87,11 +87,11 @@ static const AjDef aj_defs[] = {
 { "Language", "edicion", AJ_ELEGIR, "usa;europe;spain", "usa", NULL,
   "obiwan-claude-completo/src/main.c:156 (comprueba el SHA-256 del XBE contra obiwan_ediciones.h)", AJP_IDIOMA, 0,
   "Edición del juego", "Game edition",
-  "Cada idioma es una edición distinta del juego, con su propio XBE. Hoy solo la de EE. UU. está compilada.",
-  "Each language is a different edition of the game, with its own XBE. Today only the USA one is built.",
+  "España usa voces y textos PAL con el ejecutable de EE. UU. Importa ambas ediciones.",
+  "Spain uses PAL voices and text with the USA executable. Import both editions.",
   "EE. UU. (inglés);Europa (inglés, PAL);España (español, PAL)",
   "USA (English);Europe (English, PAL);Spain (Spanish, PAL)", "usa",
-  "La única edición con build: las PAL necesitan su propio C generado." },
+  "EE. UU. es la edición base del port." },
 /* ---------------- [Display] ---------------- */
 { "Display", "modo", AJ_ELEGIR, "ventana;sin_bordes>RECOMP_FULLSCREEN=1", "ventana", NULL,
   FB ":598", AJP_PANTALLA, 0,
@@ -288,6 +288,13 @@ static const AjDef aj_defs[] = {
   "Yes: the second start is smoother (shadercache folder next to the game).",
   "Sí;No", "Yes;No", "si", "Es lo que hace hoy." },
 /* ---------------- [Audio] ---------------- */
+{ "Audio", "formato", AJ_ELEGIR,
+  "auto;estereo>RECOMP_AUDIO_LAYOUT=estereo;5.1>RECOMP_AUDIO_LAYOUT=5.1",
+  "auto", NULL, XA2 " (PCM)", AJP_AUDIO, 0,
+  "Formato de audio", "Audio format",
+  "Automático usa los altavoces configurados en Windows. Estéreo mezcla al centro las voces de las cinemáticas.",
+  "Auto follows the speaker setup in Windows. Stereo centers cutscene voices.",
+  "Automático;Estéreo;5.1", "Auto;Stereo;5.1", "auto", "Detección automática." },
 { "Audio", "volumen", AJ_NUM, "0..100", "100", "RECOMP_AUDIO_VOLUME",
   XA2 ":126", AJP_AUDIO, 0,
   "Volumen general", "Master volume",
@@ -460,24 +467,26 @@ AJ_MED("medir_metodos",  "RECOMP_PB_UNHANDLED_ALL=1","src/kernel/nv2a_pb_exec.c:
 typedef struct {
     const char *id, *nombre_es, *nombre_en, *idioma_es, *idioma_en, *sha256, *title_id;
     unsigned size;
-    const char *build;      /* NULL: falta compilar esa edicion */
+    const char *build;      /* NULL: edición incompatible con esta build */
     const char *partidas;   /* subcarpeta de saves */
     const char *nombres_fr_de_it[3], *idiomas_fr_de_it[3];
+    const char *edicion_codigo;   /* Datos localizados con otro ejecutable. */
+    unsigned idioma_xbox;
 } AjEdicion;
 
 static const AjEdicion aj_ediciones[] = {
     { "usa", "EE. UU. (NTSC)", "USA (NTSC)", "Inglés", "English",
       "3511048a815085f78a8f1c298355b0c887a9d1040e211f888f39376cf101da53", "4C410001", 4710400u,
       "obiwan-claude-completo-4", "jugar-codex-audio",
-      { "États-Unis (NTSC)", "USA (NTSC)", "Stati Uniti (NTSC)" }, { "Anglais", "Englisch", "Inglese" } },
+      { "États-Unis (NTSC)", "USA (NTSC)", "Stati Uniti (NTSC)" }, { "Anglais", "Englisch", "Inglese" }, NULL, 1 },
     { "europe", "Europa (PAL)", "Europe (PAL)", "Inglés", "English",
       "fedbc1c6576a7163303eb9ea79a70cd83fcff2e369995329413fc5fe06ba7e55", "4156000F", 4714496u,
       NULL, "europe",
-      { "Europe (PAL)", "Europa (PAL)", "Europa (PAL)" }, { "Anglais", "Englisch", "Inglese" } },
+      { "Europe (PAL)", "Europa (PAL)", "Europa (PAL)" }, { "Anglais", "Englisch", "Inglese" }, NULL, 1 },
     { "spain", "España (PAL)", "Spain (PAL)", "Español", "Spanish",
       "1876dad88e70597fad75a8fb95599ae07e7c84a9f5a657dcd30be0b1bbc20cd2", "45410022", 4714496u,
-      NULL, "spain",
-      { "Espagne (PAL)", "Spanien (PAL)", "Spagna (PAL)" }, { "Espagnol", "Spanisch", "Spagnolo" } },
+      "obiwan-claude-completo-9", "spain",
+      { "Espagne (PAL)", "Spanien (PAL)", "Spagna (PAL)" }, { "Espagnol", "Spanisch", "Spagnolo" }, "usa", 5 },
 };
 #define AJ_NED ((int)(sizeof aj_ediciones / sizeof aj_ediciones[0]))
 
@@ -495,14 +504,16 @@ static const AjEdicion *aj_edicion(const char *id)
 static int aj_sha256_archivo(const wchar_t *ruta, char hex[65], unsigned long long *tam)
 {
     BCRYPT_ALG_HANDLE alg = NULL; BCRYPT_HASH_HANDLE h = NULL;
-    HANDLE f; static unsigned char buf[1 << 20]; unsigned char md[32];
+    HANDLE f; unsigned char buf[64 << 10], md[32];
     DWORD n; int ok = 0, i; unsigned long long t = 0;
     f = CreateFileW(ruta, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
     if (f == INVALID_HANDLE_VALUE) return 0;
     if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) == 0 &&
         BCryptCreateHash(alg, &h, NULL, 0, NULL, 0, 0) == 0) {
         ok = 1;
-        while (ReadFile(f, buf, sizeof buf, &n, NULL) && n) {
+        for (;;) {
+            if (!ReadFile(f, buf, sizeof buf, &n, NULL)) { ok = 0; break; }
+            if (!n) break;
             if (BCryptHashData(h, buf, n, 0) != 0) { ok = 0; break; }
             t += n;
         }
@@ -525,6 +536,27 @@ static const AjEdicion *aj_edicion_xbe(const wchar_t *xbe, char hex[65])
     for (i = 0; i < AJ_NED; i++)
         if (!strcmp(hex, aj_ediciones[i].sha256) && t == aj_ediciones[i].size) return &aj_ediciones[i];
     return NULL;
+}
+
+/* Busca los datos por edición, incluyendo la carpeta de reserva del
+ * importador cuando Windows protege el directorio del programa. */
+static int aj_datos_edicion(const wchar_t *base, const wchar_t *dev, const char *id,
+                           wchar_t *dir, size_t count)
+{
+    wchar_t xbe[MAX_PATH];
+    const wchar_t *roots[] = { base, dev };
+    const wchar_t *patterns[] = { L"%ls\\private\\game\\%hs", L"%ls\\game\\%hs" };
+    for (size_t i = 0; i < ARRAYSIZE(roots); i++) {
+        DWORD attrs;
+        if (_snwprintf_s(dir, count, _TRUNCATE, patterns[i], roots[i], id) < 0 ||
+            _snwprintf_s(xbe, MAX_PATH, _TRUNCATE, L"%ls\\default.xbe", dir) < 0)
+            continue;
+        attrs = GetFileAttributesW(xbe);
+        if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+            return 1;
+    }
+    dir[0] = 0;
+    return 0;
 }
 
 /* ---------------- configuracion en memoria ---------------- */

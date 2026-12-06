@@ -122,6 +122,26 @@ static size_t read_opening_script(const wchar_t *path, char *bytes, size_t capac
     return got;
 }
 
+/* The DVD's snapshot directory also has writable cache markers on Z:.
+ * Create this title-specific directory ahead of its first audio copy. */
+static void prepare_snapshot_cache(void)
+{
+    WCHAR path[MAX_PATH];
+    if (!xbox_translate_path("\\Device\\Harddisk0\\Partition5\\snapshot", path, MAX_PATH))
+        return;
+    if (CreateDirectoryW(path, NULL)) {
+        fprintf(stderr, "[LOAD] created Z:\\snapshot for audio cache markers\n");
+    } else {
+        DWORD error = GetLastError();
+        if (error == ERROR_ALREADY_EXISTS) {
+            DWORD attr = GetFileAttributesW(path);
+            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
+                return;
+        }
+        fprintf(stderr, "[LOAD] Z:\\snapshot unavailable (Win32 %lu)\n", (unsigned long)error);
+    }
+}
+
 static int opening_has_destination(void)
 {
     wchar_t path[MAX_PATH];
@@ -344,7 +364,10 @@ static int guest_main(void) {
     nv2a_pb_set_semaphore_pointer(g_ed->d3d_device + 0x3F0u);
     xbox_kernel_init();xbox_path_init(game_dir,save_dir);xbox_kernel_bridge_init();
 #ifdef _WIN32
-    if (!init_only) prepare_opening_script();
+    if (!init_only) {
+        prepare_snapshot_cache();
+        prepare_opening_script();
+    }
 #endif
     /* D3D's two-entry swap throttle compares submitted (+0x2B60) against
      * GPU-completed (+0x2518) on the device pointer at 0x00379C30. The

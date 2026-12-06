@@ -212,12 +212,12 @@ void xbox_precise_wait_until(LONGLONG deadline)
             timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                            TIMER_MODIFY_STATE | SYNCHRONIZE);
     }
+    const LONGLONG margin = frequency.QuadPart * 120 / 1000000;
     for (;;) {
         QueryPerformanceCounter(&now);
         LONGLONG left = deadline - now.QuadPart;
         if (left <= 0) return;
         if (timer) {
-            LONGLONG margin = frequency.QuadPart * 120 / 1000000;
             if (left > margin) {
                 LARGE_INTEGER relative;
                 relative.QuadPart = -(left - margin) * 10000000 / frequency.QuadPart;
@@ -228,8 +228,11 @@ void xbox_precise_wait_until(LONGLONG deadline)
                     timer = NULL;
                 }
             }
-        } else if (left * 1000 / frequency.QuadPart > 2) {
-            Sleep(1);
+        } else if (left > margin) {
+            /* Un Sleep(1) puede durar un tick completo. Deja correr
+             * otros hilos y reserva la espera activa para el final. */
+            if (left > frequency.QuadPart / 50) Sleep(1);
+            else SwitchToThread();
             continue;
         }
         YieldProcessor();

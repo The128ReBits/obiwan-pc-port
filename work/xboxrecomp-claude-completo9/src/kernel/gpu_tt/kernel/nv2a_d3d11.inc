@@ -5228,7 +5228,9 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
     int inspect = frame == g_inspect_frame;
     int movie = xbox_MoviePlaying();
     int crawl = xbox_opening_crawl != 0;
-    int wide = g_aspect > 1.34f && g_frame_3d && !movie && !crawl && g_ws_cam_tick != 0;
+    extern volatile int xbox_frontend_hint;
+    int menu2d = !movie && (crawl || xbox_frontend_hint == 1 || !g_frame_3d);
+    int wide = g_aspect > 1.34f && !menu2d && !movie && g_ws_cam_tick != 0;
     gpu_mb_flush();
     hud_frame_end();   /* this frame's HUD pieces, grouped (hud_wide_x) */
     g_dialogue_hud = 0;
@@ -5398,10 +5400,9 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
          * Each player chooses; off is the console's shape. */
         static int menus_wide = -1;
         float a, ww = (float)g_sc_w, wh = (float)g_sc_h, pw, ph;
-        extern volatile int xbox_frontend_hint;
         if (menus_wide < 0) { const char *e = getenv("RECOMP_MENU_STRETCH"); menus_wide = e && e[0] == '1'; }
         int legacy_wide = 0;
-        if (!movie && !wide && !crawl && g_frame_3d && g_aspect > 1.34f) {
+        if (!movie && !wide && !menu2d && g_aspect > 1.34f) {
             static int camera_off = -1;
             if (camera_off < 0) {
                 const char *camera = getenv("RECOMP_FIX_PANORAMICA");
@@ -5409,8 +5410,10 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
             }
             legacy_wide = camera_off;
         }
-        a = (wide || legacy_wide || (!movie && menus_wide)) ? g_aspect : 4.0f / 3.0f;
-        float mz = menu_fill_zoom((!g_frame_3d || xbox_frontend_hint == 1) && !movie && !crawl);
+        a = (wide || legacy_wide || (menu2d && menus_wide)) ? g_aspect : 4.0f / 3.0f;
+        /* Los menús en 4:3 conservan el encuadre completo, incluso si
+         * el usuario estira el juego en 3D o cambia la forma de ventana. */
+        float mz = menu_fill_zoom(menu2d && menus_wide && !crawl);
         /* 2026-11-29 (Codex completo-9): record how the presenter classified the intro and HUD. */
         int present_diag = 0;
         if (inspect) {
@@ -5456,7 +5459,7 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
             if (tn.QuadPart - tq.QuadPart >= tf.QuadPart / 60) { s_texc_frame++; tq = tn; }   /* (1.9.5: 16 ms, was 8) */
         }
         if (g_stretch_on < 0) g_stretch_on = xbox_GfxGet(GFX_STRETCH);
-        if (g_stretch_on) { pw = ww; ph = wh; }
+        if (g_stretch_on && (!menu2d || menus_wide)) { pw = ww; ph = wh; }
         else if (ww / wh > a) { ph = wh; pw = wh * a; }
         else { pw = ww; ph = ww / a; }
         pw *= mz; ph *= mz;
@@ -5466,7 +5469,7 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
             vp.TopLeftX + pw < ww || vp.TopLeftY + ph < wh)
             ID3D11DeviceContext_ClearRenderTargetView(g_ctx, g_sc_rtv, black);
         vp.Width = pw; vp.Height = ph; vp.MinDepth = 0; vp.MaxDepth = 1;
-        if (g_menu_adapt && !wide && !legacy_wide && !movie && !menus_wide && !g_stretch_on)
+        if (g_menu_adapt && menu2d && !crawl && !menus_wide)
             menu_full_width = fminf(ww, ph * g_aspect);
         if (present_diag)
             fprintf(stderr, "  [FPRES] frame %u viewport %g,%g %gx%g client %gx%g stretch %d\n",

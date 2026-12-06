@@ -61,8 +61,8 @@ static void sesion_adjuntar(HWND host, HWND view)
     g_sesion.view = view;
     SetPropW(host, OBIWAN_HOST_PID_PROP, (HANDLE)(UINT_PTR)pid);
     ventana_ajustar_vista(host, view);
-    if (g_menu) PostMessageW(view, OBIWAN_HOST_PAUSE, 1, 0);
-    else if (GetForegroundWindow() == host) PostMessageW(view, OBIWAN_HOST_FOCUS, 0, 0);
+    /* La nueva vista pudo arrancar mientras cambiaba el estado del menú. */
+    PostMessageW(view, OBIWAN_HOST_PAUSE, (WPARAM)g_menu, 0);
 }
 
 static void sesion_detener(void)
@@ -171,6 +171,7 @@ static void sesion_menu_abrir(void)
     }
     g_menu_ultimo = GetTickCount64();
     g_menu = 1;
+    g_menu_tecla = sesion_tecla_menu();
     g_menu_pad_listo = 0;
     g_menu_rep = 0;
     sesion_controles(SW_SHOW);

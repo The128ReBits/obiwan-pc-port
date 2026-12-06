@@ -1812,6 +1812,8 @@ static void bridge_ExQueryNonVolatileSetting(void)
     g_eax = (uint32_t)st;
 }
 
+int xbox_RecompFix(const char *name);
+
 /* A quick reboot into the title's own image: the console reboots, keeps the
  * launch data page and boots default.xbe again, which reads it. Obi-Wan
  * changes level this way -- NextLevel writes the level into the launch data,
@@ -1906,6 +1908,7 @@ static void title_relaunch(uint32_t page, const char *path)
     if (ready) {
         HANDLE wait_for[] = { ready, pi.hProcess };
         DWORD result, error = 0;
+        ULONGLONG began = GetTickCount64();
         BOOL foreground_granted;
         SetEnvironmentVariableA(XBOX_RELAUNCH_WINDOW_ENV, NULL);
         foreground_granted = AllowSetForegroundWindow(pi.dwProcessId);
@@ -1927,14 +1930,16 @@ static void title_relaunch(uint32_t page, const char *path)
         }
         CloseHandle(ready);
         if (result == WAIT_OBJECT_0)
-            fprintf(stderr, "  [HANDOFF] child ready; old window exiting\n");
+            fprintf(stderr, "  [HANDOFF] child ready after %llu ms; old window exiting\n",
+                    (unsigned long long)(GetTickCount64() - began));
         else if (result == WAIT_OBJECT_0 + 1) {
             /* The launcher can see our exit last. Preserve a boot failure. */
             if (!GetExitCodeProcess(pi.hProcess, &exit_code)) exit_code = 1;
             fprintf(stderr, "  [HANDOFF] child exited before readiness (code %lu)\n",
                     (unsigned long)exit_code);
         } else if (result == WAIT_TIMEOUT)
-            fprintf(stderr, "  [HANDOFF] wait timed out; old window exiting\n");
+            fprintf(stderr, "  [HANDOFF] wait timed out after %llu ms; old window exiting\n",
+                    (unsigned long long)(GetTickCount64() - began));
         else
             fprintf(stderr, "  [HANDOFF] start/wait failed (error %lu)\n", (unsigned long)error);
         fflush(stderr);

@@ -569,6 +569,33 @@ static void fb_toggle_fullscreen(HWND h)
     }
 }
 
+static void fb_sync_host_pause(HWND hwnd)
+{
+    if (!s_fb_host || s_fb_retiring ||
+        (DWORD)(UINT_PTR)GetPropW(s_fb_host, OBIWAN_HOST_PID_PROP) != GetCurrentProcessId())
+        return;
+
+    if (GetPropW(s_fb_host, OBIWAN_HOST_PAUSE_PROP)) {
+        if (s_menu_paused) return;
+        InterlockedExchange(&s_menu_paused, 1);
+        xbox_InputKeysClear();
+        mkb_update_capture(hwnd, 0);
+        if (GetCapture() == hwnd) ReleaseCapture();
+        ShowWindow(hwnd, SW_HIDE);
+        if (s_relaunch_stage != FB_RELAUNCH_IDLE)
+            fb_relaunch_finish(hwnd, "vista lista con el menú abierto", 1);
+    } else if (s_menu_paused || s_relaunch_stage >= FB_RELAUNCH_VISIBLE) {
+        if (s_menu_paused || !IsWindowVisible(hwnd)) {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            if (GetForegroundWindow() == s_fb_host) SetFocus(hwnd);
+        }
+        if (s_menu_paused) {
+            InterlockedExchange(&s_menu_paused, 0);
+            WakeByAddressAll((PVOID)&s_menu_paused);
+        }
+    }
+}
+
 static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == OBIWAN_HOST_STOP && s_fb_host) m = WM_CLOSE;
@@ -579,20 +606,11 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     if (m == OBIWAN_HOST_PAUSE && s_fb_host) {
-        if (w && GetPropW(s_fb_host, OBIWAN_HOST_PAUSE_PROP)) {
-            InterlockedExchange(&s_menu_paused, 1);
-            xbox_InputKeysClear();
-            mkb_update_capture(h, 0);
-            if (GetCapture() == h) ReleaseCapture();
-            ShowWindow(h, SW_HIDE);
-            if (s_relaunch_stage != FB_RELAUNCH_IDLE)
-                fb_relaunch_finish(h, "vista lista con el menú abierto", 1);
-        } else if (!w && !GetPropW(s_fb_host, OBIWAN_HOST_PAUSE_PROP)) {
-            ShowWindow(h, SW_SHOWNOACTIVATE);
-            if (GetForegroundWindow() == s_fb_host) SetFocus(h);
-            InterlockedExchange(&s_menu_paused, 0);
-            WakeByAddressAll((PVOID)&s_menu_paused);
-        }
+        /* El mensaje solo despierta a la vista. La propiedad es la
+         * petición vigente incluso si se cruzan dos mensajes o un relevo. */
+        fb_sync_host_pause(h);
+        if (!s_menu_paused && GetForegroundWindow() == s_fb_host && IsWindowVisible(h))
+            SetFocus(h);
         return 0;
     }
     if (m == OBIWAN_HOST_FOCUS && s_fb_host && !s_menu_paused && GetForegroundWindow() == s_fb_host) {
@@ -1105,6 +1123,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
             TranslateMessage(&msg);
             DispatchMessageA(&msg);
         }
+        fb_sync_host_pause(hwnd);
         if (s_relaunch_stage != FB_RELAUNCH_IDLE &&
             GetTickCount64() - s_relaunch_in.tick >= XBOX_RELAUNCH_HANDOFF_TIMEOUT_MS) {
             if (IsWindowVisible(hwnd) || fb_relaunch_show(hwnd))
@@ -1128,7 +1147,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
         if (s_fb_retiring) {
             if (!s_fb_gpu && s_rgb && (s_present_idx >= 0 || (s_fb_va && s_fb_pitch)))
                 fb_show(hwnd, hdc, &bi, 1);
-            Sleep(16);
+            MsgWaitForMultipleObjectsEx(0, NULL, 16, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             continue;
         }
         if (s_fb_gpu) {
@@ -1194,7 +1213,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
             }
         }
         if (!paced)
-            Sleep(16);                  /* D3D11's Present waited for vsync */
+            MsgWaitForMultipleObjectsEx(0, NULL, 16, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     }
 
     mkb_update_capture(hwnd, 0);

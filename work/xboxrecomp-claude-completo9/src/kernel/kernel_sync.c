@@ -30,25 +30,24 @@ static DWORD xbox_nt_timeout_to_ms(PLARGE_INTEGER Timeout)
     if (!Timeout)
         return INFINITE;
 
-    if (Timeout->QuadPart == 0)
-        return 0;
-
-    if (Timeout->QuadPart < 0) {
-        /* Relative: negative 100ns units */
-        LONGLONG relative_100ns = -Timeout->QuadPart;
-        DWORD ms = (DWORD)(relative_100ns / 10000);
-        if (ms == 0 && relative_100ns > 0)
-            ms = 1;
-        return ms;
+    LONGLONG requested = Timeout->QuadPart;
+    ULONGLONG ticks;
+    if (requested <= 0) {
+        /* La magnitud sin signo también admite INT64_MIN. Cero sondea. */
+        ticks = 0ull - (ULONGLONG)requested;
+    } else {
+        FILETIME ft;
+        ULARGE_INTEGER now;
+        GetSystemTimeAsFileTime(&ft);
+        now.LowPart = ft.dwLowDateTime;
+        now.HighPart = ft.dwHighDateTime;
+        if ((ULONGLONG)requested <= now.QuadPart) return 0;
+        ticks = (ULONGLONG)requested - now.QuadPart;
     }
 
-    /* Absolute: compute delta from now */
-    LARGE_INTEGER now;
-    GetSystemTimeAsFileTime((LPFILETIME)&now);
-    LONGLONG diff = Timeout->QuadPart - now.QuadPart;
-    if (diff <= 0)
-        return 0;
-    return (DWORD)(diff / 10000);
+    /* Redondea hacia arriba y reserva INFINITE para el puntero nulo. */
+    ULONGLONG ms = ticks / 10000 + (ticks % 10000 != 0);
+    return ms >= INFINITE ? INFINITE - 1 : (DWORD)ms;
 }
 
 /* ============================================================================

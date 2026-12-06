@@ -686,7 +686,10 @@ static void rehacer_todo(void)
     colocar();
     actualizar_sucio();
     rehacer_pagina(1);
-    RedrawWindow(g_main, NULL, NULL, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
+    /* Repinta solo los controles del configurador. La vista del juego
+     * pertenece a otro proceso y actualiza su ventana por su cuenta. */
+    RedrawWindow(g_main, NULL, NULL, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_NOCHILDREN);
+    InvalidateRect(g_nav, NULL, TRUE);
 }
 
 static void dibujar_nav(const DRAWITEMSTRUCT *di)
@@ -788,6 +791,17 @@ static LRESULT CALLBACK principal_proc(HWND h, UINT m, WPARAM w, LPARAM l)
             ventana_pantalla_completa(&g_sesion);
             return 0;
         }
+        /* Si el foco sigue en el anfitrión tras Alt+Tab o un relevo,
+         * conserva la primera pulsación mientras la vista recupera el foco. */
+        if (m == WM_KEYDOWN && !g_menu && g_sesion.view && GetForegroundWindow() == h) {
+            PostMessageW(g_sesion.view, OBIWAN_HOST_FOCUS, 0, 0);
+            PostMessageW(g_sesion.view, m, w, l);
+            return 0;
+        }
+        break;
+    case WM_KEYUP:
+        if (!g_menu && g_sesion.view && GetForegroundWindow() == h)
+            PostMessageW(g_sesion.view, m, w, l);
         break;
 #endif
     case WM_ERASEBKGND: return 1;

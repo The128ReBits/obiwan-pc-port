@@ -6,6 +6,9 @@
 
 #include <stdint.h>
 
+#define APU_STEREO_CHANNELS 2
+#define APU_SURROUND_CHANNELS 6
+
 /* The device backend behind these functions: XAudio2 on Windows
  * (apu_xaudio2.c), SDL2 on POSIX hosts (apu_sdl2.c). Same contract. */
 #if defined(_WIN32)
@@ -26,7 +29,10 @@ int xa2_is_active(void);
 void xa2_pause_output(int paused);
 #endif
 
-/* Submit interleaved stereo 16-bit samples. Returns 1 if accepted. */
+/* Channels expected by the active backend. SDL2 and waveOut use stereo. */
+int xa2_output_channels(void);
+
+/* Submit interleaved 16-bit frames in the backend format. */
 int xa2_submit_samples(const int16_t *samples, int num_samples);
 
 /* Get the preferred buffer size in samples. */

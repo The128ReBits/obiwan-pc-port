@@ -112,7 +112,7 @@ typedef struct {
     FILE *dump;
 } StreamStat;
 static StreamStat s_ss[MCPX_HW_MAX_VOICES];
-static volatile uint8_t s_ss_wait[MCPX_HW_MAX_VOICES]; /* empty SSL notified */
+static volatile LONG s_ss_notified[MCPX_HW_MAX_VOICES]; /* bit por cada SSL */
 static int s_ss_on = -1;            /* 0 off, 1 lines, 2 lines + dump */
 static int s_ss_fix = -1;
 static volatile LONG s_ss_seq;
@@ -134,6 +134,16 @@ static int ss_fix_on(void)
     if (s_ss_fix < 0)
         s_ss_fix = xbox_RecompFix("STREAM_STALE");
     return s_ss_fix;
+}
+
+/* Las voces persistentes ya esperan. Extenderlo a voces finitas
+ * debe ser opcional para poder comprobar los finales de cinemática. */
+static int ss_wait_on_empty(void)
+{
+    static int enabled = -1;
+    if (enabled < 0)
+        enabled = apu_env_on("RECOMP_APU_STREAM_WAIT");
+    return enabled;
 }
 
 /* Claude completo-4 (2026-11-05), RECOMP_FIX_LAST_SAMPLE. The fetch loop in
@@ -194,7 +204,7 @@ static int ss_on(void)
 static void ss_voice_on(MCPXAPUState *d, uint16_t v, uint32_t fmt)
 {
     StreamStat *s = &s_ss[v];
-    s_ss_wait[v] = 0;
+    InterlockedExchange(&s_ss_notified[v], 0);
     if (!(fmt & NV_PAVS_VOICE_CFG_FMT_DATA_TYPE) || s_ss_on <= 0)
         return;
     LONG seq = InterlockedIncrement(&s_ss_seq);
@@ -243,10 +253,11 @@ static void ss_segfmt(uint16_t v, uint32_t seg_offset, uint32_t seg_length,
 }
 
 /* Title's thread, SSL_A / SSL_B written. */
-static void ss_ssl_loaded(uint16_t v, int ssl)
+static void ss_ssl_loaded(uint16_t v, int ssl, uint8_t count)
 {
     StreamStat *s = &s_ss[v];
-    s_ss_wait[v] = 0;
+    if (!count) return;
+    InterlockedAnd(&s_ss_notified[v], ~(1L << ssl));
     if (s_ss_on <= 0)
         return;
     InterlockedExchange(&s->loaded[ssl], 1);
@@ -447,7 +458,7 @@ static void ss_finalize(void)
             fclose(s_ss[v].dump);
     }
     memset((void *)s_ss, 0, sizeof(s_ss));
-    memset((void *)s_ss_wait, 0, sizeof(s_ss_wait));
+    memset((void *)s_ss_notified, 0, sizeof(s_ss_notified));
     s_ss_on = -1;
     s_ss_frames = 0;
 }
@@ -873,7 +884,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
             GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_BASE);
         d->vp.ssl[current_voice].count[ssl] =
             (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_COUNT);
-        ss_ssl_loaded((uint16_t)current_voice, ssl);    /* completo-3 */
+        ss_ssl_loaded((uint16_t)current_voice, ssl, d->vp.ssl[current_voice].count[ssl]);
         break;
     }
     case NV1BA0_PIO_SET_VOICE_SSL_B: {
@@ -884,7 +895,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
             GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_BASE);
         d->vp.ssl[current_voice].count[ssl] =
             (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_COUNT);
-        ss_ssl_loaded((uint16_t)current_voice, ssl);    /* completo-3 */
+        ss_ssl_loaded((uint16_t)current_voice, ssl, d->vp.ssl[current_voice].count[ssl]);
         break;
     }
 
@@ -1581,20 +1592,16 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
             voice_set_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_OFFSET,
                            NV_PAVS_VOICE_PAR_OFFSET_CBO, 0);
             d->vp.ssl[v].ssl_seg = 0;
-            if (!persist) {
-                ss_note_end((uint16_t)v, 0);                /* completo-3 */
-                d->vp.ssl[v].ssl_index = 0;
+            if (!persist && !ss_wait_on_empty()) {
+                ss_note_end((uint16_t)v, 0);
+                /* La notificación de fin corresponde al SSL vacío actual. */
                 voice_off(d, (uint16_t)v);
+                d->vp.ssl[v].ssl_index = 0;
             } else {
-                /* RECOMP_FIX_STREAM_STALE: the empty SSL is notified once
-                 * per wait (s_ss_wait clears when the title loads an SSL),
-                 * not at every fetch of every frame. */
-                if (!ss_fix_on() || !s_ss_wait[v])
-                    set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE +
-                                      d->vp.ssl[v].ssl_index,
+                LONG bit = 1L << ssl_index;
+                if (!ss_fix_on() || !(InterlockedOr(&s_ss_notified[v], bit) & bit))
+                    set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE + ssl_index,
                                       NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
-                if (ss_fix_on())
-                    s_ss_wait[v] = 1;
                 ss_starve((uint16_t)v);
             }
             return -1;
@@ -1749,8 +1756,10 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                  * empty until the title loads it again. Zeroed before its
                  * DONE is notified, so a load the title makes on that DONE
                  * is never overwritten. */
-                if (ss_fix_on())
+                if (ss_fix_on()) {
                     d->vp.ssl[v].count[ssl_index] = 0;
+                    InterlockedOr(&s_ss_notified[v], 1L << ssl_index);
+                }
                 ss_switch((uint16_t)v, ssl_index, next_index);
                 d->vp.ssl[v].ssl_index = next_index;
                 d->vp.ssl[v].ssl_seg = 0;
@@ -1825,16 +1834,19 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
     if (!(rate > 0.0f)) rate = 1.0f;
     step = 1.0f / rate;
 
-    if (!f->rs_have) {
-        got = voice_fetch_contiguous(d, v, src, 2);
-        /* A first fetch that gets one sample returns no output and drops
-         * that sample: the next call fetches two afresh. A voice whose
-         * stream starts one sample at a time loses its first sample. */
-        if (got < 2) return got < 0 ? got : 0;
-        f->rs_last[0] = src[0][0]; f->rs_last[1] = src[0][1];
-        f->rs_next[0] = src[1][0]; f->rs_next[1] = src[1][1];
+    if (f->rs_have < 2) {
+        int wanted = 2 - f->rs_have;
+        got = voice_fetch_contiguous(d, v, src, wanted);
+        if (got <= 0) return got;
+        if (!f->rs_have) {
+            f->rs_last[0] = src[0][0];
+            f->rs_last[1] = src[0][1];
+        }
+        f->rs_have += got;
+        if (f->rs_have < 2) return 0;
+        f->rs_next[0] = src[got - 1][0];
+        f->rs_next[1] = src[got - 1][1];
         f->rs_pos = 0.0f;
-        f->rs_have = 1;
     }
 
     /* Source samples the next requested_num outputs will step past, exactly:
@@ -2303,7 +2315,7 @@ void mcpx_apu_vp_reset(MCPXAPUState *d)
     for (int v = 0; v < MCPX_HW_MAX_VOICES; v++) {      /* completo-3 */
         s_ss[v].loaded[0] = s_ss[v].loaded[1] = 0;
         s_ss[v].done_us[0] = s_ss[v].done_us[1] = 0;
-        s_ss_wait[v] = 0;
+        InterlockedExchange(&s_ss_notified[v], 0);
     }
     memset(d->vp.hrtf_submix, 0, sizeof(d->vp.hrtf_submix));
     memset(d->vp.submix_headroom, 0, sizeof(d->vp.submix_headroom));

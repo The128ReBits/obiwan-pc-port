@@ -823,15 +823,22 @@ static void hs_submit(int n, int ok, int q)
     }
 }
 
-/* Saturating add of a 16-bit stereo block into another. */
-static void mix_into(int16_t dst[][2], const int16_t src[][2], int n)
+static int16_t clip_pcm(int sample)
 {
-    for (int i = 0; i < n; i++) {
-        for (int c = 0; c < 2; c++) {
-            int32_t v = (int32_t)dst[i][c] + src[i][c];
-            if (v > 32767)  v = 32767;
-            if (v < -32768) v = -32768;
-            dst[i][c] = (int16_t)v;
+    if (sample > 32767) return 32767;
+    if (sample < -32768) return -32768;
+    return (int16_t)sample;
+}
+
+static void downmix_stereo(const int16_t src[][APU_SURROUND_CHANNELS],
+                           int16_t dest[][APU_STEREO_CHANNELS])
+{
+    for (int i = 0; i < MIXER_FRAME_SAMPLES; i++) {
+        /* 23170 / 32768 is 1/sqrt(2). Center and LFE go to both sides. */
+        int shared = (src[i][2] + src[i][3]) * 23170 / 32768;
+        for (int c = 0; c < APU_STEREO_CHANNELS; c++) {
+            int back = src[i][4 + c] * 23170 / 32768;
+            dest[i][c] = clip_pcm(src[i][c] + shared + back);
         }
     }
 }
@@ -883,7 +890,8 @@ static void waveout_submit(MCPXAPUState *d, const int16_t period[][2])
  * rendered a whole device buffer (1024 samples) per 256-sample period. */
 void mcpx_apu_monitor_frame(MCPXAPUState *d)
 {
-    int16_t period[MIXER_FRAME_SAMPLES][2];
+    int16_t period[MIXER_FRAME_SAMPLES][APU_SURROUND_CHANNELS];
+    int16_t stereo[MIXER_FRAME_SAMPLES][APU_STEREO_CHANNELS];
     int16_t extra[MIXER_FRAME_SAMPLES][2];
 
     if ((d->ep_frame_div + 1) % 8) {
@@ -910,25 +918,29 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
             }
         }
         mixer_render(extra, MIXER_FRAME_SAMPLES);
-        mix_into(period, (const int16_t (*)[2])extra, MIXER_FRAME_SAMPLES);
+        for (int i = 0; i < MIXER_FRAME_SAMPLES; i++)
+            for (int c = 0; c < APU_STEREO_CHANNELS; c++)
+                period[i][c] = clip_pcm(period[i][c] + extra[i][c]);
     }
 
-    /* A period dropped while pacing is stalled never reaches the device,
-     * so it stays out of the dump too. */
-    if (!(xa2_is_active() && d->pace_stalled))
-        apu_wav_write((const int16_t *)period, MIXER_FRAME_SAMPLES);
+    int active = xa2_is_active();
+    int surround = active && xa2_output_channels() == APU_SURROUND_CHANNELS;
+    if (active && d->pace_stalled) return;
 
-    if (xa2_is_active()) {
-        if (!d->pace_stalled) {
-            int q = hs_poll();
-            hs_submit(MIXER_FRAME_SAMPLES,
-                      xa2_submit_samples((const int16_t *)period,
-                                         MIXER_FRAME_SAMPLES), q);
-        }
-        return;
+    /* Keep the existing stereo WAV tap and waveOut fallback. */
+    int wav = apu_wav_is_open();
+    if (!surround || wav)
+        downmix_stereo((const int16_t (*)[APU_SURROUND_CHANNELS])period, stereo);
+    if (wav)
+        apu_wav_write(&stereo[0][0], MIXER_FRAME_SAMPLES);
+    if (active) {
+        int q = hs_poll();
+        const int16_t *output = surround ? &period[0][0] : &stereo[0][0];
+        hs_submit(MIXER_FRAME_SAMPLES,
+                  xa2_submit_samples(output, MIXER_FRAME_SAMPLES), q);
+    } else if (g_waveout.initialized) {
+        waveout_submit(d, (const int16_t (*)[2])stereo);
     }
-    if (g_waveout.initialized)
-        waveout_submit(d, (const int16_t (*)[2])period);
 }
 
 /* ============================================================
@@ -1247,6 +1259,7 @@ static void *mcpx_apu_frame_thread(void *arg)
         if (xbox_HostMenuFrameParked()) {
             if (!menu_paused) {
                 xa2_pause_output(1);
+                if (g_waveout.initialized) waveOutPause(g_waveout.hwo);
                 menu_paused = 1;
             }
             qemu_mutex_unlock(&d->lock);
@@ -1257,6 +1270,7 @@ static void *mcpx_apu_frame_thread(void *arg)
         if (menu_paused) {
             hs_rebase();
             xa2_pause_output(0);
+            if (g_waveout.initialized) waveOutRestart(g_waveout.hwo);
             menu_paused = 0;
         }
 #endif

@@ -24,6 +24,7 @@
 #include "apu_shim.h"
 #include "apu_regs.h"
 #include "apu_debug.h"
+#include "apu_xaudio2.h"
 
 /* ============================================================
  * DSP CPU registers
@@ -384,7 +385,7 @@ typedef struct MCPXAPUVoiceFilter {
      * samples the output sits between, the output's position in [0,1)
      * between them, and whether they have been fetched yet. */
     float rs_last[2], rs_next[2], rs_pos;
-    int   rs_have;
+    int   rs_have; /* muestras iniciales guardadas: 0, 1 o 2 */
     sv_filter svf[2];
     HrtfFilter hrtf;
     float gain_prev[8];     /* each bin's gain at the end of the last frame */
@@ -520,7 +521,7 @@ struct MCPXAPUState {
 
     struct {
         McpxApuDebugMonitorPoint point;
-        int16_t frame_buf[256][2];
+        int16_t frame_buf[256][APU_SURROUND_CHANNELS];
         void *stream; /* SDL_AudioStream* - stubbed */
         int queued_bytes_low, queued_bytes_high;
     } monitor;

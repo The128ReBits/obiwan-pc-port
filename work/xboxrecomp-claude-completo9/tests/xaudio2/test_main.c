@@ -19,7 +19,10 @@ static IXAudio2SourceVoice source;
 static IXAudio2MasteringVoiceVtbl master_vtable;
 static IXAudio2SourceVoiceVtbl source_vtable;
 static const BYTE *queued[8];
-static BYTE snapshots[8][4096 * 4];
+static BYTE snapshots[8][4096 * 12];
+static UINT32 device_channels = 2;
+static DWORD device_mask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+static WAVEFORMATEXTENSIBLE source_format;
 static UINT32 queued_bytes[8], queue_count;
 static UINT32 max_queue = 3;   /* the buffer count the backend was given */
 
@@ -45,10 +48,30 @@ static HRESULT fake_master(IXAudio2MasteringVoice **out)
     return master_result;
 }
 
-static HRESULT fake_source(IXAudio2SourceVoice **out)
+static HRESULT fake_source(IXAudio2SourceVoice **out, const WAVEFORMATEX *format)
 {
-    if (SUCCEEDED(source_result)) *out = &source;
+    if (SUCCEEDED(source_result)) {
+        CHECK(format->wFormatTag == WAVE_FORMAT_EXTENSIBLE);
+        CHECK(format->cbSize == sizeof(source_format) - sizeof(*format));
+        memcpy(&source_format, format, sizeof(source_format));
+        *out = &source;
+    }
     return source_result;
+}
+
+static void STDMETHODCALLTYPE device_details(IXAudio2MasteringVoice *voice,
+                                             XAUDIO2_VOICE_DETAILS *details)
+{
+    CHECK(voice == &master);
+    memset(details, 0, sizeof(*details));
+    details->InputChannels = device_channels;
+}
+
+static HRESULT STDMETHODCALLTYPE device_channel_mask(IXAudio2MasteringVoice *voice, DWORD *mask)
+{
+    CHECK(voice == &master);
+    *mask = device_mask;
+    return S_OK;
 }
 
 static void STDMETHODCALLTYPE destroy_master(IXAudio2MasteringVoice *voice)
@@ -96,7 +119,7 @@ static HRESULT fake_submit(const XAUDIO2_BUFFER *buffer)
 #undef IXAudio2_CreateMasteringVoice
 #define IXAudio2_CreateMasteringVoice(engine, out, ...) fake_master(out)
 #undef IXAudio2_CreateSourceVoice
-#define IXAudio2_CreateSourceVoice(engine, out, ...) fake_source(out)
+#define IXAudio2_CreateSourceVoice(engine, out, format, ...) fake_source(out, format)
 #undef IXAudio2_Release
 #define IXAudio2_Release(...) ((void)++releases)
 #undef IXAudio2SourceVoice_Start
@@ -154,6 +177,8 @@ static void check_init_failures(HRESULT com_hr)
 
 int main(void)
 {
+    master_vtable.GetVoiceDetails = device_details;
+    master_vtable.GetChannelMask = device_channel_mask;
     master_vtable.DestroyVoice = destroy_master;
     source_vtable.DestroyVoice = destroy_source;
     master.lpVtbl = &master_vtable;
@@ -162,6 +187,25 @@ int main(void)
      * defaults and the override are checked at the end. */
     put_env("RECOMP_AUDIO_BUF_SAMPLES=1024");
     put_env("RECOMP_AUDIO_BUF_COUNT=3");
+    put_env("RECOMP_AUDIO_LAYOUT=");
+    reset();
+    device_channels = 6;
+    device_mask = KSAUDIO_SPEAKER_5POINT1;
+    CHECK(xa2_init() == 1 && xa2_output_channels() == 6);
+    CHECK(source_format.dwChannelMask == KSAUDIO_SPEAKER_5POINT1);
+    CHECK(source_format.Format.nBlockAlign == 12);
+    static int16_t surround_samples[1024][6];
+    CHECK(xa2_submit_samples(&surround_samples[0][0], 1024) == 1);
+    CHECK(queue_count == 1 && queued_bytes[0] == sizeof(surround_samples));
+    xa2_shutdown();
+    reset();
+    put_env("RECOMP_AUDIO_LAYOUT=estereo");
+    CHECK(xa2_init() == 1 && xa2_output_channels() == 2);
+    CHECK(source_format.dwChannelMask == KSAUDIO_SPEAKER_STEREO);
+    xa2_shutdown();
+    put_env("RECOMP_AUDIO_LAYOUT=");
+    device_channels = 2;
+    device_mask = KSAUDIO_SPEAKER_STEREO;
     check_init_failures(S_OK);
     check_init_failures(S_FALSE);
     check_init_failures(RPC_E_CHANGED_MODE);

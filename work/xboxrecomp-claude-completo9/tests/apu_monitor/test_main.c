@@ -38,6 +38,10 @@ static int      dev_seq_errors;
 int  xa2_init(void)          { return 1; }
 void xa2_shutdown(void)      {}
 int  xa2_is_active(void)     { return 1; }
+int  xa2_output_channels(void) { return APU_STEREO_CHANNELS; }
+#ifdef _WIN32
+void xa2_pause_output(int paused) { (void)paused; }
+#endif
 int  xa2_get_buffer_size(void) { return 512; }
 int  xa2_get_buffer_count(void) { return 4; }
 unsigned xa2_underruns(void) { return 0; }

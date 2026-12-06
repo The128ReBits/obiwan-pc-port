@@ -71,6 +71,21 @@ int main(void)
              "which is the behaviour this change replaces.");
     }
 
+    /* Voices authored in the center must never appear on just the left.
+     * Check the independent speaker lanes and clamping before downmix. */
+    memset(mixbins, 0, sizeof(mixbins));
+    mixbins[0][0] = 0.125f;
+    mixbins[2][0] = 0.25f;
+    mixbins[3][0] = -0.5f;
+    mixbins[4][0] = 0.5f;
+    mixbins[8][0] = 1.0f;
+    mcpx_apu_dsp_frame(d, mixbins);
+    const int16_t *pcm = d->monitor.frame_buf[0];
+    int ok = pcm[0] == 4095 && pcm[1] == 0 &&
+             pcm[2] == (expect_heard ? 8191 : 0) &&
+             pcm[3] == (expect_heard ? -16383 : 0) &&
+             pcm[4] == (expect_heard ? 32767 : 0) && pcm[5] == 0;
+    if (!ok) fprintf(stderr, "FAIL: speaker routing or clipping\n");
     free(d);
-    return 0;
+    return ok ? 0 : 1;
 }

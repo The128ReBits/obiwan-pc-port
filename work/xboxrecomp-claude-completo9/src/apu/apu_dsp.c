@@ -8,7 +8,7 @@
  * For initial audio, we bypass the DSP entirely:
  * - VP mixbins are passed directly to the EP output
  * - GP effects processing is skipped
- * - The EP just copies mixbin 0/1 (front L/R) to the monitor buffer
+ * - Speaker mixbins go to their matching PCM channels
  *
  * This gives us basic voice playback without effects. The DSP can be
  * connected later for reverb, EQ, and other processing.
@@ -99,11 +99,7 @@ static void dsp_ack_init(void)
                 s_dsp_ack_count, s_dsp_ack[0]);
 }
 
-/* SUM EVERY MIXBIN THE GUEST ROUTED TO, NOT JUST THE FIRST TWO.
- *
- * Default ON. RECOMP_APU_MIXDOWN_ALL=0 restores the previous two-bin read,
- * because this changes audible output for every title and an escape hatch
- * costs one branch. */
+/* RECOMP_APU_MIXDOWN_ALL=0 limits output to the front two mixbins. */
 static int mcpx_apu_mixdown_all(void)
 {
     static int on = -1;
@@ -229,76 +225,37 @@ void mcpx_apu_update_dsp_preference(MCPXAPUState *d)
     (void)d;
 }
 
+static int16_t pcm16(float sample)
+{
+    if (sample >= 1.0f) return 32767;
+    if (sample <= -1.0f) return -32768;
+    return (int16_t)(sample * 32767.0f);
+}
+
 void mcpx_apu_dsp_frame(MCPXAPUState *d,
                          float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
 {
-    /* Bypass DSP: take mixbin 0 (front-left) and mixbin 1 (front-right)
-     * and write them directly to the monitor frame buffer as the final
-     * EP output.
-     *
-     * The Xbox DirectSound typically routes:
-     *   Mixbin 0 = Front Left
-     *   Mixbin 1 = Front Right
-     *   Mixbin 2 = Center (often unused in stereo)
-     *   Mixbin 3 = LFE
-     *   Mixbin 4-5 = Rear L/R
-     *
-     * For stereo output, bins 0 and 1 are what we want.
-     */
-
     int off = (d->ep_frame_div % 8) * NUM_SAMPLES_PER_FRAME;
+    int all = mcpx_apu_mixdown_all();
 
     if (d->monitor.point != MCPX_APU_DEBUG_MON_VP) {
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-            /* Bins 2..31 used to be computed and then dropped on the floor.
-             * On hardware the GP and EP mix the submixes down; here they are
-             * stubs, so thirty of thirty-two bins were discarded every frame
-             * with no counter anywhere to say so.
-             *
-             * Measured on Jet Set Radio Future, one 200 s gameplay run, with
-             * a positive control moving beside it:
-             *
-             *     [APU-BIN] 2D heard=557466 lost=0
-             *               3D heard=0      lost=377768
-             *               lost by bin: 6,7,8,9,10
-             *
-             * 557,466 music voice-frames heard and none lost; 377,768 effect
-             * voice-frames produced correctly and thrown away. The title's 3D
-             * positional voices -- its sound effects -- are routed to bins 6
-             * to 10 by the guest's own V0BIN..V3BIN, and music on 2D voices
-             * lands in bins 0 and 1, which is why the music was always
-             * audible and no effect ever was. Every instrument upstream of
-             * this line read healthy.
-             *
-             * Gating the HRTF submix override was tried first and did not fix
-             * it, so the defect is the width of this mixdown and nothing else.
-             *
-             * Even bins left, odd bins right, which preserves the stereo
-             * pairing the guest set up -- bins 6/7 and 8/9 arrive with matched
-             * counts. This is not what a real EP does; it is the cheapest
-             * mixdown that stops discarding audio. */
-            float left, right;
-            if (mcpx_apu_mixdown_all()) {
-                left = 0.0f;
-                right = 0.0f;
-                for (int b = 0; b < NUM_MIXBINS; ++b) {
-                    if (b & 1) right += mixbins[b][i];
-                    else       left  += mixbins[b][i];
-                }
-            } else {
-                left = mixbins[0][i];
-                right = mixbins[1][i];
+            int16_t *dst = d->monitor.frame_buf[off + i];
+            /* Xbox speaker bins and WAVEFORMATEXTENSIBLE use FL, FR, FC,
+             * LFE, BL, BR. Route the XTLK pairs into front/back and retain
+             * effect sends quietly while the GP remains a stub. */
+            float effects = 0.0f;
+            if (all) {
+                for (int b = 10; b < NUM_MIXBINS; ++b)
+                    effects += mixbins[b][i];
+                effects *= 0.25f;
             }
-            /* Clamp to [-1, 1] range */
-            if (left > 1.0f) left = 1.0f;
-            if (left < -1.0f) left = -1.0f;
-            if (right > 1.0f) right = 1.0f;
-            if (right < -1.0f) right = -1.0f;
-
-            /* Convert to 16-bit and write (not accumulate) into frame buffer.
-             * Each of the 8 sub-frames writes its own 32-sample slice. */
-            d->monitor.frame_buf[off + i][0] = (int16_t)(left * 32767.0f);
-            d->monitor.frame_buf[off + i][1] = (int16_t)(right * 32767.0f);
+            dst[0] = pcm16(mixbins[0][i] + (all ? mixbins[6][i] + effects : 0));
+            dst[1] = pcm16(mixbins[1][i] + (all ? mixbins[7][i] + effects : 0));
+            dst[2] = all ? pcm16(mixbins[2][i]) : 0;
+            dst[3] = all ? pcm16(mixbins[3][i]) : 0;
+            dst[4] = all ? pcm16(mixbins[4][i] + mixbins[8][i]) : 0;
+            dst[5] = all ? pcm16(mixbins[5][i] + mixbins[9][i]) : 0;
         }
     }
 

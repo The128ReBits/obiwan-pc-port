@@ -177,6 +177,11 @@ int xa2_submit_samples(const int16_t *samples, int num_samples)
     return 1;
 }
 
+int xa2_output_channels(void)
+{
+    return APU_STEREO_CHANNELS;
+}
+
 int xa2_get_buffer_size(void)
 {
     return g_buf_samples;

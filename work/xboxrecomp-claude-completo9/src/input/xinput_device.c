@@ -127,11 +127,11 @@ static DWORD g_last_packet[XBOX_MAX_CONTROLLERS] = { 0 };
 #if defined(XBOXRECOMP_SDL_PADS)
 /* Every other pad -- PlayStation, Switch, DirectInput pads -- through SDL2's
  * game controller layer and its mapping database. XInput keeps the Xbox
- * pads: SDL sees those as well, so it skips them by type here, and the
- * other pads take the ports XInput leaves empty, in the order they were
- * plugged in. RECOMP_SDL_PADS=0 turns this off. A gamecontrollerdb.txt
- * next to the exe adds mappings for pads SDL does not know; a pad without
- * one is named once on stderr so it can be added.
+ * pads. SDL drops Xbox-family duplicates when native XInput is present.
+ * When native XInput sees no pad, SDL can still use Xbox-family mappings.
+ * Other pads take the ports XInput leaves empty in connection order.
+ * RECOMP_SDL_PADS=0 disables this. A gamecontrollerdb.txt next to the
+ * executable adds mappings for devices that SDL does not recognise.
  *
  * Nothing calls xbox_InputInit, so SDL comes up on the first poll, and all
  * SDL calls go through one lock: the USB pad and the rumble path poll from
@@ -143,12 +143,12 @@ static DWORD g_sdl_packet[XBOX_MAX_CONTROLLERS];
 static DWORD g_sdl_scanned;                   /* GetTickCount of last scan */
 static SDL_JoystickID g_sdl_unmapped[16];     /* already named on stderr */
 static int g_sdl_nunmapped;
-static BOOL g_xinput_has[XBOX_MAX_CONTROLLERS];
+static volatile LONG g_xinput_slots;
+static int g_sdl_native_seen;
 
-static int sdl_is_xinput_pad(int index)
+static int sdl_is_xbox_family(SDL_GameControllerType type)
 {
-    SDL_GameControllerType t = SDL_GameControllerTypeForIndex(index);
-    return t == SDL_CONTROLLER_TYPE_XBOX360 || t == SDL_CONTROLLER_TYPE_XBOXONE;
+    return type == SDL_CONTROLLER_TYPE_XBOX360 || type == SDL_CONTROLLER_TYPE_XBOXONE;
 }
 
 static int sdl_is_open(SDL_JoystickID id)
@@ -182,13 +182,15 @@ static void sdl_name_unmapped(int index)
 static void sdl_pads_scan(void)
 {
     int kept = 0, n;
+    g_sdl_native_seen = g_xinput_slots != 0;
 
     for (int s = 0; s < XBOX_MAX_CONTROLLERS; s++) {
         SDL_GameController *c = g_sdl_pads[s];
         g_sdl_pads[s] = NULL;
         if (!c)
             continue;
-        if (SDL_GameControllerGetAttached(c)) {
+        if (SDL_GameControllerGetAttached(c) &&
+            (!g_sdl_native_seen || !sdl_is_xbox_family(SDL_GameControllerGetType(c)))) {
             g_sdl_pads[kept++] = c;
         } else {
             fprintf(stderr, "[INPUT] mando generico desconectado\n");
@@ -198,7 +200,8 @@ static void sdl_pads_scan(void)
 
     n = SDL_NumJoysticks();
     for (int i = 0; i < n && kept < XBOX_MAX_CONTROLLERS; i++) {
-        if (sdl_is_xinput_pad(i) || sdl_is_open(SDL_JoystickGetDeviceInstanceID(i)))
+        if ((g_sdl_native_seen && sdl_is_xbox_family(SDL_GameControllerTypeForIndex(i))) ||
+            sdl_is_open(SDL_JoystickGetDeviceInstanceID(i)))
             continue;
         if (!SDL_IsGameController(i)) {
             sdl_name_unmapped(i);
@@ -267,10 +270,10 @@ static int sdl_pads_up(void)
  * lower ports XInput left empty. */
 static SDL_GameController *sdl_pad_for_port(DWORD dwPort, DWORD *slot)
 {
-    DWORD k = 0;
+    DWORD k = 0, native = (DWORD)g_xinput_slots;
 
     for (DWORD j = 0; j < dwPort; j++)
-        if (!g_xinput_has[j])
+        if (!(native & (1u << j)))
             k++;
     *slot = k;
     return k < XBOX_MAX_CONTROLLERS ? g_sdl_pads[k] : NULL;
@@ -279,7 +282,8 @@ static SDL_GameController *sdl_pad_for_port(DWORD dwPort, DWORD *slot)
 static void sdl_pads_refresh(void)
 {
     SDL_GameControllerUpdate();
-    if (GetTickCount() - g_sdl_scanned >= 1000) sdl_pads_scan();
+    if (g_sdl_native_seen != (g_xinput_slots != 0) || GetTickCount() - g_sdl_scanned >= 1000)
+        sdl_pads_scan();
 }
 
 static int sdl_pads_get_state(DWORD dwPort, XBOX_INPUT_STATE *pState)
@@ -332,13 +336,17 @@ static int sdl_pads_present(DWORD dwPort)
 
 int xbox_InputMenuRead(WORD *buttons)
 {
+    DWORD native = 0;
     memset(buttons, 0, 2 * XBOX_MAX_CONTROLLERS * sizeof buttons[0]);
     for (DWORD i = 0; i < XBOX_MAX_CONTROLLERS; ++i) {
         XINPUT_STATE state;
-        if (XInputGetState(i, &state) == ERROR_SUCCESS)
+        if (XInputGetState(i, &state) == ERROR_SUCCESS) {
+            native |= 1u << i;
             buttons[i] = state.Gamepad.wButtons;
+        }
     }
 #if defined(XBOXRECOMP_SDL_PADS)
+    if ((DWORD)g_xinput_slots != native) InterlockedExchange(&g_xinput_slots, (LONG)native);
     /* El hilo de la ventana debe poder atender mensajes aunque el invitado
      * esté consultando o enumerando dispositivos en este momento. */
     if (!TryAcquireSRWLockExclusive(&g_sdl_lock)) return 0;
@@ -365,6 +373,8 @@ int xbox_InputMenuRead(WORD *buttons)
         }
     }
     ReleaseSRWLockExclusive(&g_sdl_lock);
+#else
+    (void)native;
 #endif
     return 1;
 }
@@ -516,7 +526,12 @@ static DWORD input_get_state(DWORD dwPort, XBOX_INPUT_STATE *pState)
 
     result = XInputGetState(dwPort, &xi_state);
 #if defined(XBOXRECOMP_SDL_PADS)
-    g_xinput_has[dwPort] = (result == ERROR_SUCCESS);
+    LONG bit = 1L << dwPort;
+    if (result == ERROR_SUCCESS) {
+        if (!(g_xinput_slots & bit)) InterlockedOr(&g_xinput_slots, bit);
+    } else if (g_xinput_slots & bit) {
+        InterlockedAnd(&g_xinput_slots, ~bit);
+    }
     if (result != ERROR_SUCCESS && sdl_pads_get_state(dwPort, pState)) {
         g_controller_connected[dwPort] = TRUE;
         pad_adjust(&pState->Gamepad);
@@ -592,8 +607,10 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
     xi_vib.wLeftMotorSpeed = pVibration->wLeftMotorSpeed;
     xi_vib.wRightMotorSpeed = pVibration->wRightMotorSpeed;
 #if defined(XBOXRECOMP_SDL_PADS)
-    if (!g_xinput_has[dwPort])
-        return sdl_pads_set_state(dwPort, pVibration);
+    if (!(g_xinput_slots & (1L << dwPort))) {
+        DWORD rc = sdl_pads_set_state(dwPort, pVibration);
+        if (rc == ERROR_SUCCESS) return rc;
+    }
 #endif
     return XInputSetState(dwPort, &xi_vib);
 }

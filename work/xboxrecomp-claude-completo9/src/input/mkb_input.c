@@ -30,6 +30,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 
 #include "mkb_input.h"
+#include "keyboard.h"
 
 #include <windows.h>
 #include "../video/fb_host_window.h"
@@ -352,10 +353,12 @@ static BOOL CALLBACK mkb_init(PINIT_ONCE once, PVOID param, PVOID *context)
                 s_mouse_bound |= 1u << s_key[i];
         s_fix_lr = xbox_RecompFix("MKB_LR");
         thread = CreateThread(NULL, 0, mkb_thread, NULL, 0, NULL);
-        if (thread) {
-            CloseHandle(thread);
-            *context = (PVOID)(UINT_PTR)4;
-        }
+        /* Port 0 remains available through ordinary window messages if
+         * Raw Input cannot start. The configured bindings still apply. */
+        *context = (PVOID)(UINT_PTR)4;
+        if (thread) CloseHandle(thread);
+        else fprintf(stderr, "  [MKB] Raw Input thread unavailable (%lu); using window keys\n",
+                     (unsigned long)GetLastError());
     }
     return TRUE;
 }
@@ -387,8 +390,8 @@ void mkb_update_capture(HWND view, int focused)
         ReleaseSRWLockExclusive(&s_raw_lock);
         return;
     }
-    if (!mkb_enabled() || !s_thread_up) return;
-    capture = focused && GetClientRect(view, &rect) && !IsRectEmpty(&rect) &&
+    if (!mkb_enabled()) return;
+    capture = s_thread_up && focused && GetClientRect(view, &rect) && !IsRectEmpty(&rect) &&
               ClientToScreen(view, &origin);
     if (capture) OffsetRect(&rect, origin.x, origin.y);
     AcquireSRWLockExclusive(&s_raw_lock);
@@ -445,39 +448,55 @@ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
     SHORT aim_x = 0, aim_y = 0, mov_x = 0, mov_y = 0;
     WORD b = 0;
     BYTE analog[8];
-    LONG dx, dy, wheel;
+    LONG dx = 0, dy = 0, wheel = 0;
     int any = 0, i;
-    ULONG keys[8];
+    ULONG keys[8], held = 0;
 
     if (!pState || dwPort != 0 || !mkb_enabled()) return 0;
     AcquireSRWLockExclusive(&s_raw_lock);
-    if (!s_capture) {
+    if (s_capture) {
+        dx = s_dx;
+        dy = s_dy;
+        wheel = s_wheel;
+        s_dx = s_dy = s_wheel = 0;
+        for (i = 0; i < 8; ++i) {
+            keys[i] = s_down[i] | s_pressed[i];
+            held |= keys[i];
+            s_pressed[i] = 0;
+        }
+        if (dx || dy) {
+            double ax = (double)dx / (double)s_cfg.full;
+            double ay = (s_cfg.invert_y ? (double)dy : -(double)dy) / (double)s_cfg.full;
+            mkb_aim_vector(ax, ay, &aim_x, &aim_y);
+            s_hold_x = aim_x;
+            s_hold_y = aim_y;
+            if (s_cfg.hold_ms) s_hold_until = GetTickCount64() + (ULONGLONG)s_cfg.hold_ms;
+        } else if (s_cfg.hold_ms && (s_hold_x || s_hold_y) && GetTickCount64() < s_hold_until) {
+            aim_x = s_hold_x;
+            aim_y = s_hold_y;
+        } else {
+            s_hold_x = s_hold_y = 0;
+        }
         ReleaseSRWLockExclusive(&s_raw_lock);
-        return 0;
-    }
-
-    dx = s_dx;
-    dy = s_dy;
-    wheel = s_wheel;
-    s_dx = s_dy = s_wheel = 0;
-    for (i = 0; i < 8; ++i) {
-        keys[i] = s_down[i] | s_pressed[i];
-        s_pressed[i] = 0;
-    }
-    if (dx || dy) {
-        double ax = (double)dx / (double)s_cfg.full;
-        double ay = (s_cfg.invert_y ? (double)dy : -(double)dy) / (double)s_cfg.full;
-        mkb_aim_vector(ax, ay, &aim_x, &aim_y);
-        s_hold_x = aim_x;
-        s_hold_y = aim_y;
-        if (s_cfg.hold_ms) s_hold_until = GetTickCount64() + (ULONGLONG)s_cfg.hold_ms;
-    } else if (s_cfg.hold_ms && (s_hold_x || s_hold_y) && GetTickCount64() < s_hold_until) {
-        aim_x = s_hold_x;
-        aim_y = s_hold_y;
     } else {
-        s_hold_x = s_hold_y = 0;
+        const int use_window_keys = !s_thread_up && s_focused && s_active;
+        ReleaseSRWLockExclusive(&s_raw_lock);
+        if (!use_window_keys) return 0;
+        memset(keys, 0, sizeof keys);
+        for (i = 0; i < MKK_COUNT; ++i) {
+            unsigned vk = s_key[i];
+            if (vk && xbox_FramebufferKeyDown(vk)) {
+                ULONG bit = 1u << (vk & 31);
+                keys[vk >> 5] |= bit;
+                held |= bit;
+            }
+        }
+        if (xbox_FramebufferKeyDown(VK_MBUTTON)) keys[0] |= 1u << VK_MBUTTON;
+        if (xbox_FramebufferKeyDown(VK_XBUTTON1)) keys[0] |= 1u << VK_XBUTTON1;
+        if (xbox_FramebufferKeyDown(VK_XBUTTON2)) keys[0] |= 1u << VK_XBUTTON2;
+        held |= keys[0];
     }
-    ReleaseSRWLockExclusive(&s_raw_lock);
+    if (!held && !wheel && !aim_x && !aim_y) return 0;
 
     memset(analog, 0, sizeof analog);
 

@@ -91,8 +91,10 @@ int nv2a_gpu_tt_active(void)
  * do before it -- send the draws it has gathered. */
 void nv2a_gpu_tt_note(uint32_t subch, uint32_t method, uint32_t param)
 {
-    if (pb_note_change1(subch, method, param))
+    if (pb_note_change1(subch, method, param)) {
+        PTF_WHY(PTF_NOTE);
         gpu_mb_flush();
+    }
 }
 
 extern int xbox_FramebufferTakeGpuInspect(void);
@@ -171,15 +173,21 @@ static void gpu_report_timing(void)
          * counters were gathered and never shown. ms per second, rdtsc calibrated against
          * the performance counter over the same second. */
         static unsigned long long tsc0;
+        static unsigned joined, sent;
         unsigned long long tsc = __rdtsc();
         if (g_pt_on > 0 && tsc0) {
             double f = (now.QuadPart - first.QuadPart) * ms_per_tick / (double)(tsc - tsc0);
-            fprintf(stderr, "  [PORTPERF-RT] ms/s: setup %.1f targets %.1f indices %.1f fetch %.1f raw %.1f vpconst %.1f stages %.1f (tex %.1f) submit %.1f batch %.1f flush %.1f consts %.1f inline %.1f; raw draws %u old draws %u\n",
-                    g_pt[PT_SETUP] * f, g_pt[PT_TARGETS] * f, g_pt[PT_WALK] * f, g_pt[PT_FETCH] * f, g_pt[PT_RAW] * f,
+            fprintf(stderr, "  [PORTPERF-RT] ms/s: setup %.1f targets %.1f index_map %.1f fetch %.1f transform %.1f raw %.1f vpconst %.1f stages %.1f (tex %.1f) submit %.1f batch %.1f flush %.1f consts %.1f inline %.1f index_packets %.1f; raw draws %u old draws %u; merged %u submissions %u\n",
+                    g_pt[PT_SETUP] * f, g_pt[PT_TARGETS] * f, g_pt[PT_WALK] * f, g_pt[PT_FETCH] * f, g_pt[PT_TRANSFORM] * f, g_pt[PT_RAW] * f,
                     g_pt[PT_VPC] * f, g_pt[PT_STAGES] * f, g_pt[PT_TEX] * f, g_pt[PT_SUBMIT] * f, g_pt[PT_BATCH] * f,
-                    g_pt[PT_FLUSH] * f, g_pt[PT_CONSTS] * f, g_pt[PT_INLINE] * f, g_pt_raw_n, g_pt_old_n);
+                    g_pt[PT_FLUSH] * f, g_pt[PT_CONSTS] * f, g_pt[PT_INLINE] * f, g_pt[PT_INDICES] * f,
+                    g_pt_raw_n, g_pt_old_n, g_mb_joined >= joined ? g_mb_joined - joined : g_mb_joined,
+                    g_mb_sent >= sent ? g_mb_sent - sent : g_mb_sent);
             memset(g_pt, 0, sizeof g_pt); g_pt_raw_n = g_pt_old_n = 0;
+            pt_why_report(stderr);
         }
+        joined = g_mb_joined;
+        sent = g_mb_sent;
         tsc0 = tsc;
     }
     first = now;
@@ -444,6 +452,561 @@ static void ft_frame(void)
     if ((now.QuadPart - ft_win_t.QuadPart) * ft_ms >= 10000.0) ft_summary(now);
 }
 
+/* ---------------------------------------------------------------------
+ * (Claude, 0.5.0) RECOMP_DIAG=1 (a measure, off by default; the launcher's
+ * "Jugar y medir" turns it on through RECOMP_MEDIR).
+ *
+ * Says, once a second, what is holding the frame rate. FRAMETIME and PORTPERF
+ * measure the render thread; what they cannot see is the rest: how busy the
+ * graphics card really is, the title's own threads, and where the frame waits.
+ * Here:
+ *   - the render thread adds each presented frame to a one-second window
+ *     (frame time, walk, frame limiter, Present, Map waits, vertex waits,
+ *     shader compiles);
+ *   - two GPU timestamps per frame (after Present, before the next Present)
+ *     and how many frames the GPU still has not finished, read without making
+ *     the driver flush;
+ *   - a thread of its own, once a second, reads every thread's CPU time
+ *     (GetThreadTimes), the process's and the machine's, and the video memory
+ *     in use, names the threads (xbox_DiagNameSelf, else the module they
+ *     started in), and writes one [DIAG] line with the verdict
+ *     (src/kernel/diag_veredicto.h). [DIAG-CFG] and [DIAG-ENV], once, say what
+ *     the frame is being drawn with.
+ * The launcher turns the lines into a report when the session ends
+ * (tools/obiwan_informe.h). Off: diag_frame and the two GPU hooks return at
+ * once, and no thread is started.
+ * --------------------------------------------------------------------- */
+#include <tlhelp32.h>
+#include "diag_veredicto.h"
+
+#define DG_MAXF 4096
+typedef struct DgWin {
+    unsigned frames, n, over33, over50, gpu_n, cola_n;
+    double walk, cap, pres, map, vwait, comp, gpu, cola, max;
+    float dt[DG_MAXF];
+} DgWin;
+static DgWin dg_acc;   /* this second so far, under dg_lock */
+static SRWLOCK dg_lock = SRWLOCK_INIT;
+static int dg_hz;           /* the monitor's refresh, from [DIAG-CFG] */
+static int dg_one_core;     /* the title's threads share one core */
+
+#define DG_NAMES 96
+static struct { volatile DWORD tid; char name[24]; } dg_names[DG_NAMES];
+static volatile LONG dg_names_n, dg_title_n;
+
+void xbox_DiagNameSelf(const char *name)
+{
+    LONG i;
+    char b[24];
+    if (!tt_diag_on()) return;
+    if (!name) { snprintf(b, sizeof b, "juego-%ld", InterlockedIncrement(&dg_title_n)); name = b; }
+    i = InterlockedIncrement(&dg_names_n) - 1;
+    if (i >= DG_NAMES) return;
+    snprintf(dg_names[i].name, sizeof dg_names[i].name, "%s", name);
+    MemoryBarrier();
+    dg_names[i].tid = GetCurrentThreadId();
+}
+
+/* GPU timestamps: a small ring, so the GPU may be a few frames behind. */
+#define DG_Q 8
+static ID3D11Query *dg_qd[DG_Q], *dg_q0[DG_Q], *dg_q1[DG_Q];
+static ID3D11Device *dg_qdev;
+static unsigned dg_qhead, dg_qtail;
+static int dg_qopen, dg_qbroken;
+
+static void dg_q_release(void)
+{
+    int i;
+    for (i = 0; i < DG_Q; i++) {
+        if (dg_qd[i]) ID3D11Query_Release(dg_qd[i]);
+        if (dg_q0[i]) ID3D11Query_Release(dg_q0[i]);
+        if (dg_q1[i]) ID3D11Query_Release(dg_q1[i]);
+        dg_qd[i] = dg_q0[i] = dg_q1[i] = NULL;
+    }
+    dg_qhead = dg_qtail = 0;
+    dg_qopen = 0;
+}
+
+static int dg_q_ready(void)
+{
+    if (!g_dev || !g_ctx || dg_qbroken) return 0;
+    if (dg_qdev != g_dev) {
+        D3D11_QUERY_DESC d;
+        int i, ok = 1;
+        dg_q_release();
+        dg_qdev = g_dev;
+        memset(&d, 0, sizeof d);
+        for (i = 0; i < DG_Q && ok; i++) {
+            d.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+            ok = SUCCEEDED(ID3D11Device_CreateQuery(g_dev, &d, &dg_qd[i]));
+            d.Query = D3D11_QUERY_TIMESTAMP;
+            ok = ok && SUCCEEDED(ID3D11Device_CreateQuery(g_dev, &d, &dg_q0[i]));
+            ok = ok && SUCCEEDED(ID3D11Device_CreateQuery(g_dev, &d, &dg_q1[i]));
+        }
+        if (!ok) {
+            fprintf(stderr, "  [DIAG] GPU timestamps not available: gpu= and cola= stay '-'\n");
+            dg_q_release();
+            dg_qbroken = 1;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* After Present: the next frame's first command. */
+static void diag_gpu_begin(void)
+{
+    unsigned s;
+    if (!tt_diag_on() || dg_qopen || !dg_q_ready()) return;
+    if (dg_qhead - dg_qtail >= DG_Q) return;   /* the GPU is DG_Q frames behind: skip one */
+    s = dg_qhead % DG_Q;
+    ID3D11DeviceContext_Begin(g_ctx, (ID3D11Asynchronous *)dg_qd[s]);
+    ID3D11DeviceContext_End(g_ctx, (ID3D11Asynchronous *)dg_q0[s]);
+    dg_qopen = 1;
+}
+
+/* Before the limiter and Present: the frame's last command, then whatever
+ * results are already in. DONOTFLUSH: reading them must not change what it
+ * measures. */
+static void diag_gpu_end(void)
+{
+    double span = 0;
+    unsigned got = 0, behind;
+    if (!tt_diag_on() || !dg_q_ready()) return;
+    if (dg_qopen) {
+        unsigned s = dg_qhead % DG_Q;
+        ID3D11DeviceContext_End(g_ctx, (ID3D11Asynchronous *)dg_q1[s]);
+        ID3D11DeviceContext_End(g_ctx, (ID3D11Asynchronous *)dg_qd[s]);
+        dg_qhead++;
+        dg_qopen = 0;
+    }
+    while (dg_qtail != dg_qhead) {
+        unsigned s = dg_qtail % DG_Q;
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
+        UINT64 t0 = 0, t1 = 0;
+        if (ID3D11DeviceContext_GetData(g_ctx, (ID3D11Asynchronous *)dg_qd[s], &dj, sizeof dj,
+                                        D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) break;
+        if (ID3D11DeviceContext_GetData(g_ctx, (ID3D11Asynchronous *)dg_q0[s], &t0, sizeof t0,
+                                        D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+            ID3D11DeviceContext_GetData(g_ctx, (ID3D11Asynchronous *)dg_q1[s], &t1, sizeof t1,
+                                        D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) break;
+        if (!dj.Disjoint && dj.Frequency && t1 >= t0) {
+            span += (double)(t1 - t0) * 1000.0 / (double)dj.Frequency;
+            got++;
+        }
+        dg_qtail++;
+    }
+    /* Frames older than the one just ended that the GPU has not finished. */
+    behind = dg_qhead - dg_qtail;
+    if (behind) behind--;
+    AcquireSRWLockExclusive(&dg_lock);
+    {
+        DgWin *w = &dg_acc;
+        w->gpu += span;
+        w->gpu_n += got;
+        w->cola += behind;
+        w->cola_n++;
+    }
+    ReleaseSRWLockExclusive(&dg_lock);
+}
+
+static void dg_utf8(const wchar_t *w, char *out, int n)
+{
+    if (!WideCharToMultiByte(CP_UTF8, 0, w, -1, out, n, NULL, NULL)) snprintf(out, (size_t)n, "?");
+    out[n - 1] = 0;
+}
+
+/* What the frame is drawn with, once. */
+static void diag_cfg(void)
+{
+    char gpu[160] = "?", mode[48] = "?";
+    unsigned long vram = 0, mw = 0, mh = 0, mhz = 0;
+    unsigned sw = 0, shh = 0;
+    SYSTEM_INFO si;
+    const char *fc = getenv("RECOMP_FRAME_CAP");
+    {
+        IDXGIDevice *dd = NULL;
+        IDXGIAdapter *ad = NULL;
+        DXGI_ADAPTER_DESC ds;
+        if (g_dev && SUCCEEDED(ID3D11Device_QueryInterface(g_dev, &IID_IDXGIDevice, (void **)&dd)) && dd) {
+            if (SUCCEEDED(IDXGIDevice_GetAdapter(dd, &ad)) && ad) {
+                if (SUCCEEDED(IDXGIAdapter_GetDesc(ad, &ds))) {
+                    dg_utf8(ds.Description, gpu, sizeof gpu);
+                    vram = (unsigned long)(ds.DedicatedVideoMemory >> 20);
+                }
+                IDXGIAdapter_Release(ad);
+            }
+            IDXGIDevice_Release(dd);
+        }
+    }
+    {
+        HWND h = g_sc_hwnd;
+        HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        MONITORINFOEXW mi;
+        DEVMODEW dm;
+        RECT wr = { 0 };
+        BOOL fs = FALSE;
+        memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi;
+        memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
+        if (GetMonitorInfoW(mon, (MONITORINFO *)&mi) &&
+            EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) {
+            mw = dm.dmPelsWidth; mh = dm.dmPelsHeight; mhz = dm.dmDisplayFrequency;
+        }
+        if (g_sc) IDXGISwapChain_GetFullscreenState(g_sc, &fs, NULL);
+        if (h) GetWindowRect(h, &wr);
+        snprintf(mode, sizeof mode, "%s",
+                 fs ? "exclusiva" :
+                 (h && wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top &&
+                  wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom &&
+                  !(GetWindowLongW(h, GWL_STYLE) & WS_CAPTION)) ? "sin-bordes" : "ventana");
+        if (g_sc) {
+            DXGI_SWAP_CHAIN_DESC sd;
+            if (SUCCEEDED(IDXGISwapChain_GetDesc(g_sc, &sd))) { sw = sd.BufferDesc.Width; shh = sd.BufferDesc.Height; }
+        }
+    }
+    {
+        const char *c = getenv("RECOMP_GUEST_CPUS"), *l = getenv("RECOMP_GUEST_LOCK");
+        dg_one_core = (c && c[0] && _stricmp(c, "all") != 0) || (l && l[0] == '1');
+    }
+    dg_hz = (int)mhz;
+    GetSystemInfo(&si);
+    fprintf(stderr, "  [DIAG-CFG] pid=%lu gpu=\"%s\" vram_mb=%lu interna=%ux%u msaa=%d aniso=%d escala=%.2f "
+                    "aspecto=%.3f vsync=%d tearing=%d tope_titulo=%d frame_cap=%s ventana=%s monitor=%lux%lu@%lu "
+                    "swap=%ux%u nucleos=%lu un_nucleo=%d dxvk=%d\n",
+            (unsigned long)GetCurrentProcessId(), gpu, vram, RSX_(640, 640, 480), RSY_(480, 640, 480), g_msaa,
+            g_aniso, xbox_GfxScaleF(), g_aspect, g_vsync_on > 0 ? 1 : 0, g_tear ? 1 : 0, xbox_frame_cap_hz,
+            fc ? fc : "-", mode, mw, mh, mhz, sw, shh, (unsigned long)si.dwNumberOfProcessors, dg_one_core,
+            s_d3d11_vulkan ? 1 : 0);
+    {   /* The settings as the launcher passed them. A value that looks like a
+         * folder is left out: the report is meant to be shared. */
+        wchar_t *env = GetEnvironmentStringsW(), *p;
+        char line[2048], item[160];
+        size_t k = 0;
+        line[0] = 0;
+        for (p = env; p && *p; p += wcslen(p) + 1) {
+            char v[128];
+            const wchar_t *eq;
+            int n;
+            if (wcsncmp(p, L"RECOMP_", 7) != 0 || !(eq = wcschr(p, L'='))) continue;
+            dg_utf8(eq + 1, v, sizeof v);
+            if (strchr(v, '\\') || strchr(v, '/') || strchr(v, ':')) snprintf(v, sizeof v, "<ruta>");
+            n = snprintf(item, sizeof item, " %.*ls=%s", (int)(eq - p - 7), p + 7, v);
+            if (n > 0 && k + (size_t)n < sizeof line) { memcpy(line + k, item, (size_t)n + 1); k += (size_t)n; }
+        }
+        if (env) FreeEnvironmentStringsW(env);
+        fprintf(stderr, "  [DIAG-ENV]%s\n", line);
+    }
+    fflush(stderr);
+}
+
+typedef struct DgThread {
+    DWORD tid;
+    HANDLE h;
+    unsigned long long cpu;   /* kernel + user, 100 ns */
+    int seen, fresh;
+    char fallback[40];
+    double pct;
+} DgThread;
+
+static void dg_thread_fallback_name(DgThread *t)
+{
+    typedef HRESULT (WINAPI *PFN_GTD)(HANDLE, PWSTR *);
+    typedef LONG (WINAPI *PFN_NQIT)(HANDLE, int, PVOID, ULONG, PULONG);
+    static PFN_GTD gtd;
+    static PFN_NQIT nqit;
+    static int loaded;
+    PWSTR desc = NULL;
+    void *start = NULL;
+    HMODULE mod = NULL;
+    if (!loaded) {
+        loaded = 1;
+        gtd = (PFN_GTD)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetThreadDescription");
+        nqit = (PFN_NQIT)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread");
+    }
+    snprintf(t->fallback, sizeof t->fallback, "hilo-%lu", (unsigned long)t->tid);
+    if (gtd && SUCCEEDED(gtd(t->h, &desc)) && desc) {
+        if (desc[0]) dg_utf8(desc, t->fallback, sizeof t->fallback);
+        LocalFree(desc);
+        if (strncmp(t->fallback, "hilo-", 5) != 0) return;
+    }
+    /* 9 = ThreadQuerySetWin32StartAddress: the module the thread started in */
+    if (nqit && nqit(t->h, 9, &start, sizeof start, NULL) == 0 && start &&
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)start, &mod) && mod) {
+        wchar_t path[MAX_PATH];
+        if (mod == GetModuleHandleW(NULL))
+            snprintf(t->fallback, sizeof t->fallback, "exe+%lx",
+                     (unsigned long)((uintptr_t)start - (uintptr_t)mod));
+        else if (GetModuleFileNameW(mod, path, MAX_PATH)) {
+            const wchar_t *b = wcsrchr(path, L'\\');
+            dg_utf8(b ? b + 1 : path, t->fallback, sizeof t->fallback);
+        }
+    }
+}
+
+static const char *dg_thread_name(const DgThread *t)
+{
+    LONG n = dg_names_n, i;
+    if (n > DG_NAMES) n = DG_NAMES;
+    for (i = n - 1; i >= 0; i--)
+        if (dg_names[i].tid == t->tid) return dg_names[i].name;
+    return t->fallback;
+}
+
+static unsigned long long dg_ft(FILETIME f) { return ((unsigned long long)f.dwHighDateTime << 32) | f.dwLowDateTime; }
+
+typedef struct { char name[40]; double pct; int n; } DgGroup;
+
+static int dg_group_cmp(const void *a, const void *b)
+{
+    double x = ((const DgGroup *)a)->pct, y = ((const DgGroup *)b)->pct;
+    return x > y ? -1 : x < y;
+}
+
+#define DG_MAXTH 512
+static DWORD WINAPI dg_thread(LPVOID unused)
+{
+    static DgThread th[DG_MAXTH];
+    static DgGroup grp[DG_MAXTH];
+    static float sorted[DG_MAXF];
+    static DgWin w;
+    int nth = 0;
+    LARGE_INTEGER hz, prev, now;
+    FILETIME a, b, k, u;
+    unsigned long long proc0 = 0, sidle0 = 0, sk0 = 0, su0 = 0;
+    long waits0 = xbox_GpuWaitCount();
+    uint32_t vbl0 = xbox_VblankCount();
+    long long gate0 = xbox_GateHeldTotalNs();
+    IDXGIAdapter3 *a3 = NULL;
+    ID3D11Device *a3_dev = NULL;
+    double t_total = 0;
+    (void)unused;
+    xbox_DiagNameSelf("diag");
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    QueryPerformanceFrequency(&hz);
+    QueryPerformanceCounter(&prev);
+    if (GetProcessTimes(GetCurrentProcess(), &a, &b, &k, &u)) proc0 = dg_ft(k) + dg_ft(u);
+    if (GetSystemTimes(&a, &k, &u)) { sidle0 = dg_ft(a); sk0 = dg_ft(k); su0 = dg_ft(u); }
+    for (;;) {
+        DiagSeg s;
+        double secs, frames;
+        int i, ng = 0;
+        char hilos[512], line[1400];
+        size_t hk = 0;
+        Sleep(1000);
+        QueryPerformanceCounter(&now);
+        secs = (double)(now.QuadPart - prev.QuadPart) / (double)hz.QuadPart;
+        prev = now;
+        if (secs <= 0) continue;
+        t_total += secs;
+        AcquireSRWLockExclusive(&dg_lock);
+        memcpy(&w, &dg_acc, sizeof w);
+        memset(&dg_acc, 0, sizeof dg_acc);
+        ReleaseSRWLockExclusive(&dg_lock);
+
+        diag_seg_vacio(&s);
+        s.t = t_total;
+        frames = w.frames;
+        s.fps = frames / secs;
+        if (w.n) {
+            memcpy(sorted, w.dt, w.n * sizeof sorted[0]);
+            qsort(sorted, w.n, sizeof sorted[0], ft_cmp);
+            s.p50 = ft_pct(sorted, w.n, 0.50);
+            s.p99 = ft_pct(sorted, w.n, 0.99);
+            s.max = w.max;
+            s.h33 = w.over33;
+            s.h50 = w.over50;
+        }
+        if (frames > 0) {
+            if (gpu_diag_timers()) {
+                s.walk = w.walk / frames;
+                s.cap = w.cap / frames;
+                s.pres = (w.pres - w.cap) / frames;
+                if (s.pres < 0) s.pres = 0;
+            }
+            if (tt_stall_trace_on()) {
+                s.map = w.map / frames;
+                s.vwait = w.vwait / frames;
+                s.comp = w.comp / frames;
+            }
+            if (w.gpu_n) s.gpu = w.gpu / w.gpu_n;
+            if (w.cola_n) s.cola = w.cola / w.cola_n;
+        }
+
+        /* every thread of the process, by CPU time over the second */
+        for (i = 0; i < nth; i++) th[i].seen = 0;
+        {
+            HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            THREADENTRY32 te;
+            DWORD pid = GetCurrentProcessId();
+            te.dwSize = sizeof te;
+            if (snap != INVALID_HANDLE_VALUE) {
+                if (Thread32First(snap, &te)) do {
+                    DgThread *t = NULL;
+                    if (te.th32OwnerProcessID != pid) continue;
+                    for (i = 0; i < nth; i++) if (th[i].tid == te.th32ThreadID) { t = &th[i]; break; }
+                    if (!t) {
+                        HANDLE h;
+                        if (nth >= DG_MAXTH) continue;
+                        h = OpenThread(THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
+                        if (!h) h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
+                        if (!h) continue;
+                        t = &th[nth++];
+                        memset(t, 0, sizeof *t);
+                        t->tid = te.th32ThreadID;
+                        t->h = h;
+                        t->fresh = 1;
+                        dg_thread_fallback_name(t);
+                    }
+                    t->seen = 1;
+                    t->pct = 0;
+                    if (GetThreadTimes(t->h, &a, &b, &k, &u)) {
+                        unsigned long long c = dg_ft(k) + dg_ft(u);
+                        /* a thread born this second counts from its start */
+                        t->pct = (double)(c - (t->fresh ? 0 : t->cpu)) / (secs * 1e7) * 100.0;
+                        t->cpu = c;
+                    }
+                    t->fresh = 0;
+                } while (Thread32Next(snap, &te));
+                CloseHandle(snap);
+            }
+        }
+        s.juego = s.juego_max = s.render = 0;
+        for (i = 0; i < nth; i++) {
+            const char *nm;
+            int g;
+            if (!th[i].seen) {   /* gone: forget it */
+                CloseHandle(th[i].h);
+                th[i] = th[--nth];
+                i--;
+                continue;
+            }
+            nm = dg_thread_name(&th[i]);
+            if (!strncmp(nm, "juego", 5)) {
+                s.juego += th[i].pct;
+                if (th[i].pct > s.juego_max) s.juego_max = th[i].pct;
+            }
+            if (!strcmp(nm, "render")) s.render += th[i].pct;
+            /* threads of the same name (a driver's pool) are one entry */
+            for (g = 0; g < ng; g++) if (!strcmp(grp[g].name, nm)) break;
+            if (g == ng) { snprintf(grp[ng].name, sizeof grp[ng].name, "%s", nm); grp[ng].pct = 0; grp[ng].n = 0; ng++; }
+            grp[g].pct += th[i].pct;
+            grp[g].n++;
+        }
+        qsort(grp, (size_t)ng, sizeof grp[0], dg_group_cmp);
+        hilos[0] = 0;
+        for (i = 0; i < ng && i < 10 && grp[i].pct >= 1.0; i++) {
+            int n = grp[i].n > 1
+                ? snprintf(hilos + hk, sizeof hilos - hk, "%s%s*%d %.0f", hk ? " " : "", grp[i].name, grp[i].n, grp[i].pct)
+                : snprintf(hilos + hk, sizeof hilos - hk, "%s%s %.0f", hk ? " " : "", grp[i].name, grp[i].pct);
+            if (n < 0 || (size_t)n >= sizeof hilos - hk) break;
+            hk += (size_t)n;
+        }
+        if (GetProcessTimes(GetCurrentProcess(), &a, &b, &k, &u)) {
+            unsigned long long c = dg_ft(k) + dg_ft(u);
+            s.proc = (double)(c - proc0) / (secs * 1e7) * 100.0;
+            proc0 = c;
+        }
+        if (GetSystemTimes(&a, &k, &u)) {   /* kernel time includes idle */
+            unsigned long long idle = dg_ft(a) - sidle0, tot = (dg_ft(k) - sk0) + (dg_ft(u) - su0);
+            if (tot) s.sis = (double)(tot - idle) / (double)tot * 100.0;
+            sidle0 = dg_ft(a); sk0 = dg_ft(k); su0 = dg_ft(u);
+        }
+        {
+            long wt = xbox_GpuWaitCount();
+            uint32_t vb = xbox_VblankCount();
+            long long gt = xbox_GateHeldTotalNs();
+            s.waits = (double)(wt - waits0) / secs;
+            s.vbl = (double)(uint32_t)(vb - vbl0) / secs;
+            if (gt >= 0 && gate0 >= 0) s.gate = (double)(gt - gate0) / 1e6 / secs;
+            waits0 = wt; vbl0 = vb; gate0 = gt;
+        }
+        {   /* video memory: local segment, use against the budget Windows gives the process */
+            ID3D11Device *dev = g_dev;
+            if (dev != a3_dev) {
+                IDXGIDevice *dd = NULL;
+                IDXGIAdapter *ad = NULL;
+                if (a3) { IDXGIAdapter3_Release(a3); a3 = NULL; }
+                a3_dev = dev;
+                if (dev && SUCCEEDED(ID3D11Device_QueryInterface(dev, &IID_IDXGIDevice, (void **)&dd)) && dd) {
+                    if (SUCCEEDED(IDXGIDevice_GetAdapter(dd, &ad)) && ad) {
+                        IDXGIAdapter_QueryInterface(ad, &IID_IDXGIAdapter3, (void **)&a3);
+                        IDXGIAdapter_Release(ad);
+                    }
+                    IDXGIDevice_Release(dd);
+                }
+            }
+            if (a3) {
+                DXGI_QUERY_VIDEO_MEMORY_INFO vm;
+                if (SUCCEEDED(IDXGIAdapter3_QueryVideoMemoryInfo(a3, 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vm))) {
+                    s.vram = (double)(vm.CurrentUsage >> 20);
+                    s.vram_max = (double)(vm.Budget >> 20);
+                }
+            }
+        }
+        {
+            const char *fc = getenv("RECOMP_FRAME_CAP");
+            int cap = fc && atoi(fc) > 0 ? atoi(fc) : xbox_frame_cap_hz;
+            s.vsync = g_vsync_on > 0 ? 1 : 0;
+            s.hz = dg_hz > 0 ? dg_hz : -1;
+            s.tope = cap > 0 ? cap : 0;
+            s.un_nucleo = dg_one_core;
+        }
+        diag_format(&s, hilos, line, sizeof line);
+        fprintf(stderr, "  [DIAG] %s\n", line);
+        fflush(stderr);
+    }
+}
+
+/* Each presented frame, on the render thread (before gpu_stall_frame clears
+ * the stall counters). */
+static void diag_frame(void)
+{
+    extern volatile long long g_perf_rt_ticks;
+    extern long long g_perf_rt_begin;
+    static LARGE_INTEGER prev;
+    static long long walk0, pres0, cap0;
+    static double ms;
+    LARGE_INTEGER now;
+    long long walk, pres, cap;
+    double dt;
+    if (!tt_diag_on()) return;
+    QueryPerformanceCounter(&now);
+    walk = g_perf_rt_ticks + (g_perf_rt_begin ? now.QuadPart - g_perf_rt_begin : 0);
+    pres = g_perf_present_ticks;
+    cap = g_perf_cap_ticks;
+    if (!prev.QuadPart) {
+        LARGE_INTEGER f;
+        HANDLE h;
+        QueryPerformanceFrequency(&f);
+        ms = 1000.0 / (double)f.QuadPart;
+        prev = now; walk0 = walk; pres0 = pres; cap0 = cap;
+        diag_cfg();
+        h = CreateThread(NULL, 0, dg_thread, NULL, 0, NULL);
+        if (h) CloseHandle(h);
+        else fprintf(stderr, "  [DIAG] could not start the measuring thread\n");
+        return;
+    }
+    dt = (double)(now.QuadPart - prev.QuadPart) * ms;
+    AcquireSRWLockExclusive(&dg_lock);
+    {
+        DgWin *w = &dg_acc;
+        w->frames++;
+        if (w->n < DG_MAXF) w->dt[w->n++] = (float)dt;
+        if (dt > 33.4) w->over33++;
+        if (dt > 50.0) w->over50++;
+        if (dt > w->max) w->max = dt;
+        w->walk += (double)(walk - walk0) * ms;
+        w->pres += (double)(pres - pres0) * ms;
+        w->cap += (double)(cap - cap0) * ms;
+        w->map += (double)g_stall_map_ticks * ms;
+        w->vwait += (double)g_stall_vertex_wait_ticks * ms;
+        w->comp += (double)s_stall_compile_ticks * ms;
+    }
+    ReleaseSRWLockExclusive(&dg_lock);
+    prev = now; walk0 = walk; pres0 = pres; cap0 = cap;
+}
+
 static uint32_t g_scanout_offset;
 
 /* The XDK's 0x300/0x304 handler sends this address to PCRTC_START.
@@ -488,11 +1051,36 @@ void nv2a_gpu_tt_present(void)
     unsigned frame = g_present_n;
     { extern void xbox_FpsClampOnFlip(void); xbox_FpsClampOnFlip(); }   /* (Claude completo-9) RECOMP_FPSCLAMP */
     obiwan_ShadowTraceFlip();   /* (Claude, Jin'ha 5 h) RECOMP_SHADOW_TRACE, game side: src/sombras.c */
+    /* (Claude, offline audit 2026-12-06) RECOMP_FIX_GPU_LOST_WINDOW (on; =0 off).
+     * nv2a_gpu_tt_active() decides once, so after the graphics device is lost
+     * mid-game (gpu_present: DEVICE_REMOVED -> s_gpu_mode 0) every flip still
+     * came here. gpu_present went on drawing and presenting on the removed
+     * device and logged the loss again every frame, and the frame the software
+     * renderer drew never reached the window: v0.16's hand-off at FLIP_STALL
+     * (nv2a_pb_exec.c) runs only when this renderer is off, and fb_present.c,
+     * no longer GPU-owned, fell back to reading the AvSetDisplayMode address on
+     * its own clock. Now the finished software frame goes to the window, as
+     * this renderer's own flip does without a device (gpu_tt nv2a_pb_exec.c,
+     * FLIP_STALL) (tests/perf_offline --lose-device). */
+    if (s_gpu_mode == 0) {
+        extern void xbox_FramebufferWindowPresent(uint32_t, uint32_t);
+        static int lost_window = -1;
+        if (lost_window < 0) lost_window = xbox_RecompFix("GPU_LOST_WINDOW");
+        if (lost_window) {
+            if (done && pitch) {
+                xbox_FramebufferWindowSet(base, pitch);
+                xbox_FramebufferWindowPresent(base, pitch);
+            }
+            return;
+        }
+    }
     if (prefer_color_draw < 0) prefer_color_draw = xbox_RecompFix("PRESENT_COLOR_DRAW");
     if (prefer_exact_view < 0) prefer_exact_view = xbox_RecompFix("PRESENT_EXACT_VIEW");
     if (prefer_scanout < 0) prefer_scanout = xbox_RecompFix("PRESENT_SCANOUT");
-    if (prefer_color_draw || (prefer_scanout && scanout))
+    if (prefer_color_draw || (prefer_scanout && scanout)) {
+        PTF_WHY(PTF_PRESENT);
         gpu_mb_flush(); /* Report the merged RGB writes after submission. */
+    }
     if (prefer_scanout && scanout) {
         view = gsurf_scanout_view(dma_resolve(scanout));
         if (view) {
@@ -534,6 +1122,7 @@ void nv2a_gpu_tt_present(void)
         d0 = s_gpu.draws;
     }
     if (g_present_n == frame) return;
+    diag_frame();   /* (Claude, 0.5.0) RECOMP_DIAG; before gpu_stall_frame clears the counters */
     gpu_stall_frame(frame);
     gpu_report_timing();
     if (ft_on()) ft_frame();

@@ -18,3 +18,13 @@ __pycache__/
 # Your extracted game and third-party sources stay local
 private/
 upstream/
+# Offline harness output
+.build/
+obj/
+# Offline audit: only notes, scripts and test sources are published.
+# Logs, backups, game-derived inventories and extracted data stay local.
+work/offline_audit/logs/
+work/offline_audit/backup*/
+work/offline_audit/ediciones/
+work/offline_audit/iso_reducidas/
+work/offline_audit/INVENTARIO_*

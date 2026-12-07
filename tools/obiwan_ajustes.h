@@ -84,13 +84,13 @@ static const AjDef aj_defs[] = {
   "Language of this window. The game's language depends on the edition.",
   "Español;English;Français;Deutsch;Italiano", "Español;English;Français;Deutsch;Italiano",
   NULL, "Idioma de la interfaz de Windows, o inglés si no está disponible." },
-{ "Language", "edicion", AJ_ELEGIR, "usa;europe;spain", "usa", NULL,
+{ "Language", "edicion", AJ_ELEGIR, "usa;europe;spain;france;germany;italy", "usa", NULL,
   "obiwan-claude-completo/src/main.c:156 (comprueba el SHA-256 del XBE contra obiwan_ediciones.h)", AJP_IDIOMA, 0,
   "Edición del juego", "Game edition",
-  "España usa voces y textos PAL con el ejecutable de EE. UU. Importa ambas ediciones.",
-  "Spain uses PAL voices and text with the USA executable. Import both editions.",
-  "EE. UU. (inglés);Europa (inglés, PAL);España (español, PAL)",
-  "USA (English);Europe (English, PAL);Spain (Spanish, PAL)", "usa",
+  "España, Francia, Alemania e Italia usan voces y textos PAL con el ejecutable de EE. UU. Importa esa edición y la de EE. UU.",
+  "Spain, France, Germany and Italy use PAL voices and text with the USA executable. Import that edition and the USA one.",
+  "EE. UU. (inglés);Europa (inglés, PAL);España (español, PAL);Francia (francés, PAL);Alemania (alemán, PAL);Italia (italiano, PAL)",
+  "USA (English);Europe (English, PAL);Spain (Spanish, PAL);France (French, PAL);Germany (German, PAL);Italy (Italian, PAL)", "usa",
   "EE. UU. es la edición base del port." },
 /* ---------------- [Display] ---------------- */
 { "Display", "modo", AJ_ELEGIR, "ventana;sin_bordes>RECOMP_FULLSCREEN=1", "ventana", NULL,
@@ -487,6 +487,21 @@ static const AjEdicion aj_ediciones[] = {
       "1876dad88e70597fad75a8fb95599ae07e7c84a9f5a657dcd30be0b1bbc20cd2", "45410022", 4714496u,
       "obiwan-claude-completo-9", "spain",
       { "Espagne (PAL)", "Spanien (PAL)", "Spagna (PAL)" }, { "Espagnol", "Spanisch", "Spagnolo" }, "usa", 5 },
+    /* Francia, Alemania e Italia: mismos formatos de datos que España (audio,
+     * bundles con contador, swf); se juegan con el código USA y su idioma Xbox.
+     * work/offline_audit/EDICIONES.md tiene la comparación con la USA. */
+    { "france", "Francia (PAL)", "France (PAL)", "Francés", "French",
+      "a40c76fbb5cc35d269c320536b56f0d9bcbf1de47dbd0fb6e732ba6af4bf24ae", "5553000F", 4714496u,
+      "obiwan-claude-completo-9", "france",
+      { "France (PAL)", "Frankreich (PAL)", "Francia (PAL)" }, { "Français", "Französisch", "Francese" }, "usa", 4 },
+    { "germany", "Alemania (PAL)", "Germany (PAL)", "Alemán", "German",
+      "d8f7f9bb52373d1501348d3ab348e77771980b5ac1290823c47c6122d32401a6", "45410022", 4714496u,
+      "obiwan-claude-completo-9", "germany",
+      { "Allemagne (PAL)", "Deutschland (PAL)", "Germania (PAL)" }, { "Allemand", "Deutsch", "Tedesco" }, "usa", 3 },
+    { "italy", "Italia (PAL)", "Italy (PAL)", "Italiano", "Italian",
+      "2c048fc5dc764a493c6380c94a1e37fccce8d467df120bd5c778ca77aec56387", "43540001", 4714496u,
+      "obiwan-claude-completo-9", "italy",
+      { "Italie (PAL)", "Italien (PAL)", "Italia (PAL)" }, { "Italien", "Italienisch", "Italiano" }, "usa", 6 },
 };
 #define AJ_NED ((int)(sizeof aj_ediciones / sizeof aj_ediciones[0]))
 

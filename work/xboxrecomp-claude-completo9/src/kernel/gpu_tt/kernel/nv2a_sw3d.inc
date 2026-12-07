@@ -33,7 +33,7 @@
 
 /* (1.9.5) Where the render thread's time goes, for the log's [PERFRT] line:
  * processor cycles (rdtsc, a few ns a reading) per phase of a draw. */
-enum { PT_SETUP, PT_WALK, PT_FETCH, PT_STAGES, PT_TEX, PT_SUBMIT, PT_BATCH, PT_RAW, PT_VPC, PT_TARGETS, PT_FLUSH, PT_CONSTS, PT_INLINE, PT_INDICES, PT_N };
+enum { PT_SETUP, PT_WALK, PT_FETCH, PT_STAGES, PT_TEX, PT_SUBMIT, PT_BATCH, PT_RAW, PT_VPC, PT_TARGETS, PT_FLUSH, PT_CONSTS, PT_INLINE, PT_INDICES, PT_TRANSFORM, PT_N };
 static unsigned long long g_pt[PT_N];
 static unsigned g_pt_raw_n, g_pt_old_n;
 /* (1.9.5) only when asked (RECOMP_PERFRT=1): reading the processor's clock
@@ -57,6 +57,9 @@ static uint32_t s_mlast[0x800], s_mseen[0x800 / 32];
 static uint32_t s_chg_n[3];   /* draws: nothing changed, only constants, more */
 static int s_vpc_dirty = 1;   /* (1.9.5) a vertex-program constant changed since they were last sent */
 static uint32_t s_vp_gen = 1; /* (1.9.5) bumped when the program, its start or the mode changes */
+/* (0.5.0) bumped by every write that changes a word of s_3d.prog; sw3d_method
+ * is its only writer. vp_decode compares it instead of the program. */
+static uint64_t s_vp_prog_wgen = 1;
 /* (1.9.5) which kinds of state changed since the textures and combiners were
  * last bound (gpu_bind_stages may then keep what it bound) */
 #define GRP_TEX   1u
@@ -274,8 +277,17 @@ static int sw3d_method(uint32_t method, uint32_t param)
     /* (Claude completo-9) Cache the immutable FF dependency predicate. */
     static int walk = -1;
     static uint8_t ff_dirty[0x800];
+    /* (Claude completo-9, offline audit) RECOMP_FIX_WALK_SW3D_SKIP: a method
+     * that reached `default:` once always will (every test below depends on
+     * the method alone and `default:` has no side effect), so it is
+     * remembered and skips the ~25 range tests next time -- the vertex-array
+     * offsets/formats and the BEGIN_END/texture methods of every draw.
+     * Methods returning 0 from their own case (0x020C) are never recorded. */
+    static int skip = -1;
+    static uint8_t not_mine[0x800];
     if (walk < 0) {
         uint32_t m;
+        skip = xbox_RecompFix("WALK_SW3D_SKIP");
         walk = xbox_RecompFix("WALK_FF_DIRTY");
         for (m = 0; m < 0x2000; m += 4)
             ff_dirty[m / 4] = (uint8_t)(m == 0x0298 || m == 0x0314 || m == 0x03B4 || m == 0x03BC ||
@@ -301,10 +313,12 @@ static int sw3d_method(uint32_t method, uint32_t param)
              (method >= 0x0A50 && method < 0x0A60) ||
              method == 0x02A0 || method == 0x02A4 || (method >= 0x09D0 && method < 0x09E0)))) s_ff_gpu_gen++;
         s_ffr[method / 4] = param;
+        if (not_mine[method / 4] && !(method & 3)) return 0;
     }
 
     if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM + 0x80) {
         if (s_3d.load_slot < VP_SLOTS) {
+            if (s_3d.prog[s_3d.load_slot][s_3d.load_word] != param) s_vp_prog_wgen++;
             s_3d.prog[s_3d.load_slot][s_3d.load_word] = param;
             if (++s_3d.load_word == 4) { s_3d.load_word = 0; s_3d.load_slot++; }
         }
@@ -385,7 +399,9 @@ static int sw3d_method(uint32_t method, uint32_t param)
     case 0x02A4: s_3d.fog_enable = param != 0; return 1;   /* FOG_ENABLE */
     case 0x029C: s_3d.fog_mode = param; return 1;          /* FOG_MODE */
     case 0x02A8: s_3d.fog_color = param; return 1;         /* FOG_COLOR (ABGR) */
-    default: return 0;
+    default:
+        if (skip > 0 && method < 0x2000 && !(method & 3)) not_mine[method / 4] = 1;
+        return 0;
     }
 }
 
@@ -554,6 +570,7 @@ static uint32_t s_vpd_src[VP_SLOTS][4];
 static uint32_t s_vpd_start = 0xFFFFFFFFu, s_vpd_len;
 static int s_vpd_cwrite;          /* the program writes constants: not thread-safe */
 static uint32_t s_vpd_rev = 1;
+static uint64_t s_vpd_wgen;       /* (0.5.0) s_vp_prog_wgen when s_vpd_src last matched */
 
 static void vp_dec_src(VpSrc *d, const uint32_t *t, uint32_t mux, uint32_t r, int neg,
                        uint32_t sx, uint32_t sy, uint32_t sz, uint32_t sw)
@@ -568,10 +585,21 @@ static void vp_dec_src(VpSrc *d, const uint32_t *t, uint32_t mux, uint32_t r, in
 static void vp_decode(void)
 {
     uint32_t pc, n = 0;
+    /* (0.5.0) RECOMP_FIX_VP_DECODE_GEN. Every draw compared the decoded
+     * program word for word with s_3d.prog, although almost no draw loads one.
+     * No word has changed since the last match while s_vp_prog_wgen still
+     * holds that match's value, so the compare would succeed: skip it. =0
+     * compares every draw again. */
+    static int gen_fix = -1;
+    if (gen_fix < 0) gen_fix = xbox_RecompFix("VP_DECODE_GEN");
     if (s_vpd_start == s_3d.start && s_vpd_len &&
-        s_3d.start + s_vpd_len <= VP_SLOTS &&
-        !memcmp(s_vpd_src, s_3d.prog[s_3d.start], s_vpd_len * 16))
-        return;
+        s_3d.start + s_vpd_len <= VP_SLOTS) {
+        if (gen_fix && s_vpd_wgen == s_vp_prog_wgen) return;
+        if (!memcmp(s_vpd_src, s_3d.prog[s_3d.start], s_vpd_len * 16)) {
+            s_vpd_wgen = s_vp_prog_wgen;
+            return;
+        }
+    }
     s_vpd_cwrite = 0;
     for (pc = s_3d.start; pc < VP_SLOTS; pc++, n++) {
         const uint32_t *t = s_3d.prog[pc];
@@ -593,6 +621,7 @@ static void vp_decode(void)
     }
     s_vpd_start = s_3d.start;
     s_vpd_len = n;
+    s_vpd_wgen = s_vp_prog_wgen;
     s_vpd_rev++;   /* (1.9.5) the decoded program changed (hwvp_lookup keys on this) */
 }
 

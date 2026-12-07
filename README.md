@@ -19,6 +19,11 @@ in combat. Measurements and notes are in `docs/` (Spanish).
 
 [![Star Wars: Obi-Wan native PC port 0.4.0 - stability test video](https://img.youtube.com/vi/vvkBOKREKyI/maxresdefault.jpg)](https://youtu.be/vvkBOKREKyI)
 
+**0.5.0** (pre-alpha): Spanish, French, German and Italian voices and text from your PAL ISO, 5.1 audio and centred
+cutscene voices, fixes for the reported music, freeze and widescreen menu bugs, *Play and measure* with a shareable
+report that says what limits your FPS, and less per-draw CPU work. Thanks to leonkyo2-png for most of these reports.
+See [`docs/NOTAS_0.5.0.md`](docs/NOTAS_0.5.0.md).
+
 **0.4.5** (pre-alpha): controller fix on level entry, in-game settings menu (F7) with pause, keyboard and mouse
 updates and widescreen HUD fixes. See [`docs/NOTAS_0.4.5.md`](docs/NOTAS_0.4.5.md).
 
@@ -28,8 +33,8 @@ controllers now work, levels are no longer all unlocked. See [`docs/NOTAS_0.4.1.
 **0.4.0**: installer and settings in 5 languages, install in about 15 minutes instead of about an
 hour, 60+ FPS, Jin'ha freeze and flicker fixed. See [`docs/NOTAS_0.4.0.md`](docs/NOTAS_0.4.0.md).
 
-**Coming next:** Spanish, French, German and Italian voices and text (PAL ISOs); text in 20-30 more languages
-translated with AI; an HD texture pack, a full remaster of the game once the port is polished.
+**Coming next:** text in 20-30 more languages translated with AI; an HD texture pack, a full remaster of the game
+once the port is polished.
 
 **Development continues.** Please report bugs in
 [Issues](https://github.com/The128ReBits/obiwan-pc-port/issues).
@@ -55,7 +60,9 @@ diagnostics (`RECOMP_PROF=1`, `RECOMP_EXC_DIAG=1`, ...). See `docs/CLAUDE_rendim
 
 ## Play with your own ISO (installer)
 
-You need your own *Star Wars: Obi-Wan* **(USA)** Xbox ISO. Other editions (Europe, Spain) are not supported yet.
+You need your own *Star Wars: Obi-Wan* **(USA)** Xbox ISO to install. For Spanish, French, German or Italian voices
+and text, also import that country's PAL ISO in the settings tool: **Language → Import ISO…**. The Europe ISO is
+English only and is not needed.
 
 ### Easy way: `Instalar-Obi-Wan.exe`
 
@@ -144,9 +151,10 @@ it only XInput (Xbox-style) gamepads and the keyboard work.
 **Port, fixes and thanks:**
 
 - The128ReBits maintains this port, launcher, settings tool and installer, developed with assistance from Claude
-  and Codex. Thanks to **leonkyo2-png** for reporting the controller failure after entering the level and
-  **fransisigoswho** for the training HUD screenshot and installer logs.
-  [Controller](https://github.com/The128ReBits/obiwan-pc-port/issues/4) · [HUD](https://github.com/The128ReBits/obiwan-pc-port/issues/3) · [Installer](https://github.com/The128ReBits/obiwan-pc-port/issues/1)
+  and Codex. Thanks to **leonkyo2-png** for reporting the controller failure after entering the level and the
+  sound mix, music, freeze and widescreen menu bugs; **Matrooper** for confirming the controller fix;
+  **fransisigoswho** for the training HUD screenshot and installer logs; and **mrdeathjr28** for the Linux request.
+  [Controller](https://github.com/The128ReBits/obiwan-pc-port/issues/4) · [Sound](https://github.com/The128ReBits/obiwan-pc-port/issues/6) · [Freeze](https://github.com/The128ReBits/obiwan-pc-port/issues/7) · [Music](https://github.com/The128ReBits/obiwan-pc-port/issues/8) · [Menus](https://github.com/The128ReBits/obiwan-pc-port/issues/9) · [HUD](https://github.com/The128ReBits/obiwan-pc-port/issues/3) · [Installer](https://github.com/The128ReBits/obiwan-pc-port/issues/1)
 
 *Star Wars: Obi-Wan* is © Lucasfilm / LucasArts. This is an unofficial fan project, not affiliated with them.
 
@@ -169,6 +177,11 @@ tramo tranquilo de otro nivel. Las notas están en `docs/`.
 
 [![Star Wars: Obi-Wan native PC port 0.4.0 - stability test video](https://img.youtube.com/vi/vvkBOKREKyI/maxresdefault.jpg)](https://youtu.be/vvkBOKREKyI)
 
+**0.5.0** (pre-alfa): voces y textos en castellano, francés, alemán e italiano desde tu ISO PAL, sonido 5.1 y voces
+de cinemática centradas, arreglos de los fallos reportados de música, parón y menús panorámicos, *Jugar y medir* con
+un informe para compartir que dice qué limita tus FPS, y menos trabajo de CPU por draw. Gracias a leonkyo2-png por la
+mayoría de estos reportes. Ver [`docs/NOTAS_0.5.0.md`](docs/NOTAS_0.5.0.md).
+
 **0.4.5** (pre-alfa): arreglo del mando al entrar en nivel, menú de ajustes en partida (F7) con pausa, mejoras de
 teclado y ratón y arreglos del HUD panorámico. Ver [`docs/NOTAS_0.4.5.md`](docs/NOTAS_0.4.5.md).
 
@@ -178,8 +191,8 @@ DualSense / DualShock / Switch y los niveles ya no salen todos desbloqueados. Ve
 **0.4.0**: instalador y ajustes en 5 idiomas, instalación en unos 15 minutos en vez de cerca de
 una hora, más de 60 FPS, arreglados el congelado y el parpadeo de Jin'ha. Ver [`docs/NOTAS_0.4.0.md`](docs/NOTAS_0.4.0.md).
 
-**Próximamente:** voces y textos en castellano, francés, alemán e italiano (ISO PAL); textos en 20-30 idiomas más
-traducidos con IA; pack de texturas HD, una remasterización completa del juego cuando el port esté pulido.
+**Próximamente:** textos en 20-30 idiomas más traducidos con IA; pack de texturas HD, una remasterización completa
+del juego cuando el port esté pulido.
 
 **El desarrollo sigue.** Los errores, en
 [Issues](https://github.com/The128ReBits/obiwan-pc-port/issues). Cualquiera puede usar este código para mejorar su propio port de Obi-Wan (respetando las
@@ -190,7 +203,9 @@ tiene que generarlo a partir de su propia copia legal.
 
 ### Jugar con tu ISO
 
-Necesitas tu propia ISO de *Star Wars: Obi-Wan* **(USA)**; las ediciones Europa y España todavía no funcionan.
+Para instalar necesitas tu propia ISO de *Star Wars: Obi-Wan* **(USA)**. Para voces y textos en castellano, francés,
+alemán o italiano, importa además la ISO PAL de ese país en el configurador: **Idioma → Importar ISO…**. La ISO Europa
+está solo en inglés y no hace falta.
 
 #### Fácil: `Instalar-Obi-Wan.exe`
 
@@ -260,5 +275,6 @@ también mandos que no son de Xbox; sin él, solo mandos XInput (tipo Xbox) y te
 **Port, arreglos y agradecimientos:**
 
 - The128ReBits mantiene el port, el lanzador, el configurador y el instalador, con ayuda de Claude y Codex.
-  Gracias a **leonkyo2-png** por el caso del mando al entrar al nivel y a **fransisigoswho** por la captura del
-  HUD y los registros de instalación. [Mando](https://github.com/The128ReBits/obiwan-pc-port/issues/4) · [HUD](https://github.com/The128ReBits/obiwan-pc-port/issues/3) · [Instalador](https://github.com/The128ReBits/obiwan-pc-port/issues/1)
+  Gracias a **leonkyo2-png** por el caso del mando al entrar al nivel y los fallos de mezcla de sonido, música,
+  parón y menús panorámicos; a **Matrooper** por confirmar el arreglo del mando; a **fransisigoswho** por la captura
+  del HUD y los registros de instalación, y a **mrdeathjr28** por la petición de Linux. [Mando](https://github.com/The128ReBits/obiwan-pc-port/issues/4) · [Sonido](https://github.com/The128ReBits/obiwan-pc-port/issues/6) · [Parón](https://github.com/The128ReBits/obiwan-pc-port/issues/7) · [Música](https://github.com/The128ReBits/obiwan-pc-port/issues/8) · [Menús](https://github.com/The128ReBits/obiwan-pc-port/issues/9) · [HUD](https://github.com/The128ReBits/obiwan-pc-port/issues/3) · [Instalador](https://github.com/The128ReBits/obiwan-pc-port/issues/1)

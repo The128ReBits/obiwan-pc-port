@@ -799,10 +799,10 @@ TX(T_SEC_EDICIONES,     "Ediciones del juego", "Game editions",
     "Éditions du jeu",
     "Spieleditionen",
     "Edizioni del gioco")
-TX(T_NOTA_EDICIONES, "Para jugar en castellano, importa la ISO de España y la de EE. UU. En esta página puedes elegir la edición.", "To play in Spanish, import the Spain and USA ISOs. You can choose the edition on this page.",
-    "Pour jouer en espagnol, importez les ISO Espagne et États-Unis. Cette page permet de choisir l’édition.",
-    "Importiere die ISOs für Spanien und die USA, um auf Spanisch zu spielen. Auf dieser Seite kannst du die Edition auswählen.",
-    "Per giocare in spagnolo, importa le ISO di Spagna e Stati Uniti. Da questa pagina puoi scegliere l’edizione.")
+TX(T_NOTA_EDICIONES, "Para jugar en castellano, francés, alemán o italiano, importa la ISO de ese país y la de EE. UU. En esta página puedes elegir la edición.", "To play in Spanish, French, German or Italian, import that country’s ISO and the USA one. You can choose the edition on this page.",
+    "Pour jouer en espagnol, français, allemand ou italien, importez l’ISO de ce pays et celle des États-Unis. Cette page permet de choisir l’édition.",
+    "Um auf Spanisch, Französisch, Deutsch oder Italienisch zu spielen, importiere die ISO des jeweiligen Landes und die US-ISO. Auf dieser Seite kannst du die Edition auswählen.",
+    "Per giocare in spagnolo, francese, tedesco o italiano, importa la ISO di quel paese e quella degli Stati Uniti. Da questa pagina puoi scegliere l’edizione.")
 TX(T_ED_FALTA_BASE,    "Falta importar la edición de EE. UU.", "Import the USA edition first",
     "Importez d’abord l’édition américaine",
     "Importiere zuerst die US-Fassung",

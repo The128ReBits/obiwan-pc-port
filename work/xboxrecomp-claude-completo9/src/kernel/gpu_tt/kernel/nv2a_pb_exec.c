@@ -384,15 +384,63 @@ static void dump_texture_bmp(uint32_t seq);
 #define TEX_DUMP_SEQ_BASE 1000u
 #define TEX_DUMP_SEQ_MAX  40u
 
+/* (0.5.0) RECOMP_FIX_TEX_USE_INDEX. Every textured batch searched this table
+ * from the start, and once 64 textures had been seen (early in any level) a
+ * texture that is not in it was compared with all 64 entries on every batch.
+ * Entries are unique and never removed, so an open-addressed index over them
+ * finds the same entry, or the same absence, in a probe or two. =0 searches
+ * the table linearly again. */
+#define PB_TEX_USE_SLOTS 256u   /* a power of two, four times the table */
+static uint8_t s_tex_use_slot[PB_TEX_USE_SLOTS];   /* entry + 1; 0 is empty */
+
+static unsigned tex_use_hash(uint32_t offset, uint32_t color)
+{
+    uint32_t h = (offset ^ (color * 0x9E3779B1u)) * 0x85EBCA6Bu;
+    return (h ^ (h >> 16)) & (PB_TEX_USE_SLOTS - 1u);
+}
+
+static int tex_use_find_linear(uint32_t offset, uint32_t color)
+{
+    for (int i = 0; i < s_tex_use_count; i++)
+        if (s_tex_use[i].offset == offset && s_tex_use[i].color == color) return i;
+    return -1;
+}
+
+static int tex_use_find_indexed(uint32_t offset, uint32_t color)
+{
+    unsigned h = tex_use_hash(offset, color);
+    for (unsigned probe = 0; probe < PB_TEX_USE_SLOTS; probe++) {
+        unsigned slot = s_tex_use_slot[h];
+        if (!slot) return -1;
+        if (s_tex_use[slot - 1].offset == offset && s_tex_use[slot - 1].color == color)
+            return (int)slot - 1;
+        h = (h + 1u) & (PB_TEX_USE_SLOTS - 1u);
+    }
+    return -1;
+}
+
+static void tex_use_index_add(int entry)
+{
+    unsigned h = tex_use_hash(s_tex_use[entry].offset, s_tex_use[entry].color);
+    while (s_tex_use_slot[h]) h = (h + 1u) & (PB_TEX_USE_SLOTS - 1u);
+    s_tex_use_slot[h] = (uint8_t)(entry + 1);
+}
+
 static void note_texture_use(void)
 {
     int i;
+    static int indexed = -1;
 
     if (!s_gpu.tex.valid)
         return;
-    for (i = 0; i < s_tex_use_count; i++) {
-        if (s_tex_use[i].offset == s_gpu.tex.offset
-         && s_tex_use[i].color  == s_gpu.tex.color) {
+    if (indexed < 0) {
+        extern int xbox_RecompFix(const char *name);
+        indexed = xbox_RecompFix("TEX_USE_INDEX");
+    }
+    i = indexed ? tex_use_find_indexed(s_gpu.tex.offset, s_gpu.tex.color)
+                : tex_use_find_linear(s_gpu.tex.offset, s_gpu.tex.color);
+    if (i >= 0) {
+        {
             s_tex_use[i].batches++;
             /* Dump a surface that is redrawn, every Nth time it is bound.
              *
@@ -430,6 +478,7 @@ static void note_texture_use(void)
         s_tex_use[s_tex_use_count].width   = s_gpu.tex.width;
         s_tex_use[s_tex_use_count].height  = s_gpu.tex.height;
         s_tex_use[s_tex_use_count].batches = 1;
+        tex_use_index_add(s_tex_use_count);
         s_tex_use_count++;
         dump_texture_bmp((uint32_t)s_tex_use_count - 1);
     }
@@ -446,7 +495,7 @@ static int gpu_diag_timers(void)
         int fix = xbox_RecompFix("GPU_DIAG_TIMERS");
         const char *rt = getenv("RECOMP_PERFRT"), *prof = getenv("RECOMP_PROF");
         enabled = !fix || getenv("RECOMP_MEDIR") || getenv("RECOMP_GPU_TIMING")
-            || (rt && *rt && *rt != '0') || (prof && *prof && *prof != '0');
+            || (rt && *rt && *rt != '0') || (prof && *prof && *prof != '0') || tt_diag_on();
     }
     return enabled;
 }
@@ -880,18 +929,45 @@ static VertexFetchPlan s_fetch_plan[NV_VERTEX_ATTRS];
 static int s_fetch_active, s_fix_vertex_fetch = -1;
 static uint32_t s_fetch_min, s_fetch_max;
 
+typedef struct {
+    uint32_t min, max;
+} DrawIndexRange;
+
+static DrawIndexRange s_draw_index_range;
+static int s_draw_index_range_ready;
+
+static DrawIndexRange index_range_scalar(const uint32_t *x, uint32_t n)
+{
+    DrawIndexRange range = {UINT32_MAX, 0};
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t index = x[i];
+        if (index < range.min) range.min = index;
+        if (index > range.max) range.max = index;
+    }
+    return range;
+}
+
+/* BEGIN/END has finished filling the indices before draw_primitive runs.
+ * Resource tracking, raw vertex uploads and CPU fetches share this range.
+ * (0.5.0: a hand-written SSE2 version was measured 2-5x slower than this
+ * loop, which the compiler already vectorises, and was dropped.) */
+static DrawIndexRange draw_index_range(void)
+{
+    if (!s_draw_index_range_ready) {
+        s_draw_index_range = index_range_scalar(s_gpu.idx, s_gpu.idx_count);
+        s_draw_index_range_ready = 1;
+    }
+    return s_draw_index_range;
+}
+
 static void vertex_fetch_prepare(void)
 {
-    uint32_t k, a, lo = UINT32_MAX, hi = 0;
+    uint32_t a;
     s_fetch_active = 0;
     if (s_fix_vertex_fetch < 0) s_fix_vertex_fetch = xbox_RecompFix("VERTEX_FETCH_PLAN");
     (void)gpu_diag_timers(); /* initialise on the caller, before any workers */
     if (!s_fix_vertex_fetch || !s_gpu.idx_count || s_gpu.inline_active) return;
-    for (k = 0; k < s_gpu.idx_count; k++) {
-        uint32_t v = s_gpu.idx[k];
-        if (v < lo) lo = v;
-        if (v > hi) hi = v;
-    }
+    DrawIndexRange range = draw_index_range();
     for (a = 0; a < NV_VERTEX_ATTRS; a++) {
         VertexFetchPlan *d = &s_fetch_plan[a];
         uint64_t first, last, span;
@@ -900,15 +976,15 @@ static void vertex_fetch_prepare(void)
         d->decode = vertex_fetch_decoder(d->attr.type);
         d->valid = 0;
         if (!d->attr.offset || !d->attr.size || !d->attr.stride || !d->bytes || !d->decode) continue;
-        first = (uint64_t)d->attr.offset + (uint64_t)lo * d->attr.stride;
-        last = (uint64_t)d->attr.offset + (uint64_t)hi * d->attr.stride;
+        first = (uint64_t)d->attr.offset + (uint64_t)range.min * d->attr.stride;
+        last = (uint64_t)d->attr.offset + (uint64_t)range.max * d->attr.stride;
         span = last - first + d->bytes;
         if ((first < XBOX_CONTIG_BASE && last >= XBOX_CONTIG_BASE)
             || span > (uint64_t)SIZE_MAX || !tt_guest_span_valid(first, (size_t)span)) continue;
         d->base = (const uint8_t *)xbox_GetMemoryOffset() + d->attr.offset;
         d->valid = 1;
     }
-    s_fetch_min = lo; s_fetch_max = hi;
+    s_fetch_min = range.min; s_fetch_max = range.max;
     s_fetch_active = 1;
 }
 
@@ -1940,10 +2016,12 @@ static void raster_batch_impl(void)
     if (no_3d < 0) no_3d = getenv("RECOMP_NO_3D") != NULL;
     if (s_gpu.idx_count < 3)
         return;
+    int hardware = !no_3d && gpu_on();
+    if (!hardware) vertex_fetch_prepare();
     /* A batch the title runs through a vertex program, or object-space
      * geometry under the fixed-function transform: the 3D path. Screen-space
      * batches under fixed function keep the original 2D path. */
-    if (!no_3d && (gpu_on() || sw3d_program_mode() || !batch_is_screen_space())) {
+    if (!no_3d && (hardware || sw3d_program_mode() || !batch_is_screen_space())) {
         sw3d_dump_program();
         sw3d_batch();
         if (s_gpu.tris_drawn != before && s_drawn_dumps < FB_DUMP_AFTER_DRAW) {
@@ -2032,13 +2110,19 @@ static void raster_batch_impl(void)
 
 static void raster_batch(void)
 {
-    /* (Claude completo-9) This scope covers CPU transforms and HW packing;
-     * workers finish before impl returns, before methods can change state. */
-    vertex_fetch_prepare();
+    /* CPU fetch descriptors stay valid until the draw's workers finish. */
     raster_batch_impl();
     s_fetch_active = 0;
 }
 
+static void blockres_note_vertex_ranges(void);
+
+static int pb_exec_verbose(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) enabled = getenv("RECOMP_PB_EXEC_VERBOSE") != NULL;
+    return enabled;
+}
 
 /* What a batch actually contains. Before anything can be rasterised, the
  * question is what space attribute 0 arrives in: a title running a vertex
@@ -2051,6 +2135,8 @@ static void draw_primitive(void)
 
     if (!s_gpu.prim || !s_gpu.idx_count)
         return;
+    s_draw_index_range_ready = 0;
+    if (!s_gpu.inline_active) blockres_note_vertex_ranges();
     s_gpu.draws++;
     /* A heartbeat, not a trace: at ~12k draws a frame, every 200th draw was
      * thousands of log lines a second. */
@@ -2061,7 +2147,7 @@ static void draw_primitive(void)
     /* How many batches carry coordinates at all, and what range they span.
      * A pipeline that decodes perfectly and draws nothing is indistinguishable
      * from one that never ran, unless the vertices themselves are measured. */
-    {
+    if (pb_exec_verbose()) {
         float p[4];
         if (fetch_attr(&s_gpu.attr[0], s_gpu.idx[0], p)) {
             if (p[0] != 0.0f || p[1] != 0.0f || p[2] != 0.0f) {
@@ -2076,7 +2162,7 @@ static void draw_primitive(void)
 
     raster_batch();
 
-    if (getenv("RECOMP_PB_EXEC_VERBOSE")) {
+    if (pb_exec_verbose()) {
         static int shown;
         if (shown++ < 6) {
             fprintf(stderr, "  [GPU] prim %u, %u indices, pos attr:"
@@ -2971,19 +3057,15 @@ static void blockres_note_index_words(const uint32_t *words, uint32_t count)
 
 static void blockres_note_vertex_ranges(void)
 {
-    uint32_t lo = UINT32_MAX, hi = 0;
-    for (uint32_t i = 0; i < s_gpu.idx_count; ++i) {
-        uint32_t index = s_gpu.idx[i];
-        if (index < lo) lo = index;
-        if (index > hi) hi = index;
-    }
+    if (!s_blockres_draw) return;
+    DrawIndexRange range = draw_index_range();
     for (unsigned i = 0; i < NV_VERTEX_ATTRS; ++i) {
         const VertexAttr *attr = &s_gpu.attr[i];
         unsigned bytes = vertex_attribute_bytes(attr);
         if (!attr->offset || !attr->size || !attr->stride || !bytes) continue;
         /* Include stride gaps. The raw D3D11 path can copy a whole span. */
-        blockres_mark(BLOCKRES_VERTEX, (uint64_t)attr->offset + (uint64_t)lo * attr->stride,
-                      (uint64_t)(hi - lo) * attr->stride + bytes);
+        blockres_mark(BLOCKRES_VERTEX, (uint64_t)attr->offset + (uint64_t)range.min * attr->stride,
+                      (uint64_t)(range.max - range.min) * attr->stride + bytes);
     }
 }
 
@@ -3224,9 +3306,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     /* Bring-up: the first parameters each surface method carries. A wrong
      * pitch or clip is indistinguishable from a method never arriving unless
      * the values are visible. */
-    static int verbose = -1;
-    if (verbose < 0) verbose = getenv("RECOMP_PB_EXEC_VERBOSE") != NULL;
-    if (verbose) {
+    if (pb_exec_verbose()) {
         static int shown[8];
         int slot = -1;
         switch (method) {
@@ -3262,7 +3342,43 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             return;
         }
     }
-    if (pb_note_change1(subch, method, param)) gpu_mb_flush();   /* submit before a state change or ordering method */
+    /* (Claude completo-9, offline audit) RECOMP_FIX_WALK_VTX_ARRAYS: the
+     * vertex-array offsets and formats (0x1720-0x179F) are the commonest
+     * methods after the constants -- about 11 per draw. Below, every one of
+     * them goes through the same steps: pb_note_change1, the s_ffr mirror in
+     * sw3d_method (no FF generation bump: none is in ff_dirty) and the
+     * switch's default, which resolves the offset or decodes the format.
+     * Here: the same steps in the same order, without the blit/subchannel
+     * tests, the ~25 sw3d ranges, the switch and the texture-range test.
+     * pb_note_change1 has no effect on these methods when the value is the
+     * one already seen, so it is only called when it differs. =0: as before. */
+    {
+        static int vtx = -1;
+        if (vtx < 0) vtx = xbox_RecompFix("WALK_VTX_ARRAYS");
+        if (vtx && subch == 0 && method - NV097_SET_VERTEX_DATA_ARRAY_OFFSET < NV_VERTEX_ATTRS * 8u
+                && !(method & 3)) {
+            uint32_t mi = method >> 2, i = (method - NV097_SET_VERTEX_DATA_ARRAY_OFFSET) / 4;
+            if ((s_mlast[mi] != param || !(s_mseen[mi >> 5] & (1u << (mi & 31))))
+                    && pb_note_change1(0, method, param)) {
+                if (g_pt_on > 0 && g_mb.on) { g_ptf_method[mi & 0x7FFu]++; g_ptf_why = PTF_METHOD; }
+                gpu_mb_flush();
+            }
+            s_ffr[mi] = param;
+            if (i < NV_VERTEX_ATTRS) {
+                s_gpu.attr[i].offset = dma_resolve(param);
+            } else {
+                VertexAttr *a = &s_gpu.attr[i - NV_VERTEX_ATTRS];
+                a->type   =  param        & 0x0F;
+                a->size   = (param >> 4)  & 0x0F;
+                a->stride = (param >> 8)  & 0xFF;
+            }
+            return;
+        }
+    }
+    if (pb_note_change1(subch, method, param)) {   /* submit before a state change or ordering method */
+        if (g_pt_on > 0 && g_mb.on) { g_ptf_method[(method >> 2) & 0x7FFu]++; g_ptf_why = PTF_METHOD; }
+        gpu_mb_flush();
+    }
     if (subch == 2 || subch == 3) {        /* D3D's CopyRects: image blit + 2D surfaces */
         if (blit_method(subch, method, param))
             return;
@@ -3330,6 +3446,18 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             s_gpu.inline_failed = 0;
         } else {
             blockres_snapshot_end_enter();
+            /* (Claude, offline audit 2026-12-06) No backend draws points or
+             * lines (prim 1-4): the batch is dropped. Said once per kind in
+             * the log, so a play session shows whether the title uses them
+             * (tests/perf_offline: l_* and p_* fail for this reason). */
+            if ((unsigned)s_gpu.prim - 1u < 4u) {   /* 1 points .. 4 line strip (NV_PRIM_*) */
+                static unsigned char said[5];
+                if (!said[s_gpu.prim]) {
+                    said[s_gpu.prim] = 1;
+                    fprintf(stderr, "  [NV2A] %s batch not drawn: points and lines are not implemented\n",
+                            s_gpu.prim == 1 ? "a points" : "a lines");
+                }
+            }
             /* Three ways a batch can have arrived, and only one is in use at
              * a time: vertices completed by SET_VERTEX4F, a payload written
              * with INLINE_ARRAY, or indices into the title's own arrays. */
@@ -3344,7 +3472,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             } else if (s_gpu.inline_count) {
                 draw_inline_array();
             } else {
-                if (s_blockres_draw && s_gpu.idx_count) blockres_note_vertex_ranges();
                 draw_primitive();
             }
             s_gpu.prim = 0;
@@ -3831,10 +3958,10 @@ void nv2a_pb_exec_report(void)
             s_gpu.color_offset, s_gpu.pitch, s_gpu.clip_w, s_gpu.clip_h,
             s_gpu.clip_x, s_gpu.clip_y, s_gpu.clears,
             s_gpu.unhandled_total, s_unhandled_count);
-    fprintf(stderr, "[GPU] draws %u (%u with coordinates), %u indices;"
-                    " x %.1f..%.1f  y %.1f..%.1f\n",
-            s_gpu.draws, s_gpu.nonzero_draws, s_gpu.verts,
-            s_gpu.min_x, s_gpu.max_x, s_gpu.min_y, s_gpu.max_y);
+    fprintf(stderr, "[GPU] draws %u, %u indices\n", s_gpu.draws, s_gpu.verts);
+    if (pb_exec_verbose() && s_gpu.nonzero_draws)
+        fprintf(stderr, "[GPU] %u draws with coordinates; x %.1f..%.1f  y %.1f..%.1f\n",
+                s_gpu.nonzero_draws, s_gpu.min_x, s_gpu.max_x, s_gpu.min_y, s_gpu.max_y);
     /* One picture per report rather than per clear: a title clears hundreds of
      * times a second and nobody wants that many files. */
     dump_surface_bmp();

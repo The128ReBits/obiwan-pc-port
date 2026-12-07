@@ -314,11 +314,16 @@ static int load_and_check(void) {
  *   samples played, starves, front-end trap spells), [APU-RING] (music rings
  *   the title wrote too late, replayed laps); every 5 s: [APU-IRQ]
  *   se_frames, which must rise 7500 (1500 frames of 32 samples a second).
- *   [MANDO] traces the guest XAPI read before and after a level relaunch. */
+ *   [MANDO] traces the guest XAPI read before and after a level relaunch.
+ *   (Claude, 0.5.0) [DIAG], per second: what holds the frame rate -- GPU
+ *   time and queue, every thread's CPU, limiter/Present/Map/shader waits,
+ *   video memory -- with a verdict; [DIAG-CFG]/[DIAG-ENV] once (nv2a_gpu_tt.c).
+ *   [FRAMETIME] every 10 s and one CSV row per frame. The launcher writes
+ *   informe-<date>.txt from the log when the session ends. */
 static void medir_env(void) {
     static const char *const vars[]={"RECOMP_GPU_TIMING","RECOMP_GATE_STATS",
         "RECOMP_TEX_STATS","RECOMP_STALL_SITES","RECOMP_AUDIO_HOST","RECOMP_APU_RING",
-        "RECOMP_START_TRACE","RECOMP_MANDO_TRACE"};
+        "RECOMP_START_TRACE","RECOMP_MANDO_TRACE","RECOMP_DIAG","RECOMP_FRAMETIME"};
     const char *v=getenv("RECOMP_MEDIR");
     size_t i;
     if(!v || *v!='1') return;
@@ -329,7 +334,7 @@ static void medir_env(void) {
         setenv(vars[i],"1",1);
 #endif
     }
-    fprintf(stderr,"[MEDIR] on: GPU_TIMING GATE_STATS TEX_STATS STALL_SITES AUDIO_HOST APU_RING START_TRACE MANDO_TRACE\n");
+    fprintf(stderr,"[MEDIR] on: GPU_TIMING GATE_STATS TEX_STATS STALL_SITES AUDIO_HOST APU_RING START_TRACE MANDO_TRACE DIAG FRAMETIME\n");
 }
 static int guest_main(void) {
     medir_env();

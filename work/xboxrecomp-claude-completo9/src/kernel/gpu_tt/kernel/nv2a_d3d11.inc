@@ -153,6 +153,9 @@ static int g_aniso = -1, g_mips = -1;
 #include "../video/gfx_menu.h"
 static long g_gfx_seen = 1;
 static volatile long long g_perf_present_ticks;   /* (1.9.3) time in Present, for [PERF] */
+static volatile long long g_perf_cap_ticks;       /* (Claude, 0.5.0) of which frame_limit, for RECOMP_DIAG */
+static void diag_gpu_end(void);                   /* nv2a_gpu_tt.c, RECOMP_DIAG */
+static void diag_gpu_begin(void);
 static long long g_stall_map_ticks;
 static long long g_stall_vertex_wait_ticks;
 
@@ -338,13 +341,32 @@ static GSurf *gsurf_next(uint64_t *slots)
  * DLL, with guest_esp=0 (a native thread). A surface whose base + pitch*h crosses the end of the
  * 64 MB window makes the upload (UpdateSubresource), the checksum or the readback run past it.
  * The console's GPU would wrap or read open bus; we skip the copy and log [SURF-BOUNDS].
- * =0: copy without the check, as before. Cost: one compare per surface sync. */
+ * =0: copy without the check, as before. Cost: one compare per surface sync.
+ *
+ * (Claude, offline audit 2026-12-06) RECOMP_FIX_GPU_SURFACE_MAPPED. A base outside the
+ * window was not checked at all. Between RAM's last mirror and the window, and from the
+ * window's end up to the tiled aperture, nothing is mapped for the guest: on Windows those
+ * host ranges are free or belong to other allocations. A colour surface there faulted in
+ * UpdateSubresource on its first bind (tests/perf_offline --cases o_surface_gap and
+ * o_surface_above, 0xC0000005 in gsurf_upload), and a readback would have written into
+ * whatever the host has there. A base outside the window now gets the rule textures,
+ * vertices and blits already use (tt_guest_span_valid): RAM from 0x1000 up to its mapped
+ * size, nothing above. The title's surfaces are physical offsets inside RAM, so only a
+ * stray offset lands outside. =0: unchecked outside the window, as before. */
 static uint64_t gpu_surface_copy_room(uint32_t base)
 {
     const uint64_t end = (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE;
-    static int fix = -1;
+    static int fix = -1, outside = -1;
 
-    if (base < XBOX_CONTIG_BASE || base > end) return UINT64_MAX;
+    if (base < XBOX_CONTIG_BASE || base > end) {
+        uint64_t ram;
+        if (outside < 0) outside = xbox_RecompFix("GPU_SURFACE_MAPPED");
+        if (!outside) return UINT64_MAX;
+        if (base >= XBOX_CONTIG_BASE || base < 0x1000u) return 0;
+        ram = xbox_GetMemorySize();
+        if (ram > XBOX_CONTIG_BASE) ram = XBOX_CONTIG_BASE;
+        return base < ram ? ram - base : 0;
+    }
     if (fix < 0) fix = xbox_RecompFix("GPU_SURFACE_BOUNDS");
     return fix ? end - base : UINT64_MAX;
 }
@@ -2017,6 +2039,24 @@ static int gpu_init(void)
     g_cb_ps = gpu_cbuf(sizeof g_sh.cbps);
     g_cb_cl = gpu_cbuf(16);
     g_cb_post = gpu_cbuf(sizeof g_post);
+    /* (Claude, offline audit 2026-12-06) RECOMP_FIX_GPU_INIT_CHECK (on; =0 off).
+     * The shaders and constant buffers every clear, draw and present uses were
+     * made without a check: one Create* failing here (video memory, a driver
+     * reset as the game starts) left the renderer up with a NULL constant
+     * buffer, and the first clear passed it to UpdateSubresource -- an access
+     * violation inside d3d11.dll (tests/perf_offline --fail-sweep create). Now
+     * the software renderer takes over, as when a shader does not compile. */
+    if (xbox_RecompFix("GPU_INIT_CHECK")) {
+        const void *const need[] = { g_vs, g_il, g_ps, g_vs_quad, g_ps_clear, g_vs_present, g_ps_present,
+                                     g_ps_copy, g_cb_vs, g_cb_ps, g_cb_cl, g_cb_post };
+        for (unsigned i = 0; i < sizeof need / sizeof need[0]; i++)
+            if (!need[i]) {
+                fprintf(stderr, "  [D3D11] could not make the renderer's shaders or buffers (#%u); "
+                                "using the software renderer\n", i);
+                fflush(stderr);
+                return 0;
+            }
+    }
     post_fill();
     if (g_cb_post) ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)g_cb_post, 0, NULL, g_post, 0, 0);
     gpu_update_present_sampler();
@@ -3251,19 +3291,24 @@ static int gpu_stages(void)
 static uint32_t *g_vidx, g_vidx_cap;      /* guest index of each slot */
 static uint8_t  *g_vok;                   /* slot transformed to a usable vertex */
 
+static int gpu_reserve_vertex_slots(uint32_t count)
+{
+    uint32_t cap = g_vidx_cap ? g_vidx_cap : 4096;
+    while (cap < count) cap *= 2;
+    uint32_t *indices = (uint32_t *)realloc(g_vidx, cap * sizeof *g_vidx);
+    uint8_t *valid = (uint8_t *)realloc(g_vok, cap * sizeof *g_vok);
+    if (indices) g_vidx = indices;
+    if (valid) g_vok = valid;
+    if (!indices || !valid) return 0;
+    g_vidx_cap = cap;
+    return 1;
+}
+
 static uint32_t gpu_vertex_slot(uint32_t index, uint32_t *nverts)
 {
     uint32_t slot = index & (SW3D_CACHE - 1);
     if (g_slot_gen[slot] == g_gen && g_slot[slot * 2] == index) return g_slot[slot * 2 + 1];
-    if (*nverts == g_vidx_cap) {
-        uint32_t nc = g_vidx_cap ? g_vidx_cap * 2 : 4096;
-        uint32_t *ni = (uint32_t *)realloc(g_vidx, nc * 4);
-        uint8_t *no = (uint8_t *)realloc(g_vok, nc);
-        if (ni) g_vidx = ni;
-        if (no) g_vok = no;
-        if (!ni || !no) return 0xFFFFFFFFu;
-        g_vidx_cap = nc;
-    }
+    if (*nverts == g_vidx_cap && !gpu_reserve_vertex_slots(*nverts + 1)) return UINT32_MAX;
     g_vidx[*nverts] = index;
     g_slot_gen[slot] = g_gen;
     g_slot[slot * 2] = index;
@@ -3337,6 +3382,7 @@ static DWORD WINAPI gpu_vx_thread(LPVOID arg)
     int idx = (int)(intptr_t)arg;
     LONG seen = 0;
     DWORD_PTR pm = 0, sm = 0;
+    { extern void xbox_DiagNameSelf(const char *); xbox_DiagNameSelf("vertices"); }   /* (Claude, 0.5.0) RECOMP_DIAG */
     if (GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm) && (pm & ~(DWORD_PTR)1))
         SetThreadAffinityMask(GetCurrentThread(), pm & ~(DWORD_PTR)1);
     for (;;) {
@@ -3393,6 +3439,7 @@ static void gpu_vx_init(void)
 static int gpu_transform_all(uint32_t nverts)
 {
     int i;
+    PT_T0(transform_started);
     if (nverts > g_verts_cap) {
         uint32_t nc = g_verts_cap ? g_verts_cap : 4096;
         GVert *nv;
@@ -3409,6 +3456,7 @@ static int gpu_transform_all(uint32_t nverts)
      * vertices would then depend on each other's order). */
     if (g_vx_n <= 0 || nverts < 2 * VX_CHUNK || (s_3d.mode == 2 && (s_vp_slow || s_vpd_cwrite))) {
         gpu_xform_range(0, nverts);
+        PT_ADD(PT_TRANSFORM, transform_started);
         return 1;
     }
     LONG generation;
@@ -3441,22 +3489,29 @@ static int gpu_transform_all(uint32_t nverts)
         }
         if (start) g_stall_vertex_wait_ticks += tt_stall_clock() - start;
     }
+    PT_ADD(PT_TRANSFORM, transform_started);
     return 1;
 }
 
 static uint32_t g_nidx;
+static int gpu_reserve_indices(uint32_t count)
+{
+    uint32_t cap = g_idx_cap ? g_idx_cap : 16384;
+    while (cap < count) cap *= 2;
+    uint32_t *indices = (uint32_t *)realloc(g_idx, cap * sizeof *g_idx);
+    if (!indices) return 0;
+    g_idx = indices;
+    g_idx_cap = cap;
+    return 1;
+}
+
 static void gpu_tri(uint32_t a, uint32_t b, uint32_t c, uint32_t *nverts)
 {
     uint32_t sa = gpu_vertex_slot(a, nverts), sb, sc;
     if (sa == 0xFFFFFFFFu) return;
     sb = gpu_vertex_slot(b, nverts); if (sb == 0xFFFFFFFFu) return;
     sc = gpu_vertex_slot(c, nverts); if (sc == 0xFFFFFFFFu) return;
-    if (g_nidx + 3 > g_idx_cap) {
-        uint32_t nc = g_idx_cap ? g_idx_cap * 2 : 16384;
-        uint32_t *ni = (uint32_t *)realloc(g_idx, nc * 4);
-        if (!ni) return;
-        g_idx = ni; g_idx_cap = nc;
-    }
+    if (g_nidx + 3 > g_idx_cap && !gpu_reserve_indices(g_nidx + 3)) return;
     g_idx[g_nidx++] = sa; g_idx[g_nidx++] = sb; g_idx[g_nidx++] = sc;
 }
 
@@ -3725,6 +3780,47 @@ static ID3D11Buffer *g_ixr;
 static uint32_t g_ixr_cap, g_ixr_pos;   /* in indices */
 static int g_mb_skip_targets;
 static unsigned g_mb_joined, g_mb_sent;
+/* (Claude completo-9, offline audit) Why gathered draws went out, why a draw
+ * began a new batch, and why a program draw took the CPU path. Counted only
+ * with RECOMP_PERFRT=1 (g_pt_on), and shown in the [PORTPERF-WHY] line. */
+enum { PTF_OTHER, PTF_METHOD, PTF_NOTE, PTF_DRAW, PTF_NOJOIN, PTF_PRESENT, PTF_N };
+enum { PTJ_MERGE_OFF, PTJ_EMPTY, PTJ_FEEDBACK, PTJ_HV, PTJ_IL, PTJ_STRIDE, PTJ_ABSENT, PTJ_POOLED,
+       PTJ_ACTION, PTJ_STATE, PTJ_CONST, PTJ_ICAP, PTJ_VCAP, PTJ_N };
+enum { PTO_MODE, PTO_RAW_OFF, PTO_DBG, PTO_HUD, PTO_CPU_RANGE, PTO_NO_HV, PTO_RAW_REJECT, PTO_N };
+static unsigned g_ptf_why = PTF_OTHER, g_ptf_n[PTF_N], g_ptf_method[0x800];
+static unsigned g_ptj_n[PTJ_N], g_pto_n[PTO_N];
+#define PTF_WHY(w) ((void)(g_pt_on > 0 ? (g_ptf_why = (w)) : 0))
+#define PTO_COUNT(r) ((void)(g_pt_on > 0 ? g_pto_n[r]++ : 0))
+/* One line with the counts since the last call, then zeroes them: the five
+ * methods that most often sent the gathered draws. */
+static void pt_why_report(FILE *f)
+{
+    unsigned top[5] = {0}, n = 0;
+    char buf[160];
+    int at = 0;
+    for (unsigned m = 0; m < 0x800; m++) {
+        unsigned k;
+        if (!g_ptf_method[m]) continue;
+        if (n < 5) k = n++;
+        else if (g_ptf_method[m] > g_ptf_method[top[4]]) k = 4;
+        else continue;
+        top[k] = m;
+        while (k && g_ptf_method[top[k - 1]] < g_ptf_method[top[k]]) { unsigned t = top[k]; top[k] = top[k - 1]; top[k - 1] = t; k--; }
+    }
+    buf[0] = 0;
+    for (unsigned i = 0; i < n && at < (int)sizeof buf - 24; i++)
+        at += snprintf(buf + at, sizeof buf - at, " %04X:%u", top[i] << 2, g_ptf_method[top[i]]);
+    fprintf(f, "  [PORTPERF-WHY] flush: method %u note %u draw %u nojoin %u present %u other %u;"
+               " nojoin: off %u empty %u feedback %u vp %u layout %u stride %u absent %u pooled %u action %u state %u const %u icap %u vcap %u;"
+               " old path: mode %u raw_off %u dbg %u hud %u cpu_range %u no_vp %u raw_reject %u; top methods%s\n",
+            g_ptf_n[PTF_METHOD], g_ptf_n[PTF_NOTE], g_ptf_n[PTF_DRAW], g_ptf_n[PTF_NOJOIN], g_ptf_n[PTF_PRESENT], g_ptf_n[PTF_OTHER],
+            g_ptj_n[PTJ_MERGE_OFF], g_ptj_n[PTJ_EMPTY], g_ptj_n[PTJ_FEEDBACK], g_ptj_n[PTJ_HV], g_ptj_n[PTJ_IL], g_ptj_n[PTJ_STRIDE],
+            g_ptj_n[PTJ_ABSENT], g_ptj_n[PTJ_POOLED], g_ptj_n[PTJ_ACTION], g_ptj_n[PTJ_STATE], g_ptj_n[PTJ_CONST], g_ptj_n[PTJ_ICAP], g_ptj_n[PTJ_VCAP],
+            g_pto_n[PTO_MODE], g_pto_n[PTO_RAW_OFF], g_pto_n[PTO_DBG], g_pto_n[PTO_HUD], g_pto_n[PTO_CPU_RANGE], g_pto_n[PTO_NO_HV], g_pto_n[PTO_RAW_REJECT],
+            buf[0] ? buf : " -");
+    memset(g_ptf_n, 0, sizeof g_ptf_n); memset(g_ptf_method, 0, sizeof g_ptf_method);
+    memset(g_ptj_n, 0, sizeof g_ptj_n); memset(g_pto_n, 0, sizeof g_pto_n);
+}
 static UINT g_mb_stride_next;   /* the vertex size of the batch about to begin */
 /* (1.9.5) Draws that differ only in their vertex-program constants drawn as
  * one. Each set of constants the batch uses is written into the vertex ring
@@ -3865,6 +3961,11 @@ static int gpu_mb_begin(uint32_t vneed, uint32_t inum)
 static void gpu_mb_flush(void)
 {
     UINT stride;
+    if (g_pt_on > 0) {
+        unsigned why = g_ptf_why;
+        g_ptf_why = PTF_OTHER;
+        if (g_mb.on) g_ptf_n[why]++;
+    }
     if (!g_mb.on) return;
     g_mb.on = 0;
     g_mb_skip_targets = 0;
@@ -3934,10 +4035,134 @@ static int gpu_mb_state_compatible(uint32_t changes, int pooled)
     return (changes & ~allowed) == 0;
 }
 
+
+/* The host renderer submits triangle lists. Inline vertices and raw
+ * uploads can use the translated indices without remapping each vertex. */
+static uint32_t gpu_expanded_index_count(uint32_t count)
+{
+    if (count < 3) return 0;
+    switch (s_gpu.prim) {
+    case NV_PRIM_TRIANGLES: return count - count % 3;
+    case NV_PRIM_QUADS: return (count / 4) * 6;
+    case NV_PRIM_QUAD_STRIP: return ((count - 2) / 2) * 6;
+    case NV_PRIM_TRIANGLE_STRIP:
+    case NV_PRIM_TRIANGLE_FAN:
+    case NV_PRIM_POLYGON: return (count - 2) * 3;
+    default: return 0;
+    }
+}
+
+/* (0.5.0) RECOMP_FIX_EXPAND_SIMD. Strips, quads and quad strips turned into
+ * a triangle list one index at a time. Each step reads four source indices
+ * and writes the same six the scalar loop below writes (a shuffle each for the
+ * first four and the last two), so the index buffer is identical. Fans and
+ * polygons keep the scalar loop. Returns 0 when it did not expand. =0 uses
+ * the scalar loops for every primitive again. */
+static int gpu_expand_indices_simd(uint32_t *d, uint32_t delta)
+{
+    const uint32_t *x = s_gpu.idx;
+    const uint32_t n = s_gpu.idx_count;
+    const __m128i offset = _mm_set1_epi32((int)delta);
+    uint32_t i, k = 0;
+#define EXPAND6(head, tail) do { \
+        __m128i v = _mm_add_epi32(_mm_loadu_si128((const __m128i *)(x + i)), offset); \
+        _mm_storeu_si128((__m128i *)(d + k), _mm_shuffle_epi32(v, head)); \
+        _mm_storel_epi64((__m128i *)(d + k + 4), _mm_shuffle_epi32(v, tail)); \
+        k += 6; \
+    } while (0)
+    switch (s_gpu.prim) {
+    case NV_PRIM_TRIANGLE_STRIP:
+        /* triangles i (even) and i+1 (odd): a b c, then c b d */
+        for (i = 0; i + 3 < n; i += 2) EXPAND6(_MM_SHUFFLE(2, 2, 1, 0), _MM_SHUFFLE(3, 3, 3, 1));
+        if (i + 2 < n) { d[k] = x[i] + delta; d[k + 1] = x[i + 1] + delta; d[k + 2] = x[i + 2] + delta; }
+        return 1;
+    case NV_PRIM_QUADS:   /* a b c, a c d */
+        for (i = 0; i + 3 < n; i += 4) EXPAND6(_MM_SHUFFLE(0, 2, 1, 0), _MM_SHUFFLE(3, 3, 3, 2));
+        return 1;
+    case NV_PRIM_QUAD_STRIP:   /* a b d, a d c */
+        for (i = 0; i + 3 < n; i += 2) EXPAND6(_MM_SHUFFLE(0, 3, 1, 0), _MM_SHUFFLE(3, 3, 2, 3));
+        return 1;
+    default:
+        return 0;
+    }
+#undef EXPAND6
+}
+
+static void gpu_expand_indices_scalar(uint32_t *d, uint32_t nidx, uint32_t delta);
+
+static void gpu_expand_indices(uint32_t *d, uint32_t nidx, uint32_t delta)
+{
+    static int simd = -1;
+    if (simd < 0) simd = xbox_RecompFix("EXPAND_SIMD");
+    if (simd && gpu_expand_indices_simd(d, delta)) return;
+    gpu_expand_indices_scalar(d, nidx, delta);
+}
+
+static void gpu_expand_indices_scalar(uint32_t *d, uint32_t nidx, uint32_t delta)
+{
+    const uint32_t *x = s_gpu.idx;
+    uint32_t n = s_gpu.idx_count, i, k = 0;
+#define PUTI(v) (d[k++] = (v) + delta)
+    switch (s_gpu.prim) {
+    case NV_PRIM_TRIANGLES: {
+        const __m128i offset = _mm_set1_epi32((int)delta);
+        for (i = 0; nidx - i >= 4; i += 4) {
+            __m128i indices = _mm_loadu_si128((const __m128i *)(x + i));
+            _mm_storeu_si128((__m128i *)(d + k), _mm_add_epi32(indices, offset));
+            k += 4;
+        }
+        for (; i < nidx; i++) PUTI(x[i]);
+        break;
+    }
+    case NV_PRIM_TRIANGLE_STRIP:
+        for (i = 0; i + 2 < n; i++) {
+            if (i & 1) { PUTI(x[i+1]); PUTI(x[i]); PUTI(x[i+2]); }
+            else       { PUTI(x[i]); PUTI(x[i+1]); PUTI(x[i+2]); }
+        }
+        break;
+    case NV_PRIM_QUADS:
+        for (i = 0; i + 3 < n; i += 4) { PUTI(x[i]); PUTI(x[i+1]); PUTI(x[i+2]); PUTI(x[i]); PUTI(x[i+2]); PUTI(x[i+3]); }
+        break;
+    case NV_PRIM_QUAD_STRIP:
+        for (i = 0; i + 3 < n; i += 2) { PUTI(x[i]); PUTI(x[i+1]); PUTI(x[i+3]); PUTI(x[i]); PUTI(x[i+3]); PUTI(x[i+2]); }
+        break;
+    default:
+        for (i = 1; i + 1 < n; i++) { PUTI(x[0]); PUTI(x[i]); PUTI(x[i+1]); }
+        break;
+    }
+#undef PUTI
+}
+
+/* INLINE_ARRAY and immediate vertices number their slots consecutively.
+ * These topologies reference new indices in order. Quad strips first use
+ * vertex 3 before vertex 2, so keep their original slot order. */
+static int gpu_try_inline_indices(uint32_t *nverts)
+{
+    uint32_t count = s_gpu.idx_count;
+    if (!s_gpu.inline_active || count > SW3D_CACHE || s_gpu.prim == NV_PRIM_QUAD_STRIP) return 0;
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *e = getenv("RECOMP_INLINE_INDEX_MAP");
+        enabled = !(e && strcmp(e, "0") == 0);
+    }
+    if (!enabled) return 0;
+    uint32_t index_count = gpu_expanded_index_count(count);
+    if (!index_count) return 0;
+    if (s_gpu.prim == NV_PRIM_TRIANGLES) count = index_count;
+    if (s_gpu.prim == NV_PRIM_QUADS) count &= ~3u;
+    if ((count > g_vidx_cap && !gpu_reserve_vertex_slots(count)) ||
+        (index_count > g_idx_cap && !gpu_reserve_indices(index_count))) return 0;
+    rt_copy(g_vidx, s_gpu.idx, count * sizeof *g_vidx);
+    gpu_expand_indices(g_idx, index_count, 0);
+    *nverts = count;
+    g_nidx = index_count;
+    return 1;
+}
+
 static int gpu_batch_raw(HwVp *hv)
 {
     static const uint8_t *mem;
-    uint32_t n = s_gpu.idx_count, i, lo = 0xFFFFFFFFu, stride = 0, span = 0, mn = 0xFFFFFFFFu, mx = 0;
+    uint32_t n = s_gpu.idx_count, i, lo = UINT32_MAX, stride = 0, span = 0;
     uint32_t sig[16], nvert, vbytes, nidx = 0, packed_inputs = 0;
     const uint8_t *src;
     int absent = 0, pooled;
@@ -3965,11 +4190,8 @@ static int gpu_batch_raw(HwVp *hv)
         sig[i] = (o << 8) | (uint32_t)f;
     }
     /* the vertices the draw uses */
-    for (i = 0; i < n; i++) {
-        uint32_t x = s_gpu.idx[i];
-        if (x < mn) mn = x;
-        if (x > mx) mx = x;
-    }
+    DrawIndexRange range = draw_index_range();
+    uint32_t mn = range.min, mx = range.max;
     if (mx - mn >= 65536 * 4) return 0;
     nvert = mx - mn + 1;
     if (nvert > 4 * n + 256) return 0;  /* sparse indices: pack only the vertices used */
@@ -3994,13 +4216,7 @@ static int gpu_batch_raw(HwVp *hv)
     il = pooled ? raw_layout_p(hv, sig) : NULL;
     if (!il) { pooled = 0; il = raw_layout(hv, sig); }
     if (!il) return 0;
-    switch (s_gpu.prim) {
-    case NV_PRIM_TRIANGLES: nidx = n - n % 3; break;
-    case NV_PRIM_TRIANGLE_STRIP: nidx = (n - 2) * 3; break;
-    case NV_PRIM_QUADS: nidx = (n / 4) * 6; break;
-    case NV_PRIM_QUAD_STRIP: nidx = n >= 4 ? ((n - 2) / 2) * 6 : 0; break;
-    default: nidx = (n - 2) * 3; break;   /* fan, polygon */
-    }
+    nidx = gpu_expanded_index_count(n);
     if (!nidx) return 1;
     /* Combine compatible draws as a triangle list. Strips and fans are
      * expanded with their original order and winding. The batch goes out
@@ -4028,6 +4244,15 @@ static int gpu_batch_raw(HwVp *hv)
             static unsigned r[8], c;
             r[!g_mb.on ? 0 : g_mb.hv != hv ? 1 : g_mb.il != il ? 2 : g_mb.stride != stride ? 3 : g_mb.absent != absent ? 4 : s_3d.stencil_test ? 5 : 6]++;
             if (++c % 200 == 0) fprintf(stderr, "  [MBDBG] joined %u off %u hv %u il %u stride %u absent %u stencil %u size %u\n", g_mb_joined, r[0], r[1], r[2], r[3], r[4], r[5], r[6]);
+        }
+        if (!join && g_pt_on > 0) {
+            uint32_t bad = s_last_chg & ~(CHG_VERTEX_OFFSETS | (pooled ? CHG_CONST : 0u));
+            g_ptj_n[!merge ? PTJ_MERGE_OFF : !g_mb.on ? PTJ_EMPTY : g_stg_feedback ? PTJ_FEEDBACK
+                : g_mb.hv != hv ? PTJ_HV : g_mb.il != il ? PTJ_IL : g_mb.stride != stride ? PTJ_STRIDE
+                : g_mb.absent != absent ? PTJ_ABSENT : g_mb.pooled != pooled ? PTJ_POOLED
+                : (bad & CHG_ACTION) ? PTJ_ACTION : (bad & CHG_STATE) ? PTJ_STATE : bad ? PTJ_CONST
+                : g_mb.nidx + nidx > g_mb.icap ? PTJ_ICAP : PTJ_VCAP]++;
+            g_ptf_why = PTF_NOJOIN;
         }
         if (!join) {
             int kept, deferred_targets = g_mb_skip_targets;
@@ -4064,43 +4289,12 @@ static int gpu_batch_raw(HwVp *hv)
         } else g_mb_joined++;
     }
     {   PT_T0(pt_r0);
-        uint32_t base = g_mb.vbytes / stride, k = g_mb.nidx, add = nvert * stride;
-        const uint32_t *x = s_gpu.idx;
-        uint32_t *d;
+        uint32_t base = g_mb.vbytes / stride, add = nvert * stride;
         rt_copy_wc(g_mb.vb + g_mb.vbytes, src, vbytes);
         if (add > vbytes) memset(g_mb.vb + g_mb.vbytes + vbytes, 0, add - vbytes);
         g_mb.vbytes += add;
-        d = g_mb.ib;
-#define PUTI(v) (d[k++] = base + ((v) - mn))
-        switch (s_gpu.prim) {
-        case NV_PRIM_TRIANGLES: {
-            const __m128i delta = _mm_set1_epi32((int)(base - mn));
-            for (i = 0; nidx - i >= 4; i += 4) {
-                __m128i indices = _mm_loadu_si128((const __m128i *)(x + i));
-                _mm_storeu_si128((__m128i *)(d + k), _mm_add_epi32(indices, delta));
-                k += 4;
-            }
-            for (; i < nidx; i++) PUTI(x[i]);
-            break;
-        }
-        case NV_PRIM_TRIANGLE_STRIP:
-            for (i = 0; i + 2 < n; i++) {
-                if (i & 1) { PUTI(x[i+1]); PUTI(x[i]); PUTI(x[i+2]); }
-                else       { PUTI(x[i]); PUTI(x[i+1]); PUTI(x[i+2]); }
-            }
-            break;
-        case NV_PRIM_QUADS:
-            for (i = 0; i + 3 < n; i += 4) { PUTI(x[i]); PUTI(x[i+1]); PUTI(x[i+2]); PUTI(x[i]); PUTI(x[i+2]); PUTI(x[i+3]); }
-            break;
-        case NV_PRIM_QUAD_STRIP:
-            for (i = 0; i + 3 < n; i += 2) { PUTI(x[i]); PUTI(x[i+1]); PUTI(x[i+3]); PUTI(x[i]); PUTI(x[i+3]); PUTI(x[i+2]); }
-            break;
-        default:
-            for (i = 1; i + 1 < n; i++) { PUTI(x[0]); PUTI(x[i]); PUTI(x[i+1]); }
-            break;
-        }
-#undef PUTI
-        g_mb.nidx = k;
+        gpu_expand_indices(g_mb.ib + g_mb.nidx, nidx, base - mn);
+        g_mb.nidx += nidx;
         g_mb.draws++;
         if (g_mb.pooled) {   /* (1.9.5) this draw's constants: a new set when they changed */
             uint32_t nv = add / stride;
@@ -4177,6 +4371,58 @@ static int gpu_dialogue_hud_piece(float left, float right, float top, float bott
         g_dialogue_hud = 1;
     return g_dialogue_hud && left >= 34.0f && right <= 592.0f &&
            top >= 60.0f && bottom <= 135.0f;
+}
+
+static int gpu_hash_indices(uint32_t *nverts)
+{
+    uint32_t i, n = s_gpu.idx_count;
+    if (!g_slot) {
+        uint32_t *slots = (uint32_t *)calloc(SW3D_CACHE * 2, sizeof *slots);
+        uint32_t *generations = (uint32_t *)calloc(SW3D_CACHE, sizeof *generations);
+        if (!slots || !generations) {
+            free(slots);
+            free(generations);
+            return 0;
+        }
+        g_slot = slots;
+        g_slot_gen = generations;
+    }
+    /* Only the legacy CPU-side index pass uses this cache. Clear the
+     * stamps on wrap instead of reusing a previous draw's slots. */
+    if (!++g_gen) {
+        memset(g_slot_gen, 0, SW3D_CACHE * sizeof *g_slot_gen);
+        g_gen = 1;
+    }
+    switch (s_gpu.prim) {
+    case NV_PRIM_TRIANGLES:
+        for (i = 0; i + 2 < n; i += 3) gpu_tri(s_gpu.idx[i], s_gpu.idx[i+1], s_gpu.idx[i+2], nverts);
+        break;
+    case NV_PRIM_TRIANGLE_STRIP:
+        for (i = 0; i + 2 < n; i++) {
+            if (i & 1) gpu_tri(s_gpu.idx[i+1], s_gpu.idx[i], s_gpu.idx[i+2], nverts);
+            else       gpu_tri(s_gpu.idx[i], s_gpu.idx[i+1], s_gpu.idx[i+2], nverts);
+        }
+        break;
+    case NV_PRIM_TRIANGLE_FAN:
+    case NV_PRIM_POLYGON:
+        for (i = 1; i + 1 < n; i++) gpu_tri(s_gpu.idx[0], s_gpu.idx[i], s_gpu.idx[i+1], nverts);
+        break;
+    case NV_PRIM_QUADS:
+        for (i = 0; i + 3 < n; i += 4) {
+            gpu_tri(s_gpu.idx[i], s_gpu.idx[i+1], s_gpu.idx[i+2], nverts);
+            gpu_tri(s_gpu.idx[i], s_gpu.idx[i+2], s_gpu.idx[i+3], nverts);
+        }
+        break;
+    case NV_PRIM_QUAD_STRIP:
+        for (i = 0; i + 3 < n; i += 2) {
+            gpu_tri(s_gpu.idx[i], s_gpu.idx[i+1], s_gpu.idx[i+3], nverts);
+            gpu_tri(s_gpu.idx[i], s_gpu.idx[i+3], s_gpu.idx[i+2], nverts);
+        }
+        break;
+    default:
+        return 0;
+    }
+    return 1;
 }
 
 static void gpu_batch(void)
@@ -4259,6 +4505,7 @@ static void gpu_batch(void)
     }
     else {
         PT_T0(pt_tg0);
+        PTF_WHY(PTF_DRAW);
         gpu_mb_flush();
         if (!gpu_bind_targets(need_depth)) return;
         if (!gpu_set_raster()) return;
@@ -4271,66 +4518,27 @@ static void gpu_batch(void)
         if (nul < 0) nul = getenv("RECOMP_GPU_NULL") != NULL;
         if (!dbg && !nul && !(hud && s_vpd_len <= 3 && gpu_wide_hud())) {
             uint32_t va0 = s_gpu.attr[0].offset | 0x80000000u;
-            HwVp *hv = (xbox_gpu_cpu_hi && va0 >= xbox_gpu_cpu_lo && va0 < xbox_gpu_cpu_hi) ? NULL : hwvp_lookup(0);
+            int cpu_range = xbox_gpu_cpu_hi && va0 >= xbox_gpu_cpu_lo && va0 < xbox_gpu_cpu_hi;
+            HwVp *hv = cpu_range ? NULL : hwvp_lookup(0);
             if (hv) {
                 if (s_vpd_len > 3) g_frame_3d = 1;
                 if (gpu_batch_raw(hv)) return;
-            }
-        }
-    }
+                PTO_COUNT(PTO_RAW_REJECT);
+            } else PTO_COUNT(cpu_range ? PTO_CPU_RANGE : PTO_NO_HV);
+        } else PTO_COUNT(dbg || nul ? PTO_DBG : PTO_HUD);
+    } else PTO_COUNT(s_3d.mode != 2 ? PTO_MODE : PTO_RAW_OFF);
     if (g_mb.on || g_mb_skip_targets) {   /* (not one for the gathered draws after all) */
         int st = g_mb_skip_targets;
+        PTF_WHY(PTF_DRAW);
         gpu_mb_flush();
         if (st && (!gpu_bind_targets(need_depth) || !gpu_set_raster())) return;
     }
-    if (!g_slot) {
-        uint32_t *slots = (uint32_t *)calloc(SW3D_CACHE * 2, sizeof *slots);
-        uint32_t *generations = (uint32_t *)calloc(SW3D_CACHE, sizeof *generations);
-        if (!slots || !generations) {
-            free(slots);
-            free(generations);
-            return;
-        }
-        g_slot = slots;
-        g_slot_gen = generations;
-    }
-    /* Only the legacy CPU-side index pass uses this cache. Clear the
-     * stamps on wrap instead of reusing a previous draw's slots. */
-    if (!++g_gen) {
-        memset(g_slot_gen, 0, SW3D_CACHE * sizeof *g_slot_gen);
-        g_gen = 1;
-    }
+    /* The raw path validates the span it uploads. Only the fallback below
+     * reads individual guest attributes through the CPU fetch plan. */
+    vertex_fetch_prepare();
     g_nidx = 0;
     PT_T0(pt_w0);
-    switch (s_gpu.prim) {
-    case NV_PRIM_TRIANGLES:
-        for (i = 0; i + 2 < n; i += 3) gpu_tri(s_gpu.idx[i], s_gpu.idx[i+1], s_gpu.idx[i+2], &nverts);
-        break;
-    case NV_PRIM_TRIANGLE_STRIP:
-        for (i = 0; i + 2 < n; i++) {
-            if (i & 1) gpu_tri(s_gpu.idx[i+1], s_gpu.idx[i], s_gpu.idx[i+2], &nverts);
-            else       gpu_tri(s_gpu.idx[i], s_gpu.idx[i+1], s_gpu.idx[i+2], &nverts);
-        }
-        break;
-    case NV_PRIM_TRIANGLE_FAN:
-    case NV_PRIM_POLYGON:
-        for (i = 1; i + 1 < n; i++) gpu_tri(s_gpu.idx[0], s_gpu.idx[i], s_gpu.idx[i+1], &nverts);
-        break;
-    case NV_PRIM_QUADS:
-        for (i = 0; i + 3 < n; i += 4) {
-            gpu_tri(s_gpu.idx[i], s_gpu.idx[i+1], s_gpu.idx[i+2], &nverts);
-            gpu_tri(s_gpu.idx[i], s_gpu.idx[i+2], s_gpu.idx[i+3], &nverts);
-        }
-        break;
-    case NV_PRIM_QUAD_STRIP:
-        for (i = 0; i + 3 < n; i += 2) {
-            gpu_tri(s_gpu.idx[i], s_gpu.idx[i+1], s_gpu.idx[i+3], &nverts);
-            gpu_tri(s_gpu.idx[i], s_gpu.idx[i+3], s_gpu.idx[i+2], &nverts);
-        }
-        break;
-    default:
-        return;
-    }
+    if (!gpu_try_inline_indices(&nverts) && !gpu_hash_indices(&nverts)) return;
     PT_ADD(PT_WALK, pt_w0);
     g_pt_old_n++;
     if (!g_nidx) return;
@@ -4502,6 +4710,7 @@ cpu_verts_ready:
     static int packed_mesh = -1;
     ID3D11Buffer *vertex_buffer = NULL, *index_buffer = NULL;
     UINT vbytes = nverts * sizeof(GVert);
+    PT_T0(upload_started);
     if (packed_mesh < 0) {
         const char *split = getenv("RECOMP_GPU_SPLIT_CPU_MESH");
         packed_mesh = !split || split[0] != '1';
@@ -4522,9 +4731,13 @@ cpu_verts_ready:
         vertex_buffer = g_vb;
         index_buffer = g_ib;
     }
+    PT_ADD(PT_FETCH, upload_started);
     (void)off;
     if (shadow_hook()) return;
+    PT_T0(stages_started);
     gpu_bind_stages();
+    PT_ADD(PT_STAGES, stages_started);
+    PT_T0(submit_started);
     gpu_set_blend(0);
     gpu_set_depth(g_cur_ds != NULL);
     g_ps_cur = hwps_lookup(&g_pskey);
@@ -4550,6 +4763,7 @@ cpu_verts_ready:
     s_gpu.tris_drawn += g_nidx / 3;
     s_gpu.drawn_offset = s_gpu.color_offset;
     gpu_record_draw_writes();
+    PT_ADD(PT_SUBMIT, submit_started);
 }
 
 /* NV2A rectangle bounds are inclusive; D3D scissors are half-open. An
@@ -5249,6 +5463,7 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
     extern volatile int xbox_frontend_hint;
     int menu2d = !movie && (crawl || xbox_frontend_hint == 1 || !g_frame_3d);
     int wide = g_aspect > 1.34f && !menu2d && !movie && g_ws_cam_tick != 0;
+    PTF_WHY(PTF_PRESENT);
     gpu_mb_flush();
     hud_frame_end();   /* this frame's HUD pieces, grouped (hud_wide_x) */
     g_dialogue_hud = 0;
@@ -5661,13 +5876,20 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
                 LONG stage;
                 int measure_present = gpu_diag_timers() || tt_stall_trace_on();
                 if (measure_present) QueryPerformanceCounter(&pa);
+                diag_gpu_end();   /* (Claude, 0.5.0) RECOMP_DIAG: the frame's last GPU command */
                 frame_limit();
+                if (measure_present) {   /* (Claude, 0.5.0) the limiter's share, for RECOMP_DIAG */
+                    LARGE_INTEGER pc;
+                    QueryPerformanceCounter(&pc);
+                    g_perf_cap_ticks += pc.QuadPart - pa.QuadPart;
+                }
                 if (xbox_FramebufferHwnd() != hwnd) return;
                 stage = xbox_FramebufferRelaunchPresentStage();
                 if (probe) stage_probe_backbuffer(probe, g_sc, &vp, g_post[21]);
                 hr = IDXGISwapChain_Present(g_sc, iv, (!iv && g_tear) ? DXGI_PRESENT_ALLOW_TEARING : 0);
                 if (probe) probe->presented = hr == S_OK;
                 if (measure_present) { QueryPerformanceCounter(&pb); g_perf_present_ticks += pb.QuadPart - pa.QuadPart; }
+                diag_gpu_begin();   /* (Claude, 0.5.0) RECOMP_DIAG: the next frame's first GPU command */
                 if (stage) xbox_FramebufferRelaunchPresented(hwnd, stage, hr);
             }
         }

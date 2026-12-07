@@ -45,6 +45,7 @@ static DWORD WINAPI xbox_thread_wrapper(LPVOID lpParameter)
     {
         const char *prof = getenv("RECOMP_PROF");
         if (prof && *prof == '1') xbox_ProfRegisterSelf(NULL);
+        xbox_DiagNameSelf(NULL);   /* (Claude, 0.5.0) RECOMP_DIAG */
     }
     info.StartRoutine(info.StartContext);
 

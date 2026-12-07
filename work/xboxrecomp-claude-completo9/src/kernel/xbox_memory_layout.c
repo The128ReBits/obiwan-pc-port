@@ -1586,8 +1586,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 #ifdef _WIN32
     const char *timing = getenv("RECOMP_GPU_TIMING");
     const char *trace = getenv("RECOMP_FIX_GPU_STALL_TRACE");
-    int measure = (timing && timing[0] == '1') || (trace && trace[0] == '1');
+    const char *diag = getenv("RECOMP_DIAG");   /* (Claude, 0.5.0) nv2a_gpu_tt.c */
+    int measure = (timing && timing[0] == '1') || (trace && trace[0] == '1') || (diag && diag[0] == '1');
     extern volatile long long g_perf_rt_ticks;
+    xbox_DiagNameSelf("render");
 #endif
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
         /* A flip held for its vblank (nv2a_flip_hold.h): this pass walks

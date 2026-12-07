@@ -29,6 +29,7 @@
 #include <shellapi.h>
 #include "obiwan_ajustes.h"
 #include "obiwan_ventana_juego.h"
+#include "obiwan_informe.h"
 
 #define LANZ_BUILD_W L"obiwan-claude-completo-9"
 #define LANZ_BUILD_A "obiwan-claude-completo-9"
@@ -43,7 +44,7 @@ static const wchar_t *const k_clear[] = {
     L"RECOMP_GPU_TIMING", L"RECOMP_GPU_INSPECT_DIR", L"RECOMP_GUEST_LOCK",
     L"RECOMP_GUEST_CPUS", L"RECOMP_FLIP_PACING", L"RECOMP_IRQ_SAFE_FORCE",
     L"RECOMP_KERNEL_LOG", L"RECOMP_TEX_STATS", L"RECOMP_STALL_SITES",
-    L"RECOMP_GATE_STATS",
+    L"RECOMP_GATE_STATS", L"RECOMP_DIAG",
 };
 
 static const wchar_t *const k_set[][2] = {
@@ -376,7 +377,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         }
         if (!game[0] && ed->edicion_codigo &&
             !aj_datos_edicion(base, dev, ed->id, game, MAX_PATH)) {
-            fail(L"Importa la ISO PAL de España en Idioma → Importar ISO.");
+            wchar_t wn[64]; a_wide(ed->nombre_es, wn, 64);
+            _snwprintf_s(msg, 2 * MAX_PATH, _TRUNCATE,
+                         L"Importa la ISO de la edición %s en Idioma → Importar ISO.", wn);
+            fail(msg);
             return 1;
         }
         if (!game[0] && !aj_datos_edicion(base, dev, ed->id, game, MAX_PATH) &&
@@ -412,8 +416,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         if (!aj_datos_edicion(base, dev, ed->edicion_codigo, codigo, MAX_PATH) ||
             _snwprintf_s(xbe, MAX_PATH, _TRUNCATE, L"%ls\\default.xbe", codigo) < 0 ||
             aj_edicion_xbe(xbe, base_hex) != aj_edicion(ed->edicion_codigo)) {
-            fail(L"Falta el ejecutable Xbox de la edición base de EE. UU. "
-                 L"Importa también la ISO USA para usar el castellano.");
+            wchar_t wn[64]; a_wide(ed->nombre_es, wn, 64);
+            _snwprintf_s(msg, 2 * MAX_PATH, _TRUNCATE,
+                         L"Falta el ejecutable Xbox de la edición base de EE. UU. "
+                         L"Importa también la ISO USA: la edición %s se juega con ese ejecutable.", wn);
+            fail(msg);
             return 1;
         }
     }
@@ -584,6 +591,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         if (stop) CloseHandle(stop);
         if (port) CloseHandle(port);
         if (job) CloseHandle(job);
+    }
+    if (medir && !g_seco) {   /* (0.5.0) el informe de "Jugar y medir", al lado del log */
+        wchar_t informe[MAX_PATH];
+        long seg;
+        _snwprintf_s(informe, MAX_PATH, _TRUNCATE, L"%s\\informe-%04u%02u%02u-%02u%02u%02u.txt",
+                     logdir, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        seg = inf_generar(log, informe, (long)code);
+        if (seg < 0) sal("[LAUNCH] no pude escribir el informe de la sesion\r\n");
+        else sal("[LAUNCH] informe: informe-%04u%02u%02u-%02u%02u%02u.txt (%ld segundos medidos)\r\n",
+                 st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, seg);
     }
     CloseHandle(g_log);
     if (code != 0) {

@@ -1013,6 +1013,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
     int fb_pinned;
     const char *test_headless = getenv("RECOMP_FB_HEADLESS");
     int headless = test_headless && test_headless[0] == '1';
+    { extern void xbox_DiagNameSelf(const char *); xbox_DiagNameSelf("ventana"); }   /* (Claude, 0.5.0) RECOMP_DIAG */
 
     (void)unused;
 

@@ -796,6 +796,9 @@ DWORD_PTR xbox_GuestCpuMask(void);
 void      xbox_GuestThreadPin(const char *role);
 /* (Claude completo-9) Startup-only sampling registration; NULL = title-N. */
 void      xbox_ProfRegisterSelf(const char *name);
+/* (Claude, 0.5.0) RECOMP_DIAG: names the calling thread in the [DIAG] CPU
+ * list (nv2a_gpu_tt.c); NULL = juego-N. Does nothing with RECOMP_DIAG off. */
+void      xbox_DiagNameSelf(const char *name);
 
 /* The guest CPU (kernel_guest_cpu.c, RECOMP_GUEST_LOCK=1): one guest thread
  * runs guest code at a time, as on the console. A guest thread joins before

@@ -322,6 +322,7 @@ static int ffgpu_compile_pending(void); /* (Claude completo-9) same worker */
 static DWORD WINAPI hwvp_thread(LPVOID unused)
 {
     (void)unused;
+    { extern void xbox_DiagNameSelf(const char *); xbox_DiagNameSelf("hwvp"); }   /* (Claude, 0.5.0) RECOMP_DIAG */
     {
         DWORD_PTR pm = 0, sm = 0;
         if (GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm) && (pm & ~(DWORD_PTR)1))
@@ -363,20 +364,59 @@ static int hwvp_enabled(void)
     return g_hwvp_on;
 }
 
-/* The shader for the current program, or NULL to use the CPU path. */
-static HwVp *hwvp_lookup(uint32_t packed_inputs)
+/* (0.5.0) RECOMP_FIX_HWVP_MEMO. A draw whose program is not the previous
+ * draw's (the title switching between programs it has loaded: A, B, A ...)
+ * hashed the whole program and searched the table for it again. The decoded
+ * program is fixed by where it starts and by s_vpd_wgen (s_vp_prog_wgen, which
+ * every write that changes a word of the program memory bumps, when it was
+ * decoded or last matched), so the entry found or made for (start, wgen,
+ * inputs) is remembered here and found again without hashing. Entries are
+ * never freed, and one that a RECOMP_HWVP_DENY hash keeps on the CPU is never
+ * remembered. =0 hashes and searches on every switch, as before. */
+#define HWVP_MEMO_SLOTS 64u
+static struct { uint64_t wgen; uint32_t start, len, packed; HwVp *e; } g_hwvp_memo[HWVP_MEMO_SLOTS];
+static int g_hwvp_memo_on = -1;
+static unsigned hwvp_memo_slot(uint32_t packed_inputs)
+{
+    uint32_t h = s_vpd_start * 0x9E3779B1u ^ (uint32_t)s_vpd_wgen * 0x85EBCA77u ^
+                 (uint32_t)(s_vpd_wgen >> 32) ^ packed_inputs * 0xC2B2AE3Du;
+    return (h ^ (h >> 15)) & (HWVP_MEMO_SLOTS - 1u);
+}
+static void hwvp_memo_put(uint32_t packed_inputs, HwVp *e)
+{
+    if (g_hwvp_memo_on) {
+        unsigned m = hwvp_memo_slot(packed_inputs);
+        g_hwvp_memo[m].wgen = s_vpd_wgen; g_hwvp_memo[m].start = s_vpd_start;
+        g_hwvp_memo[m].len = s_vpd_len; g_hwvp_memo[m].packed = packed_inputs;
+        g_hwvp_memo[m].e = e;
+    }
+}
+
+/* The table entry for the current decoded program read with these inputs
+ * (made if new), or NULL: kept on the CPU (RECOMP_HWVP_DENY) or no room. */
+static HwVp *hwvp_find(uint32_t packed_inputs)
 {
     uint32_t h, i;
     HwVp *e;
     static uint32_t last_gen[2];
     static HwVp *last_e[2];
     unsigned kind = packed_inputs != 0;
-    if (!g_hwvp_user || !hwvp_enabled() || s_3d.mode != 2 || s_vp_slow || !s_vpd_len) return NULL;
     /* (1.9.5) the same program as the last draw's: its entry, without hashing
      * and comparing the program again */
     e = last_e[kind];
     if (e && last_gen[kind] == s_vpd_rev && e->packed_inputs == packed_inputs)
-        return e->state == 1 ? e : NULL;
+        return e;
+    if (g_hwvp_memo_on < 0) g_hwvp_memo_on = xbox_RecompFix("HWVP_MEMO");
+    if (g_hwvp_memo_on) {
+        unsigned m = hwvp_memo_slot(packed_inputs);
+        e = g_hwvp_memo[m].e;
+        if (e && g_hwvp_memo[m].wgen == s_vpd_wgen && g_hwvp_memo[m].start == s_vpd_start &&
+            g_hwvp_memo[m].len == s_vpd_len && g_hwvp_memo[m].packed == packed_inputs) {
+            last_e[kind] = e;
+            last_gen[kind] = s_vpd_rev;
+            return e;
+        }
+    }
     h = hwvp_hash((const uint32_t (*)[4])s_vpd_src, s_vpd_len);
     {   /* testing: RECOMP_HWVP_DENY=hash,hash,... keeps those programs on the CPU */
         static char deny[512]; static int dl = -1;
@@ -390,7 +430,8 @@ static HwVp *hwvp_lookup(uint32_t packed_inputs)
             !memcmp(e->words, s_vpd_src, s_vpd_len * 16)) {
             last_e[kind] = e;
             last_gen[kind] = s_vpd_rev;
-            return e->state == 1 ? e : NULL;
+            hwvp_memo_put(packed_inputs, e);
+            return e;
         }
     }
     if (g_hwvp_n >= HWVP_MAX || (packed_inputs && g_hwvp_packed_n >= HWVP_MAX / 4))
@@ -425,7 +466,17 @@ static HwVp *hwvp_lookup(uint32_t packed_inputs)
     MemoryBarrier();
     g_hwvp_n++;
     if (e->src) SetEvent(g_hwvp_ev);
-    return e->state == 1 ? e : NULL;
+    hwvp_memo_put(packed_inputs, e);
+    return e;
+}
+
+/* The shader for the current program, or NULL to use the CPU path. */
+static HwVp *hwvp_lookup(uint32_t packed_inputs)
+{
+    HwVp *e;
+    if (!g_hwvp_user || !hwvp_enabled() || s_3d.mode != 2 || s_vp_slow || !s_vpd_len) return NULL;
+    e = hwvp_find(packed_inputs);
+    return e && e->state == 1 ? e : NULL;
 }
 
 /* Fill the raw-input buffer for nverts slots. */

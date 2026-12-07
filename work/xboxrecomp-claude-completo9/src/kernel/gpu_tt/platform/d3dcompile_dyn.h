@@ -28,13 +28,27 @@ static TT_SHADER_TLS long long s_stall_shader_ticks, s_stall_compile_ticks;
 static TT_SHADER_TLS unsigned s_stall_shader_misses;
 #undef TT_SHADER_TLS
 
+/* (Claude, 0.5.0) RECOMP_DIAG=1: the per-second diagnosis (nv2a_gpu_tt.c),
+ * off by default. It needs the stall counters below, so it turns them on. */
+static int tt_diag_on(void)
+{
+    static volatile LONG enabled = -1;
+    LONG mode = enabled;
+    if (mode < 0) {
+        const char *value = getenv("RECOMP_DIAG");
+        mode = value && value[0] == '1';
+        InterlockedCompareExchange(&enabled, mode, -1);
+    }
+    return mode;
+}
+
 static int tt_stall_trace_on(void)
 {
     static volatile LONG enabled = -1;
     LONG mode = enabled;
     if (mode < 0) {
         const char *value = getenv("RECOMP_FIX_GPU_STALL_TRACE");
-        mode = value && value[0] == '1';
+        mode = (value && value[0] == '1') || tt_diag_on();
         InterlockedCompareExchange(&enabled, mode, -1);
     }
     return mode;

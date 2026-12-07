@@ -1,0 +1,243 @@
+RESULTADOS DE PRUEBAS - AUDITORIA OFFLINE (2026-12-06)
+=======================================================
+
+El juego no se ha ejecutado. Solo se han ejecutado el compilador, dumpbin y los
+harnesses offline (perf.exe, tests\jinha5h, tests\blockres, dx12_probe,
+test_ediciones, test_importar_iso) y scripts Python que leen las ISO, que no
+cargan el juego ni partidas. Sin commit, sin push.
+
+Arbol:  work\xboxrecomp-claude-completo9 (sin commit; 6 archivos modificados,
+        501 lineas anadidas y 154 quitadas; tests\perf_offline\ nuevo)
+Logs:   work\offline_audit\logs\
+
+
+1. BUILD DEL JUEGO
+------------------
+Comando:   tools\build_claude_completo9.cmd                     rc=0
+Salida:    build\obiwan-claude-completo-9\obiwan_recomp.exe
+Tamano:    157.224.960 bytes, 2026-12-06 23:17
+SHA-256:   b96eea8cc47ecfc39b9b9f3ef6df6a8bc92c5e79a79b7c1ecabb70f9f94e7d25
+Logs:      build_final.txt, hash_exe_final.txt
+
+Mediciones apagadas por defecto: los timers PT (g_pt_on) solo se encienden
+con RECOMP_PERFRT=1 (nv2a_sw3d.inc:42-43, nv2a_pb_exec.c:447). Ningun cambio
+de la auditoria enciende trazas ni mediciones sin variable de entorno.
+
+
+2. COMPROBACIONES ESTATICAS
+---------------------------
+git -c core.whitespace=cr-at-eol diff --check        rc=0, 0 lineas  (diff_check_final.txt)
+
+cl /analyze de src\kernel\nv2a_gpu_tt.c (incluye el ejecutor TT, nv2a_d3d11*.inc,
+nv2a_sw3d.inc) con los defines y rutas del build del juego:
+    arbol de trabajo: 97 avisos en bruto, 0 errores
+    HEAD (git archive): 97 avisos en bruto, 0 errores
+    comparados sin numero de linea: 80 = 80 unicos; los 9 que difieren son los
+    mismos C6246 con otro numero de linea dentro del texto
+    => 0 avisos nuevos respecto a HEAD; 0 avisos en lineas cambiadas
+cl /analyze del harness perf.c: 15 avisos solo en codigo de prueba (C6308
+    realloc seguido de CHECK que aborta, C6385/C6001 en tablas locales,
+    C6031 _putenv). No se compilan en el juego.
+
+dumpbin /dependents /headers /imports de obiwan_recomp.exe (sin ejecutarlo)  (deps_final.txt)
+    solo DLL de sistema: d3d11, D3DCOMPILER_47, XINPUT1_4, Media Foundation,
+    user32/gdi32/winmm/... y CRT de release (VCRUNTIME140, api-ms-win-crt-*)
+    sin runtime de depuracion, sin d3d12.dll
+    Dynamic base + High Entropy VA + NX compatible
+
+
+3. HARNESS DEL RENDERER (tests\perf_offline\run_all.cmd)            rc=0
+------------------------------------------------------------------------
+perf.exe SHA-256: 13896c47a53ab462ceee7b5c76f653a0f6fe10baab3afc2a93622558ae79593c
+Dispositivos: WARP y hardware (NVIDIA RTX 5070 Ti)        log: perf_run_all_final.txt
+
+Digest (salida identica con el interruptor a 0 y a 1):        12/12 PASS
+    WALK_SW3D_SKIP, WALK_VTX_ARRAYS, GPU_SURFACE_MAPPED x WARP/HW x 4:3/16:9
+
+Casos (--cases, 67 por dispositivo):
+    WARP      pass=61 fail=6 warn=0 device_lost=0     PASS
+    hardware  pass=61 fail=6 warn=0 device_lost=0     PASS
+    Los 6 FAIL son los conocidos de puntos y lineas (l_lines, l_strip, l_loop,
+    l_loop32, p_points, p_arrays): no implementados en el renderer, documentado
+    en BUG_MATRIX B1. run_all solo acepta esos 6.
+    Cubren: indices de 16 y 32 bits, todas las primitivas de triangulos,
+    vertices inline e intercalados, cambios de constantes/texturas/shaders/RT,
+    estados repetidos, vuelta del pushbuffer, memoria fuera de rango.
+
+Perdida de dispositivo (--lose-device):          WARP PASS, hardware PASS
+Barridos de fallo parcial (--fail-sweep):
+    create   64 puntos, 128 ejecuciones/dispositivo   WARP PASS, HW PASS
+             93 recuperadas, 35 a software, 0 degradadas, 0 caidas, 0 cuelgues
+    map      88 puntos, 176 ejecuciones               WARP PASS, HW PASS (176 recuperadas)
+    alloc    27 puntos,  54 ejecuciones               WARP PASS, HW PASS (54 recuperadas)
+Regresiones exigidas con el arreglo apagado:
+    GPU_SURFACE_MAPPED=0  -> o_surface_gap cae (0xC0000005), como antes      PASS
+    GPU_LOST_WINDOW=0     -> se pierden los fotogramas software, como antes  PASS
+
+Tiempos del frame sintetico (1.900 draws, tipo L05_7):
+    hw_4x3     walk_med 1,828 ms  present 0,047  gpu 0,882   313 draws / 312 envios
+    warp_4x3   walk_med 5,568 ms  present 0,164  gpu 112,98
+    hw_16x9    walk_med 2,051 ms  present 0,049  gpu 0,960   513 draws / 212 envios
+    warp_16x9  walk_med 7,074 ms  present 0,191  gpu 152,16
+    Nota: en esta ejecucion todo (tambien present y GPU) salio unas 2 veces mas
+    rapido que en las anteriores, asi que es el entorno: estos tiempos absolutos
+    no se comparan con los de logs anteriores. Para la mejora, ver punto 5.
+
+
+4. TESTS jinha5h + blockres (tests\jinha5h\run_all.cmd)             rc=0
+------------------------------------------------------------------------
+83 lineas PASS, 0 FAIL                               log: tests_jinha5h_final.txt
+Incluye: scanout y superficies aliadas (a/b/c/d), orden clear/draw/blit/resolve/
+present a 1x y 4x, presion de 48 superficies, snapshot de VB, versiones
+encadenadas, wrap por JUMP, rechazos seguros, pool de 8 MiB, publicacion desde
+dos hilos, contadores, modo snapshot.
+
+
+5. MEJORA DE VELOCIDAD (A/B alternado en la misma sesion)
+---------------------------------------------------------
+tools\ab_env.py perf.exe WALK_SW3D_SKIP,WALK_VTX_ARRAYS, hardware, 200 frames
+(20 de calentamiento), 9 ejecuciones por lado         log: ab_final_env.txt
+    apagado  walk_med 2,334 ms
+    encendido walk_med 2,015 ms
+    delta    -0,319 ms  (-13,7 %)
+    contadores identicos: 2297 llamadas D3D11, 313 draws, 312 envios, 1588 fusionados
+Es el frame sintetico. Los fps reales en partida no se han medido (requiere partida).
+
+
+6. SONDA DIRECT3D 12 (work\offline_audit\dx12_probe\compilar.cmd all)
+---------------------------------------------------------------------
+Compila con /W4 /analyze sin avisos. DX12_PROBE pass en WARP y en RTX 5070 Ti.
+21 shaders del renderer compilados sin cambios; 18 pipelines creados; draw y
+readback correctos en los dos dispositivos.     log: dx12_probe.txt
+Conclusion en DX12_FEASIBILITY.md: no compensa ahora.
+
+
+7. QUE NO CUBREN ESTAS PRUEBAS
+------------------------------
+- Concurrencia real CPU/NV2A del juego, fps reales, TDR real del driver.
+- Los fallos visuales abiertos (Jin'ha L02_1a, Escape L02_4, cascada, Theed,
+  agua de Naboo, sombras, video recortado) y los parones de combate.
+- Idiomas: voces, subtitulos, acentos y menus en partida (ver punto 8).
+Todo eso esta en BUG_MATRIX.md como "requiere partida".
+
+
+8. IDIOMAS: FRANCIA, ALEMANIA E ITALIA (detalle en EDICIONES.md)
+----------------------------------------------------------------
+Las ISO solo se han leido (ediciones_iso.py). Nada del juego se ha ejecutado.
+
+ediciones_test\build_test_ediciones.cmd     cl /W4 /WX, rc=0   (build_test_ediciones.txt)
+ediciones_test\test_ediciones.exe XBES TMP  rc=0               (test_ediciones.txt)
+    RESULTADO: 181 bien, 0 mal
+    - tabla aj_ediciones: ids, SHA y partidas unicos; idiomas 1/1/5/4/3/6
+    - aj_edicion_xbe reconoce los 6 XBE reales extraidos de las ISO
+    - [Language] edicion: 6 ids, mayusculas, rechazo de un id falso
+    - aj_cargar con edicion = spain/france/germany/italy: sin avisos
+    - lanzador (paso 3 replicado): es/fr/de/it -> codigo game\usa, idioma
+      5/4/3/6; europe rechazada; fallan como deben: sin USA, USA falsa,
+      XBE de otra edicion, edicion sin importar; mixto instalacion+dev ok
+
+Comparacion de datos con la USA (ediciones\*.txt):
+    comparacion.txt   ningun archivo USA falta en fr/de/it; cambian voces,
+                      bundles, snapshot, 26 swf, scripts, dlg, 2 dds
+    formatos.txt      ningun formato de audio que la USA no tenga; bundles
+                      "BUNDLE n" validos para el lector USA (loc_002C3A09)
+    swf_acciones.txt  26 swf distintos por edicion: solo cambian textos,
+                      ningun identificador nuevo ni perdido, 0 FSCommand
+
+Ejecutables de herramientas recompilados (SHA-256):
+    Obi-Wan.exe             bd90b72ad81f394f59e43f7108327c42122594de54b290d1b0026e29c46e2ea1
+    Jugar Obi-Wan.exe       94ef8f9d5788b4c7c87588bfc970cc5db463b374856ad1b3fc591810b33a2c34
+    Configurar Obi-Wan.exe  f3436c84ea1ae841540bbe95e8973ec06606d6bfc3643fbbf4a405c4af4adf85
+obiwan_recomp.exe no cambia (punto 1).
+
+
+9. ISO REDUCIDAS (detalle en EDICIONES.md, "Reducir las ISO")
+-------------------------------------------------------------
+Durante las pruebas las originales solo se leyeron y no cambiaron (tamano y
+fecha). Despues, el 2026-12-07 y con el OK del usuario, se sustituyeron por
+las reducidas (mismo nombre, misma carpeta) y se borraron. Cada reducida se
+comprobo antes y despues de moverla: 6/6 con el SHA-256 de su json.
+Espacio libre en C: de 282 a 326 GB.
+
+tools\reducir_iso.py (xiso compacta, verificada contra el inventario antes
+de renombrar)                                           (reducir_iso.txt)
+    6 ISO en iso_reducidas\: 12,52 GB en total frente a 43,73 GB (GB = 2^30)
+    usa 8383, europe 8383, spain 8411, france 8410, germany 8410, italy 8411
+    archivos: los mismos que la original (ruta, tamano, SHA-256)
+
+iso_test\build_test_importar_iso.cmd    cl /W4 /WX, rc=0   (build_test_importar_iso.txt)
+iso_test\test_importar_iso.exe RED ORIG TMP  rc=0           (test_importar_iso.txt)
+    RESULTADO: 59 bien, 0 mal
+    - configurador_obiwan_tareas.inc sin cambios
+    - las 12 ISO identificadas: reducida en particion 0, original en
+      0x18300000; misma edicion, numero de archivos y SHA del XBE
+    - importar USA reducida: 8383 archivos, 30,0 s
+    - importar Francia reducida despues: 8410 archivos, 24,3 s; 5999 enlaces
+      duros a la USA (1,42 GB), unos 660 MB propios
+    - repetir Francia: error 208 (ya importada)
+    - verificar: usa 8383/8383, france 8410/8410
+    - reducida cortada a 64 MB: error 215 "archivo fuera de la ISO", sin
+      carpetas creadas
+    - comparar_extraccion.py usa y france contra el inventario de la ISO
+      original: 0 faltan, 0 sobran, 0 distintos (rc=0 los dos)
+    - carpeta temporal de la prueba borrada al terminar
+
+iso_test\comprobar_instalador_iso.py RED ORIG INV  rc=0    (test_instalador_iso.txt)
+    RESULTADO: 9 bien, 0 mal
+    - open_iso() de tools\instalar_obiwan.py (lo que hace --comprobar-iso),
+      sin ejecutar su main()
+    - USA reducida aceptada en la particion 0, misma lista que la original
+    - las 5 PAL se rechazan igual reducidas que originales (el instalador
+      solo admite la USA; las PAL entran por el configurador)
+    - 8383 archivos leidos con Xdvdfs.copy(): SHA-256 igual al inventario
+
+No probado: xemu y extract-xiso. Las reducidas no son volcados exactos del
+DVD (sin particion de video ni relleno). test_importar_iso y
+comprobar_instalador_iso comparan con las originales: ya no se pueden
+repetir tal cual.
+
+
+10. VERSION 0.5.0 (2026-12-07): CAMBIOS 7-10 Y RECOMP_DIAG
+----------------------------------------------------------
+Detalle en CHANGES.md ("cuatro optimizaciones del trabajo por draw" y
+"diagnostico de partida"). Tampoco aqui se ejecuto el juego. Esta version
+si se publica (commit, etiqueta v0.5.0 y release, con el OK del usuario).
+
+Builds (todos rc=0, 2026-12-07 03:35):
+    obiwan_recomp.exe       157.244.416 bytes
+        c28c8effbe4251fb4c2ed75eb0adbe687f94bb44491ceaa10dded6b4376ab98e
+    Obi-Wan.exe             704.512 bytes (/W4 /WX)
+        e30d7778fba2aa6df3aaaf766b5ae75504731f5b694c786f602347562ece3e32
+    Jugar Obi-Wan.exe       306.688 bytes
+        87cc75159bbff169928369709a480a068d78176e0f8c35123caf357009fa228d
+    Configurar Obi-Wan.exe  589.312 bytes
+        246e1fee24fd07305e0e4ec77d6c7f8dcaef7ea53617b283570e5c4246350966
+
+Mediciones apagadas por defecto: el hilo de diagnostico, las consultas de
+timestamp y el informe solo existen con RECOMP_DIAG=1, que pone "Jugar y
+medir" (RECOMP_MEDIR). "Jugar" normal no lo enciende.
+
+tests\perf_offline\run_all.cmd                       rc=0   (perf_run_all_050.txt)
+    perf.exe SHA-256: 3be8d4f9e7146306695631076dda0bc9793c2648fa148dc06efba8a99d45cf54
+    --selftest-opt: SELFTEST PASS (expand 2040 casos, 400000 busquedas de
+        textura, 30000 pasos y 80000 busquedas de programa con 512
+        programas, 0 fallos)
+    --cases WARP y hardware: pass=61 fail=6 warn=0 device_lost=0 (los 6 de
+        puntos y lineas de siempre)
+    digest hardware con RECOMP_DIAG=1: image, draws, uploads y state iguales
+        a la referencia; solo cambia calls (37bceb922a759463 frente a
+        28bbe66fdc96c1ae) por las consultas de timestamp
+tests\jinha5h\run_all.cmd                            rc=0   (tests_jinha5h_050.txt)
+    83 PASS
+tests\diag_offline\compilar.cmd                      rc=0   (test_diag_050.txt)
+    test_diag.exe SHA-256: 136e443e24574d2f42986dfb80a579d71b020f9acb078ad697d29e8c594e3ca0
+    100 pruebas, 0 fallos (veredicto por segundo, lectura del log, informe,
+        informe sin rutas del PC, log vacio o cortado)
+    Sin argumento escribe en .build, que el acceso controlado a carpetas
+        bloquea en Documentos (2 fallos "crear sesion.log"): hay que pasar
+        la carpeta, como hace compilar.cmd con %TEMP%.
+tools\mutate.py (11 mutaciones)                      rc=0   (mutation_050.txt)
+    11/11 detectadas: 5 por digest o --cases, 6 por --selftest-opt
+
+No cubierto: ninguna partida real. Que los FPS suban en partida no esta
+demostrado; el informe de "Jugar y medir" es la forma de medirlo.

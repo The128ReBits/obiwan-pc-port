@@ -40,6 +40,7 @@ static uint8_t *guest;
 static uint32_t guest_top = XBOX_CONTIG_SIZE;
 static uint8_t page_names[XBOX_CONTIG_SIZE >> 12];
 static int test_scanout = 1;
+static int test_index_ranges;
 static const char *test_stage_option;
 static unsigned test_probe_maps, test_probe_flushes;
 static ID3D11Resource *test_busy_resource;
@@ -50,6 +51,7 @@ volatile uint32_t g_nv2a_last_swap;
 
 const char *recomp_cgetenv(const char *name)
 {
+    if (test_index_ranges && !strcmp(name, "RECOMP_NO_3D")) return "1";
     if (!strcmp(name, "RECOMP_STAGE_PROBE")) return test_stage_option;
     if (!strcmp(name, "RECOMP_GSURF_KEEP_EPOCH")) return getenv(name);
     if (!strcmp(name, "RECOMP_SYNC_KEEP_DRAWN") || !strcmp(name, "RECOMP_SYNC_NEED_LOCK")) return getenv(name);
@@ -59,6 +61,7 @@ const char *recomp_cgetenv(const char *name)
 
 int xbox_RecompFix(const char *name)
 {
+    if (test_index_ranges && !strcmp(name, "VERTEX_FETCH_PLAN")) return 1;
     if (!strcmp(name, "PRESENT_SCANOUT")) return test_scanout;
     static const char *const enabled[] = {
         "PRESENT_COLOR_DRAW", "PRESENT_EXACT_VIEW", "PRESENT_SURFACE_WRITE_ORDER",
@@ -353,6 +356,62 @@ static void reset_surfaces(void)
 #include "casos_medicion.inc"
 #include "casos_sonda.inc"
 
+static void check_index_range(uint32_t min, uint32_t max)
+{
+    tt_pb_exec_method(0, NV097_SET_BEGIN_END, 0);
+    CHECK(s_draw_index_range_ready);
+    CHECK(s_draw_index_range.min == min && s_draw_index_range.max == max);
+    CHECK(s_fetch_min == min && s_fetch_max == max);
+    CHECK(!s_fetch_active);
+}
+
+static void test_index_range_per_draw(void)
+{
+    tt_pb_exec_method(0, NV097_SET_BEGIN_END, NV_PRIM_TRIANGLES);
+    tt_pb_exec_method(0, NV097_ARRAY_ELEMENT16, 0x00110004);
+    tt_pb_exec_method(0, NV097_ARRAY_ELEMENT16, 0x000B0007);
+    check_index_range(4, 17);
+
+    /* A second draw starts a fresh range and keeps full unsigned indices. */
+    tt_pb_exec_method(0, NV097_SET_BEGIN_END, NV_PRIM_TRIANGLES);
+    tt_pb_exec_method(0, NV097_ARRAY_ELEMENT32, 0x80000000u);
+    tt_pb_exec_method(0, NV097_ARRAY_ELEMENT32, 42);
+    tt_pb_exec_method(0, NV097_ARRAY_ELEMENT32, UINT32_MAX);
+    check_index_range(42, UINT32_MAX);
+}
+
+static void test_inline_slot_order(void)
+{
+    const uint32_t modes[] = {NV_PRIM_TRIANGLES, NV_PRIM_TRIANGLE_STRIP,
+                             NV_PRIM_TRIANGLE_FAN, NV_PRIM_POLYGON, NV_PRIM_QUADS};
+    uint32_t expected[60];
+    s_gpu.inline_active = 1;
+    for (unsigned m = 0; m < ARRAYSIZE(modes); ++m) {
+        s_gpu.prim = modes[m];
+        for (uint32_t count = 3; count <= 20; ++count) {
+            uint32_t old_slots = 0, direct_slots = 0;
+            s_gpu.idx_count = count;
+            for (uint32_t i = 0; i < count; ++i) s_gpu.idx[i] = i;
+            g_nidx = 0;
+            CHECK(gpu_hash_indices(&old_slots));
+            uint32_t old_indices = g_nidx;
+            if (!old_indices) continue;
+            memcpy(expected, g_idx, old_indices * sizeof *g_idx);
+            g_nidx = 0;
+            CHECK(gpu_try_inline_indices(&direct_slots));
+            CHECK(old_slots == direct_slots && old_indices == g_nidx);
+            CHECK(!memcmp(expected, g_idx, g_nidx * sizeof *g_idx));
+            for (uint32_t i = 0; i < direct_slots; ++i) CHECK(g_vidx[i] == i);
+        }
+    }
+    uint32_t slots = 0;
+    s_gpu.prim = NV_PRIM_QUAD_STRIP;
+    CHECK(!gpu_try_inline_indices(&slots));
+    s_gpu.prim = NV_PRIM_TRIANGLES;
+    s_gpu.inline_active = 0;
+    CHECK(!gpu_try_inline_indices(&slots));
+}
+
 int main(int argc, char **argv)
 {
     SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
@@ -360,6 +419,7 @@ int main(int argc, char **argv)
     CHECK(argc >= 3);
     CHECK(!strcmp(argv[2], "warp") || !strcmp(argv[2], "hardware"));
     test_scanout = argc == 3 || strcmp(argv[3], "fallback");
+    test_index_ranges = !strcmp(argv[1], "indices");
     if (!strcmp(argv[1], "sonda")) {
         CHECK(argc == 5 && (!strcmp(argv[3], "sdr") || !strcmp(argv[3], "scrgb")));
         test_stage_option = "1";
@@ -374,6 +434,10 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "presion")) test_pressure();
     else if (!strcmp(argv[1], "presion_epoch")) test_pressure_keep_epoch();
     else if (!strcmp(argv[1], "sonda")) test_stage_probe((unsigned)atoi(argv[4]));
+    else if (test_index_ranges) {
+        test_index_range_per_draw();
+        test_inline_slot_order();
+    }
     else CHECK(0);
     if (!test_stage_option)
         CHECK(!g_stage_probe_next && !g_stage_probe_resolved && !g_stage_probe_evictions);

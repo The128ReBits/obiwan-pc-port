@@ -786,6 +786,7 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
     {
         const char *prof = getenv("RECOMP_PROF");
         if (prof && *prof == '1') xbox_ProfRegisterSelf(NULL);
+        xbox_DiagNameSelf(NULL);   /* (Claude, 0.5.0) RECOMP_DIAG */
     }
 
     /* A guest thread: it drains queued DPCs at its raises and releases
@@ -11786,6 +11787,7 @@ void xbox_kernel_bridge_init(void)
     {
         const char *prof = getenv("RECOMP_PROF");
         if (prof && *prof == '1') xbox_ProfRegisterSelf("title-main");
+        xbox_DiagNameSelf("juego-main");   /* (Claude, 0.5.0) RECOMP_DIAG */
     }
 
     /* The caller goes on to run the title's entry point: a guest thread

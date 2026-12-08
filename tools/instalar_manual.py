@@ -65,14 +65,21 @@ def main():
     kill_build_with_me()
     out = sys.stdout.buffer
     enc = sys.stdout.encoding or 'utf-8'
-    with open(LOG, 'wb') as log:
+    try:
+        log = open(LOG, 'wb')
+    except OSError as e:
+        # A read-only or locked instalacion.log must not stop the install: the console still shows it all.
+        log = None
+        print(f' [AVISO / WARNING] No se puede escribir / Cannot write {LOG} ({e.strerror}):'
+              ' solo consola / console only.', flush=True)
+    try:
         p = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
         def relay():
             # Keep reading the pipe even if the log or the console fails (disk full, console closed, the log
             # closed after the timeout below): a pipe nobody reads would block the build on its next write.
-            to_log = to_console = True
+            to_log, to_console = log is not None, True
             for raw in p.stdout:
                 if to_log:
                     try:
@@ -100,8 +107,15 @@ def main():
         reader.start()
         code = p.wait()
         reader.join(5)
-    if code:
+    finally:
+        if log is not None:
+            log.close()
+    if code and log is not None:
         print(f'\n Log: {LOG}')
+    elif code:
+        # The instalacion.log in the folder (if any) is from an earlier run: the text above is this one.
+        print(f'\n [AVISO / WARNING] {LOG.name} NO es de esta instalacion: copia el texto de esta ventana.'
+              f'\n                   {LOG.name} is NOT from this install: copy the text of this window instead.')
     return code
 
 

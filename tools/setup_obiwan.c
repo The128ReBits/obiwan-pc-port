@@ -1070,13 +1070,22 @@ static void start_install(HWND h)
                           "Scegli un percorso di installazione completo (ad esempio C:\\Giochi\\" FOLDER_NAME ")."), APP_NAME, MB_ICONWARNING);
         return;
     }
-    if (wcschr(g_dir_path, L'%')) {
-        MessageBoxW(h, T5("La carpeta de instalación no puede llevar el signo %.", "The install folder cannot contain a percent sign (%).",
-                          "Le dossier d’installation ne peut pas contenir le signe de pourcentage (%).",
-                          "Der Installationsordner darf kein Prozentzeichen (%) enthalten.",
-                          "La cartella di installazione non può contenere il segno di percentuale (%)."),
-                    APP_NAME, MB_ICONWARNING);
-        return;
+    /* (Claude 0.5.1) One "%" in the folder is fine, so folders made by INSTALAR-MANUAL.bat such as
+       "...\100%\..." can be updated (refusing every "%" blocked that). Two are not: Ninja links through
+       "cmd.exe /C" with absolute paths, and cmd.exe replaces a %NAME% pair that names a variable
+       (C:\Juegos\%TEMP%\...) even inside quotes. instalar_obiwan.py makes the same check. */
+    {
+        int percents = 0;
+        for (const wchar_t *p = g_dir_path; *p; p++) percents += *p == L'%';
+        if (percents > 1) {
+            MessageBoxW(h, T5("La carpeta de instalación no puede llevar más de un signo %.",
+                              "The install folder cannot contain more than one percent sign (%).",
+                              "Le dossier d’installation ne peut pas contenir plus d’un signe de pourcentage (%).",
+                              "Der Installationsordner darf nicht mehr als ein Prozentzeichen (%) enthalten.",
+                              "La cartella di installazione non può contenere più di un segno di percentuale (%)."),
+                        APP_NAME, MB_ICONWARNING);
+            return;
+        }
     }
     /* Avoid overwriting files in unrelated folders. */
     wchar_t mk[1100];

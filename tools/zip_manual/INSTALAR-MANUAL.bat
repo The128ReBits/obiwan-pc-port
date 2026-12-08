@@ -8,6 +8,10 @@ rem Drag the ISO onto this file, or double-click it and it will ask for the ISO.
 setlocal EnableExtensions DisableDelayedExpansion
 rem Run Windows' own programs (choice, where, reg...), never a same-named file in this folder.
 set "NoDefaultCurrentDirectoryInExePath=1"
+rem The ISO path as given, made absolute first: a relative one is relative to where this .bat was
+rem started from, which stops being the current folder after the cd below.
+set "ISO="
+if not "%~1"=="" set "ISO=%~f1"
 cd /d "%~dp0" 2>nul || goto :sin_carpeta
 title Obi-Wan PC port - instalacion manual / manual install
 set "PYTHONHOME="
@@ -44,6 +48,16 @@ rem choice: 1 = S, 2 = Y, 3 = N, 0 = interrupted. Only S/Y count as yes.
 if errorlevel 3 goto :fallo
 if not errorlevel 1 goto :fallo
 :ruta_ok
+rem Two "%%" signs in the path: Ninja links through "cmd.exe /C", which replaces a %%NAME%% pair that names
+rem a variable even inside quotes. Checked here, before Visual Studio is offered (instalar_obiwan.py and
+rem Instalar-Obi-Wan.exe make the same check).
+"%PY%" -I -c "import os, sys; sys.exit(0 if os.getcwd().count('%%') < 2 else 1)" && goto :porcentaje_ok
+echo  [ERROR] La ruta de esta carpeta tiene mas de un signo %% y la compilacion fallaria.
+echo          Mueve la carpeta a otra ruta, por ejemplo C:\Juegos\Obi-Wan.
+echo          This folder's path has more than one %% sign and the build would fail.
+echo          Move the folder somewhere else, for example C:\Games\Obi-Wan.
+goto :fallo
+:porcentaje_ok
 
 rem --- 2. language of the messages (from Windows' regional settings) -----------------
 set "IDIOMA=en"
@@ -57,8 +71,7 @@ if /i "%LOC%"=="de" set "IDIOMA=de"
 if /i "%LOC%"=="it" set "IDIOMA=it"
 :idioma_ok
 
-rem --- 3. the ISO --------------------------------------------------------------------
-set "ISO=%~1"
+rem --- 3. the ISO (from the command line, set at the top, or asked for) -----------------
 if defined ISO goto :tengo_iso
 echo  Arrastra tu ISO de Star Wars: Obi-Wan a esta ventana (o escribe su ruta) y pulsa Enter.
 echo  Drag your Star Wars: Obi-Wan ISO into this window (or type its path) and press Enter.
@@ -170,8 +183,10 @@ goto :fallo
 :fallo_juego
 echo(
 echo  [ERROR] Ha fallado la preparacion del juego. Si abres una issue en GitHub, adjunta el archivo
-echo          instalacion.log de esta carpeta: https://github.com/The128ReBits/obiwan-pc-port/issues
-echo          Preparing the game failed. If you open a GitHub issue, attach instalacion.log from this folder.
+echo          instalacion.log de esta carpeta (o el texto de esta ventana si arriba pone que el log
+echo          NO es de esta instalacion): https://github.com/The128ReBits/obiwan-pc-port/issues
+echo          Preparing the game failed. If you open a GitHub issue, attach instalacion.log from this folder
+echo          (or the text of this window if it says above that the log is NOT from this install).
 goto :fallo
 
 :fallo

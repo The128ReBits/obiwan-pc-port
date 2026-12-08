@@ -221,6 +221,108 @@ def save_generation_receipt(key):
     temp.replace(GEN_RECEIPT)
 
 
+BUILD_STAMP = 'obiwan-sources.json'
+# Top-level folders of the two source trees that the game's CMake build does not use: build outputs, the
+# offline tests (they build into tests\*\.build) and documentation. Anywhere below, "build", "__pycache__"
+# and folders starting with "." (.git, .build, .vs) are skipped as well.
+STAMP_SKIP_DIRS = {'build', '__pycache__', 'tests', 'docs'}
+
+
+def build_sources_stamp(vs, *outputs):
+    """What the CMake/Ninja build of the game depends on, as hashes.
+
+    Unpacking a newer version over an install keeps the archive's file dates, which can be older than the
+    objects Ninja already built, so Ninja would link the old objects into the new game. When this stamp
+    changes, the build directory starts again from scratch."""
+    own_outputs = {os.path.normcase(os.path.abspath(ROOT / o)) for o in outputs}  # relative = under ROOT
+    h = hashlib.sha256()
+    for top in (TITLE, SDK):
+        for folder, dirs, files in os.walk(top):
+            rel = Path(folder).relative_to(top)
+            # src/recomp/gen is the generated C: its own hashes come from the generation receipt below.
+            # The build and runtime folders may be inside a source tree (OBIWAN_BUILD_DIR=work\...\out).
+            dirs[:] = sorted(d for d in dirs if not (rel == Path('.') and d in STAMP_SKIP_DIRS)
+                             and d not in ('build', '__pycache__') and not d.startswith('.')
+                             and (rel / d).as_posix() != 'src/recomp/gen'
+                             and os.path.normcase(os.path.abspath(Path(folder) / d)) not in own_outputs)
+            for name in sorted(files):
+                path = Path(folder) / name
+                h.update(path.relative_to(ROOT).as_posix().encode('utf-8') + b'\0')
+                h.update(bytes.fromhex(sha256_file(path)))
+    try:
+        generated = json.loads(GEN_RECEIPT.read_text(encoding='utf-8')).get('outputs')
+    except (OSError, ValueError, AttributeError):
+        generated = None
+    toolset = Path(vs) / 'VC' / 'Auxiliary' / 'Build' / 'Microsoft.VCToolsVersion.default.txt'
+    try:
+        toolset_version = toolset.read_text(encoding='utf-8', errors='replace').strip()
+    except OSError:
+        toolset_version = None
+    return {
+        'schema': 1,
+        'sources': h.hexdigest(),
+        'build_script': sha256_file(ROOT / 'tools' / 'build_claude_completo9.cmd'),
+        'generated': hashlib.sha256(json.dumps(generated, sort_keys=True).encode('utf-8')).hexdigest(),
+        'vs': str(vs),
+        'msvc': toolset_version,
+    }
+
+
+DEFAULT_BUILD_DIR = 'obiwan-claude-completo9-utf8'
+
+
+def prepare_build_dir(build_dir, stamp):
+    """Removes the game's build directory if it was made from other sources, then records the stamp."""
+    build_dir = Path(build_dir)
+    stamp_file = build_dir / BUILD_STAMP
+    try:
+        if json.loads(stamp_file.read_text(encoding='utf-8')) == stamp:
+            return
+    except (OSError, ValueError):
+        pass
+    if build_dir.is_dir() and any(build_dir.iterdir()):
+        # Only the installer's own folder, build\obiwan-claude-completo9-utf8, is ever deleted. Any other
+        # OBIWAN_BUILD_DIR may hold other files (build\setup has the packages), so it stops here instead:
+        # building in it could link the old objects.
+        # The chained comparison also refuses a build\ that is itself a link to somewhere else.
+        is_junction = getattr(os.path, 'isjunction', lambda p: False)  # Python 3.12+
+        default = ROOT / 'build' / DEFAULT_BUILD_DIR
+        if not (build_dir.resolve() == default.resolve() == ROOT.resolve() / 'build' / DEFAULT_BUILD_DIR
+                and not build_dir.is_symlink() and not is_junction(build_dir)):
+            fail(f'{build_dir} se compiló con otras fuentes y no se borra sola: bórrala o usa otra carpeta.',
+                 f'{build_dir} was built from other sources and is not cleared automatically: delete it or use another folder.',
+                 f'{build_dir} a été compilé avec d’autres sources et n’est pas vidé automatiquement : supprimez-le ou utilisez un autre dossier.',
+                 f'{build_dir} wurde aus anderen Quellen kompiliert und wird nicht automatisch geleert: Lösche ihn oder verwende einen anderen Ordner.',
+                 f'{build_dir} è stato compilato da altri sorgenti e non viene svuotato automaticamente: eliminalo o usa un’altra cartella.')
+        say('Las fuentes han cambiado: se compila de nuevo desde cero.',
+            'The sources have changed: building again from scratch.',
+            'Les sources ont changé : nouvelle compilation complète.',
+            'Die Quellen haben sich geändert: Es wird komplett neu kompiliert.',
+            'I sorgenti sono cambiati: nuova compilazione completa.')
+        reason = '?'
+        for attempt in range(5):
+            try:
+                shutil.rmtree(build_dir)
+            except FileNotFoundError:
+                pass  # something inside vanished meanwhile: whether the folder is gone is checked below
+            except OSError as e:
+                reason = e.strerror or str(e)
+            if not build_dir.exists():
+                break
+            if attempt == 4:
+                fail(f'No se puede borrar {build_dir} ({reason}). Cierra Obi-Wan y vuelve a intentarlo.',
+                     f'Cannot delete {build_dir} ({reason}). Close Obi-Wan and try again.',
+                     f'Impossible de supprimer {build_dir} ({reason}). Fermez Obi-Wan et réessayez.',
+                     f'{build_dir} kann nicht gelöscht werden ({reason}). Schließe Obi-Wan und versuche es erneut.',
+                     f'Impossibile eliminare {build_dir} ({reason}). Chiudi Obi-Wan e riprova.')
+            time.sleep(2)
+    build_dir.mkdir(parents=True, exist_ok=True)
+    # Written before building: objects of an interrupted build already come from these sources.
+    temp = stamp_file.with_suffix('.partial')
+    temp.write_text(json.dumps(stamp, indent=2) + '\n', encoding='utf-8')
+    temp.replace(stamp_file)
+
+
 def pick_iso():
     try:
         import tkinter, tkinter.filedialog
@@ -398,6 +500,15 @@ def main():
     # 1. tools
     if os.name != 'nt':
         fail('Solo Windows.', 'Windows only.', 'Windows uniquement.', 'Nur unter Windows.', 'Solo Windows.')
+    if str(ROOT).count('%') > 1:
+        # Ninja links through "cmd.exe /C" with absolute paths, and cmd.exe replaces a %NAME% pair that
+        # names a variable (C:\Juegos\%TEMP%\...) even inside quotes. One "%" on its own is left alone.
+        # Instalar-Obi-Wan.exe and INSTALAR-MANUAL.bat make the same check earlier.
+        fail(f'La carpeta de instalación tiene más de un signo de porcentaje (%): {ROOT}. Usa otra carpeta.',
+             f'The install folder has more than one percent sign (%): {ROOT}. Use another folder.',
+             f'Le dossier d’installation contient plus d’un signe pourcentage (%) : {ROOT}. Utilisez un autre dossier.',
+             f'Der Installationsordner enthält mehr als ein Prozentzeichen (%): {ROOT}. Verwende einen anderen Ordner.',
+             f'La cartella di installazione contiene più di un segno di percentuale (%): {ROOT}. Usa un’altra cartella.')
     if sys.version_info < (3, 10):
         fail('Hace falta Python 3.10 o más nuevo.', 'Python 3.10 or newer is needed.',
              'Python 3.10 ou ultérieur est requis.', 'Python 3.10 oder neuer wird benötigt.',
@@ -467,7 +578,14 @@ def main():
                OBIWAN_BUILD_JOBS=str(jobs), OBIWAN_BUILD_PYTHON=sys.executable)
     # A previous build configured with the OEM code page may have saved an
     # unreadable Ninja include prefix and missing header dependencies.
-    env.setdefault('OBIWAN_BUILD_DIR', str(ROOT / 'build' / 'obiwan-claude-completo9-utf8'))
+    if not env.get('OBIWAN_BUILD_DIR'):  # unset or empty, like "if not defined" in the .cmd
+        env['OBIWAN_BUILD_DIR'] = str(ROOT / 'build' / DEFAULT_BUILD_DIR)
+    # The build scripts run from ROOT: a relative override means the same folder for them and for
+    # prepare_build_dir() below whatever folder this script was started from. The runtime folder is
+    # made absolute too, so CMake (which would read it from the build folder) and the stamp agree.
+    env['OBIWAN_BUILD_DIR'] = os.path.abspath(ROOT / env['OBIWAN_BUILD_DIR'])
+    if env.get('OBIWAN_RUNTIME_DIR'):
+        env['OBIWAN_RUNTIME_DIR'] = os.path.abspath(ROOT / env['OBIWAN_RUNTIME_DIR'])
     installer = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')) / \
         'Microsoft Visual Studio' / 'Installer'
     if installer.is_dir():  # vcvars64.bat calls vswhere.exe from PATH
@@ -523,6 +641,8 @@ def main():
     say(f'Compilaciones en paralelo con MSVC: {jobs}', f'MSVC build jobs: {jobs}',
         f'Tâches de compilation MSVC en parallèle : {jobs}', f'Parallele MSVC-Kompiliervorgänge: {jobs}',
         f'Processi di compilazione MSVC in parallelo: {jobs}')
+    prepare_build_dir(env['OBIWAN_BUILD_DIR'],
+                      build_sources_stamp(vs, env['OBIWAN_BUILD_DIR'], *filter(None, [env.get('OBIWAN_RUNTIME_DIR')])))
     run_cmd('build_claude_completo9.cmd', env, tr('Juego', 'Game', 'Jeu', 'Spiel', 'Gioco'),
             'compile', 900 if jobs <= 4 else 700, progress_label='Game / Juego')
     run_cmd('build_lanzador_obiwan_completo9.cmd', env, tr('Lanzador', 'Launcher', 'Lanceur', 'Launcher', 'Avviatore'),

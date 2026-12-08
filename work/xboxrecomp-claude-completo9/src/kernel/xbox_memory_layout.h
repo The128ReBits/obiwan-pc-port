@@ -213,6 +213,9 @@ const volatile uint8_t *xbox_ContiguousPageMap(void);
 /* MmGetPhysicalAddress named this VA; recorded if it is a heap page below
  * 64 MB (the image and stacks are not recorded). */
 void xbox_PhysNoteRamName(uint32_t va);
+/* MmGetPhysicalAddress named window page phys for the guest call site caller;
+ * a name from the title's DSOUND section clears the page's RAM name. */
+void xbox_PhysNoteWindowName(uint32_t phys, uint32_t caller);
 /* One byte per 4 KB physical page below 64 MB, nonzero while the title holds
  * a RAM name for a heap page there (see xbox_PhysNoteRamName); cleared when
  * no live heap block covers the page any more. Read without a lock; a device

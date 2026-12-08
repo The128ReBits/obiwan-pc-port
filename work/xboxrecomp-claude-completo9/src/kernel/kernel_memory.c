@@ -181,8 +181,13 @@ ULONG_PTR __stdcall xbox_MmGetPhysicalAddress(PVOID BaseAddress)
      */
     uint32_t va = (uint32_t)(uintptr_t)BaseAddress;
     if (va >= XBOX_CONTIG_BASE &&
-            (uint64_t)va < (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)
+            (uint64_t)va < (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE) {
+        /* A window name from DirectSound drops a stale RAM name for the same
+         * page (#8; xbox_PhysNoteWindowName). */
+        extern RECOMP_TLS uint32_t g_xbox_kernel_caller;   /* kernel_bridge.c */
+        xbox_PhysNoteWindowName(va - XBOX_CONTIG_BASE, g_xbox_kernel_caller);
         return (ULONG_PTR)(va - XBOX_CONTIG_BASE);
+    }
     /* The same number can be a window page; record that the title meant RAM
      * (xbox_PhysNoteRamName says why the APU needs to know). */
     xbox_PhysNoteRamName(va);

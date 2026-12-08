@@ -1934,6 +1934,8 @@ ptrdiff_t g_xbox_mem_offset = 0;
  * nothing breaks before the title is loaded. */
 uint32_t g_xbox_image_lo = 0;
 uint32_t g_xbox_image_hi = 0;
+/* The XBE's DSOUND section, zero if it has none (xbox_PhysNoteWindowName). */
+static uint32_t g_xbox_dsound_lo, g_xbox_dsound_hi;
 
 /* Toolkit region placement (xbox_memory_layout.h). The initial values are the
  * small-image layout; xbox_MemoryLayoutInit recomputes them from the image. */
@@ -3428,6 +3430,13 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                 g_xbox_image_lo = sec_va;
             if (sec_va + sec_vsize > g_xbox_image_hi)
                 g_xbox_image_hi = sec_va + sec_vsize;
+
+            /* The title's own DirectSound library: xbox_PhysNoteWindowName
+             * tells its calls to MmGetPhysicalAddress apart from D3D's. */
+            if (!strcmp(sec_name, "DSOUND")) {
+                g_xbox_dsound_lo = sec_va;
+                g_xbox_dsound_hi = sec_va + sec_vsize;
+            }
 
             /* Executable sections define the range indirect calls may target.
              * XBE section flag 0x04 is EXECUTABLE. */
@@ -4934,10 +4943,13 @@ uint32_t xbox_ContiguousInUseBytes(void)
  * the stacks are never freed, so a record there would never clear, and a
  * title's DirectSound voice array can sit at a window address whose number
  * falls inside a large image (see mcpx_apu_phys). The record is kept until the
- * heap frees the page. A window name does not clear it, because D3D names its
- * window pages all the time and the effect buffer in RAM is still live. If one
- * page holds live sound data in both copies, the APU picks RAM; this record
- * cannot tell them apart.
+ * heap frees the page. A window name from D3D does not clear it, because D3D
+ * names its window pages all the time and the effect buffer in RAM is still
+ * live. A window name from DirectSound itself does (xbox_PhysNoteWindowName):
+ * DirectSound only names a page to put it in a voice, so its latest name is
+ * the copy that voice will play. If one page holds live sound data in both
+ * copies at once, the APU picks the copy DirectSound named last; one byte per
+ * page cannot tell them apart.
  *
  * Plain byte stores and loads. The APU thread may see a mark a voice-processor
  * pass late (or a cleared one a pass early); the title fills a buffer after
@@ -4949,6 +4961,32 @@ void xbox_PhysNoteRamName(uint32_t va)
 {
     if (va >= XBOX_HEAP_BASE && va < XBOX_HEAP_TOP && va < XBOX_CONTIG_SIZE)
         g_phys_ram_named[va / CONTIG_PAGE] = 1;
+}
+
+/* Claude completo-9 (#8, 2026-12-08): the music that cut out every second or
+ * so. DirectSound named a heap page (a RAM name, recorded above), the heap
+ * block stayed live, and DirectSound then built the music stream's ring in
+ * the window at the same physical numbers. The stale RAM mark kept the APU
+ * reading the heap copy, so each pass of the ring played ~1.1 s of the
+ * heap's zeros and ~0.75 s of music. A window name from the DSOUND section
+ * now drops the RAM mark for that page: the last copy DirectSound named is
+ * the one its voice plays. D3D's window names still leave the mark alone
+ * (see above). RECOMP_FIX_DSOUND_WINDOW_NAME=0 turns this off. */
+void xbox_PhysNoteWindowName(uint32_t phys, uint32_t caller)
+{
+    extern int xbox_RecompFix(const char *name);   /* kernel_bridge.c */
+    static int fix = -1;
+    uint32_t p;
+
+    if (caller < g_xbox_dsound_lo || caller >= g_xbox_dsound_hi)
+        return;
+    p = phys / CONTIG_PAGE;
+    if (p >= CONTIG_PAGES || !g_phys_ram_named[p])
+        return;
+    if (fix < 0)
+        fix = xbox_RecompFix("DSOUND_WINDOW_NAME");
+    if (fix)
+        g_phys_ram_named[p] = 0;
 }
 
 /* Heap block m is free (and merged with any free neighbours): its pages name

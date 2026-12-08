@@ -115,7 +115,10 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
      * the heap puts those physical numbers in the voices' SGE lists; read
      * from the window, effects played whatever the window held there (white
      * noise) and the stream played zeros. Only heap pages are recorded, so
-     * the voice-array case below still holds for the image. */
+     * the voice-array case below still holds for the image. DirectSound
+     * naming the window page at that number later drops the record (#8,
+     * xbox_PhysNoteWindowName): a stream ring built there after the heap
+     * page was named played the heap's zeros for most of each pass. */
     if (xbox_PhysRamNameMap()[a >> 12])
         return g_apu_ram_ptr + a;
     /* A page the contiguous allocator handed out is the window, even where

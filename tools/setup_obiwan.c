@@ -19,7 +19,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
-#include <urlmon.h>
+
 #include <wintrust.h>
 #include <softpub.h>
 #include <wincrypt.h>
@@ -290,19 +290,45 @@ static DWORD run(const wchar_t *cmdline, const wchar_t *cwd, wchar_t *capture, i
     if (!CreatePipe(&rd, &wr, &sa, 0)) return (DWORD)-1;
     SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
     HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
-    STARTUPINFOW si = { sizeof si };
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = nul; si.hStdOutput = wr; si.hStdError = wr;
+    /* (Claude 0.5.1, issue #10) The child is created directly inside the job (PROC_THREAD_ATTRIBUTE_JOB_LIST)
+       instead of CREATE_SUSPENDED + AssignProcessToJobObject + ResumeThread: same result, but antivirus
+       heuristics read "create suspended, then resume" as process hollowing. */
+    STARTUPINFOEXW si = { { sizeof si } };
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = nul; si.StartupInfo.hStdOutput = wr; si.StartupInfo.hStdError = wr;
+    SIZE_T attr_size = 0;
+    void *attr_mem = NULL;
+    DWORD flags = CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
+    if (g_job) {
+        InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
+        attr_mem = malloc(attr_size);
+        if (attr_mem && InitializeProcThreadAttributeList((LPPROC_THREAD_ATTRIBUTE_LIST)attr_mem, 1, 0, &attr_size)) {
+            if (UpdateProcThreadAttribute((LPPROC_THREAD_ATTRIBUTE_LIST)attr_mem, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                                          &g_job, sizeof g_job, NULL, NULL)) {
+                si.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)attr_mem;
+                flags |= EXTENDED_STARTUPINFO_PRESENT;
+            } else {
+                DeleteProcThreadAttributeList((LPPROC_THREAD_ATTRIBUTE_LIST)attr_mem);
+            }
+        }
+    }
+    if (!(flags & EXTENDED_STARTUPINFO_PRESENT)) si.StartupInfo.cb = sizeof si.StartupInfo;
     PROCESS_INFORMATION pi;
     wchar_t *cl = _wcsdup(cmdline);
-    BOOL ok = CreateProcessW(NULL, cl, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-                             NULL, cwd, &si, &pi);
+    BOOL ok = CreateProcessW(NULL, cl, NULL, NULL, TRUE, flags, NULL, cwd, &si.StartupInfo, &pi);
+    if (!ok && (flags & EXTENDED_STARTUPINFO_PRESENT) && GetLastError() == ERROR_ACCESS_DENIED) {
+        /* A parent job that forbids nesting (UI restrictions) rejects the job attribute: run the child
+           without our job, as the old AssignProcessToJobObject code did when assignment failed. */
+        si.StartupInfo.cb = sizeof si.StartupInfo;
+        ok = CreateProcessW(NULL, cl, NULL, NULL, TRUE, flags & ~EXTENDED_STARTUPINFO_PRESENT, NULL, cwd,
+                            &si.StartupInfo, &pi);
+    }
     free(cl);
+    if (si.lpAttributeList) DeleteProcThreadAttributeList(si.lpAttributeList);
+    free(attr_mem);
     CloseHandle(wr);
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     if (!ok) { CloseHandle(rd); return (DWORD)-1; }
-    if (g_job) AssignProcessToJobObject(g_job, pi.hProcess);
-    ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
 
     static char line[16384];
@@ -436,13 +462,32 @@ static BOOL install_vs(wchar_t *vs, int cap)
     GetTempPathW(MAX_PATH, tmp);
     _snwprintf_s(boot, MAX_PATH, _TRUNCATE, L"%svs_BuildTools_obiwan_%lu_%lu.exe", tmp, GetCurrentProcessId(), GetTickCount());
     DeleteFileW(boot);
-    HRESULT hr = URLDownloadToFileW(NULL, VS_URL, boot, 0, NULL);
-    if (FAILED(hr) || !file_exists(boot)) {
+    /* (Claude 0.5.1, issue #10) Downloaded with Windows' own curl.exe (Windows 10 1803+) instead of
+       URLDownloadToFileW: an unsigned exe that imports a "download to file" API is a classic trojan
+       downloader pattern for antivirus machine learning. The signature check below is unchanged. */
+    wchar_t sysdir[MAX_PATH], dl[2048];
+    GetSystemDirectoryW(sysdir, MAX_PATH);
+    /* -q (must be first): ignore the user's .curlrc, which could change what ends up in the file.
+       The time limits (the bootstrapper is a few MB) let a stalled connection reach the manual fallback. */
+    _snwprintf_s(dl, 2048, _TRUNCATE, L"\"%s\\curl.exe\" -q -sS -f -L --retry 2 --connect-timeout 30 "
+                 L"--speed-limit 1024 --speed-time 60 --max-time 900 -o \"%s\" \"%s\"", sysdir, boot, VS_URL);
+    DWORD hr = run(dl, tmp, NULL, 0);
+    if (hr != 0 || !file_exists(boot)) {
+        DeleteFileW(boot);   /* a download cut halfway leaves a partial exe behind */
         say(T5("No se ha podido descargar %s (error 0x%08X). ¿Hay Internet?", "Could not download %s (error 0x%08X). Is there Internet?",
                "Impossible de télécharger %s (erreur 0x%08X). La connexion Internet fonctionne-t-elle ?",
                "%s konnte nicht heruntergeladen werden (Fehler 0x%08X). Besteht eine Internetverbindung?",
                "Impossibile scaricare %s (errore 0x%08X). La connessione Internet è attiva?"),
             VS_URL, (unsigned)hr);
+        /* curl ignores Windows' proxy settings; the browser doesn't, so offer the manual route there.
+           The browser gets the same version-pinned 2022 link: the generic Build Tools page offers a newer
+           Visual Studio, which find_vs() does not accept. */
+        say(T5("Instálalo a mano con la descarga que se abre en el navegador (Build Tools para Visual Studio 2022): ábrela, marca \"Desarrollo para el escritorio con C++\" y, cuando acabe, vuelve a abrir este instalador.",
+               "Install it by hand with the download that opens in your browser (Build Tools for Visual Studio 2022): run it, tick \"Desktop development with C++\" and, when it finishes, run this installer again.",
+               "Installez-le manuellement avec le téléchargement qui s'ouvre dans le navigateur (Build Tools pour Visual Studio 2022) : lancez-le, cochez « Développement Desktop en C++ » puis, une fois terminé, relancez cet installateur.",
+               "Installieren Sie es manuell mit dem Download, der sich im Browser öffnet (Build Tools für Visual Studio 2022): starten, „Desktopentwicklung mit C++“ auswählen und danach dieses Installationsprogramm erneut starten.",
+               "Installalo a mano con il download che si apre nel browser (Build Tools per Visual Studio 2022): avvialo, seleziona \"Sviluppo di applicazioni desktop con C++\" e, al termine, riapri questo programma di installazione."));
+        ShellExecuteW(NULL, L"open", VS_URL, NULL, NULL, SW_SHOWNORMAL);
         return FALSE;
     }
     HANDLE held = hold_if_microsoft(boot);   /* kept open until Microsoft's installer has finished */

@@ -1,0 +1,78 @@
+STAR WARS OBI-WAN - PORT NATIVO PARA PC (proyecto de fans, pre-alpha)
+Instalacion manual (ZIP + .bat)
+==================================================================================
+
+ESPAÑOL
+-------
+Este ZIP es la alternativa al instalador Instalar-Obi-Wan.exe para los PC donde el
+antivirus da un falso positivo con el .exe. Hace exactamente lo mismo, pero con un
+.bat de texto que puedes leer con el Bloc de notas antes de ejecutarlo.
+
+No trae nada del juego: el port se construye en tu PC a partir de TU propia ISO de
+Star Wars: Obi-Wan (USA) de Xbox (de momento solo sirve la USA).
+
+Pasos:
+ 1. Descomprime TODO el ZIP en una carpeta corta y sin tildes, por ejemplo
+    C:\Juegos\Obi-Wan  (evita Documentos/Escritorio si tienes "Acceso controlado
+    a carpetas" activado). Hacen falta unos 4 GB libres.
+ 2. Abre INSTALAR-MANUAL.bat (o arrastra tu ISO encima de él).
+    Si Windows avisa de que el archivo viene de Internet, pulsa "Ejecutar".
+ 3. Si falta el compilador de Microsoft (Visual Studio 2022 Build Tools con C++),
+    el .bat se ofrece a instalarlo con winget (de Microsoft) o te dice cómo
+    instalarlo a mano.
+ 4. Espera a que termine (tarda bastante: copia, traduce el código a C y compila).
+ 5. Abre Obi-Wan.exe de esa carpeta: ahí están los ajustes (configurador) y el juego.
+
+Desinstalar: borra la carpeta. Tus partidas no se pierden: se guardan aparte, en
+%LOCALAPPDATA%\ObiWanRecomp-dev\saves
+(salvo que en los ajustes hayas elegido otra carpeta de partidas dentro de esta:
+en ese caso, cópiala antes).
+Actualizar más adelante: puedes usar el instalador .exe sobre esta misma carpeta,
+o descomprimir el ZIP nuevo encima y volver a abrir INSTALAR-MANUAL.bat.
+
+Qué hay en el ZIP:
+ - el código fuente del port (lo mismo que hay en GitHub);
+ - python\  : Python 3.12 oficial (python.org) recortado, con el paquete capstone;
+ - upstream\SDL2 : la biblioteca SDL2 (mandos genéricos), en código fuente.
+Ningún .exe nuestro: los .exe del juego se compilan en tu PC.
+
+Si algo falla, abre una issue y adjunta el archivo instalacion.log de la carpeta:
+https://github.com/The128ReBits/obiwan-pc-port/issues
+
+
+ENGLISH
+-------
+This zip is the alternative to the Instalar-Obi-Wan.exe installer for PCs where the
+antivirus gives a false positive on the .exe. It does exactly the same, but with a
+plain-text .bat you can read in Notepad before running it.
+
+Nothing of the game is inside: the port is built on your PC from YOUR OWN ISO of
+Star Wars: Obi-Wan (USA) for the Xbox (for now only the USA one works).
+
+Steps:
+ 1. Extract the WHOLE zip to a short folder without accents, for example
+    C:\Games\Obi-Wan (avoid Documents/Desktop if "Controlled folder access" is on).
+    About 4 GB of free space is needed.
+ 2. Run INSTALAR-MANUAL.bat (or drag your ISO onto it).
+    If Windows warns that the file comes from the Internet, press "Run".
+ 3. If Microsoft's compiler is missing (Visual Studio 2022 Build Tools with C++),
+    the .bat offers to install it with winget (from Microsoft) or tells you how to
+    install it by hand.
+ 4. Wait until it finishes (it takes a while: copy, translate the code to C, compile).
+ 5. Start Obi-Wan.exe in that folder: settings and game in one window.
+
+Uninstall: delete the folder. Your saved games stay: they are kept apart, in
+%LOCALAPPDATA%\ObiWanRecomp-dev\saves
+(unless you chose another save folder inside this one in the settings: then copy
+it first).
+Updating later: you can use the .exe installer on this same folder, or extract the
+new zip over it and run INSTALAR-MANUAL.bat again.
+
+What is in the zip:
+ - the port's source code (the same as on GitHub);
+ - python\ : official Python 3.12 (python.org), trimmed, with the capstone package;
+ - upstream\SDL2 : the SDL2 library (generic gamepads), as source code.
+No .exe of ours: the game's .exe files are compiled on your PC.
+
+If something fails, open an issue and attach instalacion.log from the folder:
+https://github.com/The128ReBits/obiwan-pc-port/issues

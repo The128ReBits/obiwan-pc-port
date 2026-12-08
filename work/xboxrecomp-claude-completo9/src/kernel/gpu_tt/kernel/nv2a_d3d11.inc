@@ -3436,10 +3436,18 @@ static void gpu_vx_init(void)
     fprintf(stderr, "  [GPU3D] %d vertex transform thread(s) besides the caller\n", g_vx_n);
 }
 
+/* RECOMP_PERFRT=1: what the CPU transforms (see [PORTPERF-XFORM]) */
+static unsigned g_tf_calls, g_tf_verts, g_tf_scalls, g_tf_sverts, g_tf_lit, g_tf_size[4];
+static unsigned long long g_tf_ticks, g_tf_sticks;
 static int gpu_transform_all(uint32_t nverts)
 {
     int i;
     PT_T0(transform_started);
+    if (g_pt_on > 0) {
+        g_tf_calls++; g_tf_verts += nverts;
+        if (s_3d.mode != 2 && s_ffr[0x0314 / 4]) g_tf_lit += nverts;
+        g_tf_size[nverts < 8 ? 0 : nverts < 32 ? 1 : nverts < 128 ? 2 : 3]++;
+    }
     if (nverts > g_verts_cap) {
         uint32_t nc = g_verts_cap ? g_verts_cap : 4096;
         GVert *nv;
@@ -3456,6 +3464,10 @@ static int gpu_transform_all(uint32_t nverts)
      * vertices would then depend on each other's order). */
     if (g_vx_n <= 0 || nverts < 2 * VX_CHUNK || (s_3d.mode == 2 && (s_vp_slow || s_vpd_cwrite))) {
         gpu_xform_range(0, nverts);
+        if (g_pt_on > 0) {
+            unsigned long long d = __rdtsc() - transform_started;
+            g_tf_scalls++; g_tf_sverts += nverts; g_tf_sticks += d; g_tf_ticks += d;
+        }
         PT_ADD(PT_TRANSFORM, transform_started);
         return 1;
     }
@@ -3489,6 +3501,7 @@ static int gpu_transform_all(uint32_t nverts)
         }
         if (start) g_stall_vertex_wait_ticks += tt_stall_clock() - start;
     }
+    if (g_pt_on > 0) g_tf_ticks += __rdtsc() - transform_started;
     PT_ADD(PT_TRANSFORM, transform_started);
     return 1;
 }
@@ -3791,6 +3804,17 @@ static unsigned g_ptf_why = PTF_OTHER, g_ptf_n[PTF_N], g_ptf_method[0x800];
 static unsigned g_ptj_n[PTJ_N], g_pto_n[PTO_N];
 #define PTF_WHY(w) ((void)(g_pt_on > 0 ? (g_ptf_why = (w)) : 0))
 #define PTO_COUNT(r) ((void)(g_pt_on > 0 ? g_pto_n[r]++ : 0))
+/* (Claude, offline audit 2026-12-07) Why gpu_batch_raw refused a program
+ * draw (old path "raw_reject"), and the attribute formats it could not
+ * take. Counted only with RECOMP_PERFRT=1, shown in [PORTPERF-RAWREJ]. */
+enum { PRR_OTHER, PRR_NIN, PRR_PRIM, PRR_STRIDE_MIX, PRR_NO_OFFSET, PRR_STRIDE, PRR_FORMAT, PRR_ALIGN,
+       PRR_RANGE, PRR_SPARSE, PRR_SPAN, PRR_CMP, PRR_LAYOUT, PRR_N };
+static unsigned g_prr_why, g_prr_n[PRR_N], g_prr_fmt[8][16];
+/* For the "stride" refusals: the stride values, the formats and offset
+ * alignment of their inputs, and how many were inline batches. */
+static unsigned g_prr_sv[258], g_prr_sfmt[8][16], g_prr_soff[4], g_prr_sinl;
+static unsigned g_rrp_draws, g_rrp_verts;   /* repacked raw draws (see RawField) */
+#define RAW_REJ(r) do { g_prr_why = (r); return 0; } while (0)
 /* One line with the counts since the last call, then zeroes them: the five
  * methods that most often sent the gathered draws. */
 static void pt_why_report(FILE *f)
@@ -3818,6 +3842,52 @@ static void pt_why_report(FILE *f)
             g_ptj_n[PTJ_ABSENT], g_ptj_n[PTJ_POOLED], g_ptj_n[PTJ_ACTION], g_ptj_n[PTJ_STATE], g_ptj_n[PTJ_CONST], g_ptj_n[PTJ_ICAP], g_ptj_n[PTJ_VCAP],
             g_pto_n[PTO_MODE], g_pto_n[PTO_RAW_OFF], g_pto_n[PTO_DBG], g_pto_n[PTO_HUD], g_pto_n[PTO_CPU_RANGE], g_pto_n[PTO_NO_HV], g_pto_n[PTO_RAW_REJECT],
             buf[0] ? buf : " -");
+    if (g_pto_n[PTO_RAW_REJECT]) {
+        char fb[256];
+        int fa = 0;
+        fb[0] = 0;
+        for (unsigned t = 0; t < 8; t++)
+            for (unsigned s = 0; s < 16; s++)
+                if (g_prr_fmt[t][s] && fa < (int)sizeof fb - 24)
+                    fa += snprintf(fb + fa, sizeof fb - fa, " t%u/s%u:%u", t, s, g_prr_fmt[t][s]);
+        fprintf(f, "  [PORTPERF-RAWREJ] other %u nin %u prim %u stride_mix %u no_offset %u stride %u format %u align %u"
+                   " range %u sparse %u span %u cmp %u layout %u; formats%s\n",
+                g_prr_n[PRR_OTHER], g_prr_n[PRR_NIN], g_prr_n[PRR_PRIM], g_prr_n[PRR_STRIDE_MIX], g_prr_n[PRR_NO_OFFSET],
+                g_prr_n[PRR_STRIDE], g_prr_n[PRR_FORMAT], g_prr_n[PRR_ALIGN], g_prr_n[PRR_RANGE], g_prr_n[PRR_SPARSE],
+                g_prr_n[PRR_SPAN], g_prr_n[PRR_CMP], g_prr_n[PRR_LAYOUT], fb[0] ? fb : " -");
+        if (g_prr_n[PRR_STRIDE]) {
+            char sb[384];
+            int sa = 0;
+            sb[0] = 0;
+            for (unsigned v = 0; v < 258; v++)
+                if (g_prr_sv[v] && sa < (int)sizeof sb - 24)
+                    sa += snprintf(sb + sa, sizeof sb - sa, " %u:%u", v, g_prr_sv[v]);
+            fa = 0; fb[0] = 0;
+            for (unsigned t = 0; t < 8; t++)
+                for (unsigned s = 0; s < 16; s++)
+                    if (g_prr_sfmt[t][s] && fa < (int)sizeof fb - 24)
+                        fa += snprintf(fb + fa, sizeof fb - fa, " t%u/s%u:%u", t, s, g_prr_sfmt[t][s]);
+            fprintf(f, "  [PORTPERF-RAWSTRIDE] strides%s; formats%s; off&3 %u/%u/%u/%u; inline %u\n",
+                    sb[0] ? sb : " -", fb[0] ? fb : " -", g_prr_soff[0], g_prr_soff[1], g_prr_soff[2], g_prr_soff[3], g_prr_sinl);
+        }
+    }
+    if (g_tf_calls) {
+        fprintf(f, "  [PORTPERF-XFORM] calls %u verts %u (lit %u); serial calls %u verts %u = %.0f%% of the transform time,"
+                   " %.0f ticks/vertex; sizes <8 %u <32 %u <128 %u more %u\n",
+                g_tf_calls, g_tf_verts, g_tf_lit, g_tf_scalls, g_tf_sverts,
+                g_tf_ticks ? 100.0 * g_tf_sticks / g_tf_ticks : 0.0, g_tf_sverts ? (double)g_tf_sticks / g_tf_sverts : 0.0,
+                g_tf_size[0], g_tf_size[1], g_tf_size[2], g_tf_size[3]);
+        g_tf_calls = g_tf_verts = g_tf_scalls = g_tf_sverts = g_tf_lit = 0;
+        memset(g_tf_size, 0, sizeof g_tf_size); g_tf_ticks = g_tf_sticks = 0;
+    }
+    if (g_rrp_draws) {
+        static unsigned last_d, last_v;
+        fprintf(f, "  [PORTPERF-REPACK] draws %u verts %u (this window)\n", g_rrp_draws - last_d, g_rrp_verts - last_v);
+        last_d = g_rrp_draws; last_v = g_rrp_verts;
+    }
+    memset(g_prr_n, 0, sizeof g_prr_n); memset(g_prr_fmt, 0, sizeof g_prr_fmt);
+    memset(g_prr_sv, 0, sizeof g_prr_sv); memset(g_prr_sfmt, 0, sizeof g_prr_sfmt);
+    memset(g_prr_soff, 0, sizeof g_prr_soff); g_prr_sinl = 0;
     memset(g_ptf_n, 0, sizeof g_ptf_n); memset(g_ptf_method, 0, sizeof g_ptf_method);
     memset(g_ptj_n, 0, sizeof g_ptj_n); memset(g_pto_n, 0, sizeof g_pto_n);
 }
@@ -4159,6 +4229,179 @@ static int gpu_try_inline_indices(uint32_t *nverts)
     return 1;
 }
 
+/* (Claude, offline audit 2026-12-08) Repacked raw vertices. Obi-Wan's
+ * skinned meshes (characters and enemies) use 19- and 47-byte vertices with
+ * a three-byte input at an odd offset. Direct3D 11 reads neither in place, so
+ * every one of those draws fell to the CPU path (each index hashed to a slot,
+ * each attribute of each vertex converted to floats): about ten thousand
+ * draws a second in combat, measured with RECOMP_PERFRT=1. Here each distinct
+ * input is copied to a four-byte-aligned place of a vertex padded to whole
+ * dwords, and a three-component byte or short input gets the fourth
+ * component the NV2A supplies (1.0, as fetch_attr returns); the card then
+ * converts the formats as for any raw draw.
+ * RECOMP_RAW_REPACK=0: the old path for them.
+ * RECOMP_RAW_REPACK_CHECK=1 (a test): the first draws are compared, input by
+ * input, with what the CPU path would read; see [RAWREPACK-CHECK]. */
+typedef struct { uint16_t so, sb, d; uint8_t pad, type, size; } RawField;
+static int g_rrp_on = -1, g_rrp_check;
+static unsigned g_rrp_bad, g_rrp_checked;
+static int raw_repack_on(void)
+{
+    if (g_rrp_on < 0) {
+        const char *e = getenv("RECOMP_RAW_REPACK");
+        g_rrp_on = !(e && *e == '0');
+        e = getenv("RECOMP_RAW_REPACK_CHECK");
+        g_rrp_check = e && *e == '1';
+        if (g_rrp_check) fprintf(stderr, "  [RAWREPACK-CHECK] on (repack %s)\n", g_rrp_on ? "on" : "off");
+    }
+    return g_rrp_on;
+}
+/* Three-component inputs Direct3D 11 has no format for, read as four. */
+static int raw_format3(const VertexAttr *a, DXGI_FORMAT *f, uint32_t *sb, uint32_t *db, uint8_t *pad)
+{
+    if (a->size != 3) return 0;
+    if (a->type == 4) { *f = DXGI_FORMAT_R8G8B8A8_UNORM; *sb = 3; *db = 4; *pad = 1; return 1; }
+    if (a->type == 1) { *f = DXGI_FORMAT_R16G16B16A16_SNORM; *sb = 6; *db = 8; *pad = 2; return 1; }
+    return 0;
+}
+static void raw_repack_rows(uint8_t *out, const uint8_t *src, uint32_t k, uint32_t ss, uint32_t ds,
+                            const RawField *fl, uint32_t nf)
+{
+    uint32_t v, j;
+    memset(out, 0, (size_t)k * ds);
+    for (v = 0; v < k; v++, out += ds, src += ss)
+        for (j = 0; j < nf; j++) {
+            memcpy(out + fl[j].d, src + fl[j].so, fl[j].sb);
+            if (fl[j].pad == 1) out[fl[j].d + 3] = 0xFF;
+            else if (fl[j].pad == 2) { out[fl[j].d + 6] = 0xFF; out[fl[j].d + 7] = 0x7F; }
+        }
+}
+/* The same, one output dword at a time: dword j of a vertex is
+ * (the four source bytes at s[j] & m[j]) | o[j]. Every output dword of a
+ * field starts at a source byte of it (the fields are dword-aligned in the
+ * output); m keeps the bytes that are the field's and o is what
+ * raw_repack_rows puts in the others (0, or the fourth component). A load
+ * can read up to three bytes past a field, still inside the next vertex,
+ * so the draw's last vertex goes through raw_repack_rows. */
+typedef struct { uint32_t n; uint16_t s[64]; uint32_t m[64], o[64]; } RawOps;
+static void raw_ops_build(RawOps *op, uint32_t ds, const RawField *fl, uint32_t nf)
+{
+    static const uint8_t zero[2048 + 64];   /* (a source vertex: up to 2048 bytes, a field past it) */
+    uint8_t c[256];
+    uint32_t j, k, n = ds / 4;
+    raw_repack_rows(c, zero, 1, 0, ds, fl, nf);
+    op->n = n;
+    for (k = 0; k < n; k++) { op->s[k] = 0; op->m[k] = 0; memcpy(&op->o[k], c + 4 * k, 4); }
+    for (j = 0; j < nf; j++)
+        for (k = 0; 4 * k < fl[j].sb; k++) {
+            uint32_t valid = fl[j].sb - 4 * k, w = fl[j].d / 4 + k;
+            if (valid > 4) valid = 4;
+            op->s[w] = (uint16_t)(fl[j].so + 4 * k);
+            op->m[w] = valid == 4 ? 0xFFFFFFFFu : (1u << (8 * valid)) - 1u;
+            op->o[w] &= ~op->m[w];
+        }
+}
+static void raw_repack_fast(uint8_t *out, const uint8_t *src, uint32_t k, uint32_t ss, uint32_t ds,
+                            const RawOps *op)
+{
+    const uint32_t n = op->n;
+    uint32_t v, j;
+    for (v = 0; v < k; v++, out += ds, src += ss) {
+        uint32_t *d = (uint32_t *)out;
+        for (j = 0; j < n; j++) {
+            uint32_t x;
+            memcpy(&x, src + op->s[j], 4);
+            d[j] = (x & op->m[j]) | op->o[j];
+        }
+    }
+}
+/* nvert vertices into out (aligned to 4): all but the last fast */
+static void raw_repack_any(uint8_t *out, const uint8_t *src, uint32_t nvert, int has_last, uint32_t ss, uint32_t ds,
+                           const RawOps *op, const RawField *fl, uint32_t nf)
+{
+    uint32_t fast;
+    if (!nvert) return;
+    fast = ss < 4 ? 0 : has_last ? nvert - 1 : nvert;
+    raw_repack_fast(out, src, fast, ss, ds, op);
+    if (fast + 1 < nvert)   /* (only when ss < 4) */
+        raw_repack_rows(out + (size_t)fast * ds, src + (size_t)fast * ss, nvert - fast - 1, ss, ds, fl, nf), fast = nvert - 1;
+    if (fast < nvert) raw_repack_rows(out + (size_t)fast * ds, src + (size_t)fast * ss, 1, ss, ds, fl, nf);
+}
+/* Into the mapped vertex ring (write-combined): built in pieces here first. */
+static void raw_repack_wc(uint8_t *dst, const uint8_t *src, uint32_t nvert, uint32_t ss, uint32_t ds,
+                          const RawOps *op, const RawField *fl, uint32_t nf)
+{
+    static __declspec(align(16)) uint8_t buf[16384];
+    uint32_t per = (uint32_t)sizeof buf / ds;
+    while (nvert) {
+        uint32_t k = nvert < per ? nvert : per;
+        raw_repack_any(buf, src, k, k == nvert, ss, ds, op, fl, nf);
+        rt_copy_wc(dst, buf, (size_t)k * ds);
+        dst += (size_t)k * ds; src += (size_t)k * ss; nvert -= k;
+    }
+}
+/* What the input assembler makes of one input of a repacked vertex. */
+static void raw_decode(DXGI_FORMAT f, const uint8_t *p, float o[4])
+{
+    uint32_t i, n = 0;
+    o[0] = o[1] = o[2] = 0.0f; o[3] = 1.0f;
+    switch (f) {
+    case DXGI_FORMAT_R32_FLOAT: n = 1; goto fl;
+    case DXGI_FORMAT_R32G32_FLOAT: n = 2; goto fl;
+    case DXGI_FORMAT_R32G32B32_FLOAT: n = 3; goto fl;
+    case DXGI_FORMAT_R32G32B32A32_FLOAT: n = 4;
+    fl: for (i = 0; i < n; i++) memcpy(&o[i], p + 4 * i, 4); break;
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+        o[0] = p[2] / 255.0f; o[1] = p[1] / 255.0f; o[2] = p[0] / 255.0f; o[3] = p[3] / 255.0f; break;
+    case DXGI_FORMAT_R8_UNORM: n = 1; goto ub;
+    case DXGI_FORMAT_R8G8_UNORM: n = 2; goto ub;
+    case DXGI_FORMAT_R8G8B8A8_UNORM: n = 4;
+    ub: for (i = 0; i < n; i++) o[i] = p[i] / 255.0f; break;
+    case DXGI_FORMAT_R16_SNORM: n = 1; goto sn;
+    case DXGI_FORMAT_R16G16_SNORM: n = 2; goto sn;
+    case DXGI_FORMAT_R16G16B16A16_SNORM: n = 4;
+    sn: for (i = 0; i < n; i++) { int16_t s; memcpy(&s, p + 2 * i, 2); o[i] = s < -32767 ? -1.0f : s / 32767.0f; } break;
+    case DXGI_FORMAT_R32_UINT: {   /* CMP, as the typed shader variant reads it */
+        uint32_t v; memcpy(&v, p, 4);
+        int32_t x = (int32_t)(v << 21) >> 21, y = (int32_t)(v << 10) >> 21, z = (int32_t)v >> 22;
+        o[0] = (float)x / 1023.0f; o[1] = (float)y / 1023.0f; o[2] = (float)z / 511.0f; break;
+    }
+    default: o[0] = o[1] = o[2] = o[3] = -12345.0f; break;
+    }
+}
+static void raw_repack_check(const uint8_t *regs, uint32_t nin, const uint32_t *sig, const uint8_t *rsrc,
+                             uint32_t mn, uint32_t nvert, uint32_t ss, uint32_t ds, const RawOps *op,
+                             const RawField *fl, uint32_t nf)
+{
+    static uint8_t *row;
+    uint32_t k = nvert < 256 ? nvert : 256, v, i, c;
+    if (!row && !(row = (uint8_t *)malloc(256 * 256))) return;
+    if (ds > 256 || !k) return;
+    raw_repack_any(row, rsrc, k, k == nvert, ss, ds, op, fl, nf);   /* (what the draw got) */
+    vertex_fetch_prepare();
+    for (v = 0; v < k; v++)
+        for (i = 0; i < nin; i++) {
+            float ref[4], got[4];
+            if (sig[i] >> 31) continue;
+            fetch_attr_any(regs[i], mn + v, ref);
+            raw_decode((DXGI_FORMAT)(sig[i] & 0xFF), row + (size_t)v * ds + ((sig[i] >> 8) & 0xFFF), got);
+            g_rrp_checked++;
+            for (c = 0; c < 4; c++) {
+                float d = ref[c] - got[c];
+                if (d < 0) d = -d;
+                if (d > 1e-4f * (1.0f + (ref[c] < 0 ? -ref[c] : ref[c]))) {
+                    if (g_rrp_bad++ < 8)
+                        fprintf(stderr, "  [RAWREPACK-CHECK] MISMATCH reg %u vertex %u comp %u: cpu %g repack %g (fmt %u off %u stride %u->%u)\n",
+                                regs[i], mn + v, c, ref[c], got[c], sig[i] & 0xFF, (sig[i] >> 8) & 0xFFF, ss, ds);
+                    break;
+                }
+            }
+        }
+    if (g_rrp_draws % 500 == 0)
+        fprintf(stderr, "  [RAWREPACK-CHECK] draws %u verts %u inputs compared %u mismatches %u\n",
+                g_rrp_draws, g_rrp_verts, g_rrp_checked, g_rrp_bad);
+}
+
 static int gpu_batch_raw(HwVp *hv)
 {
     static const uint8_t *mem;
@@ -4167,55 +4410,119 @@ static int gpu_batch_raw(HwVp *hv)
     const uint8_t *src;
     int absent = 0, pooled;
     ID3D11InputLayout *il;
-    if (!hv->nin || !hv->blob || n < 3) return 0;
-    if (s_gpu.prim < NV_PRIM_TRIANGLES || s_gpu.prim > NV_PRIM_POLYGON) return 0;
+    g_prr_why = PRR_OTHER;
+    if (!hv->nin || !hv->blob || n < 3) RAW_REJ(PRR_NIN);
+    if (s_gpu.prim < NV_PRIM_TRIANGLES || s_gpu.prim > NV_PRIM_POLYGON) RAW_REJ(PRR_PRIM);
     /* the inputs: one stream (the title's interleaved vertex), plus the constant one */
     for (i = 0; i < hv->nin; i++) {
         const VertexAttr *a = &s_gpu.attr[hv->inreg[i]];
         if (!a->size || !a->stride) { absent = 1; continue; }
-        if (!stride) stride = a->stride; else if (a->stride != stride) return 0;
-        if (s_gpu.inline_active ? 0 : !a->offset) return 0;
+        if (!stride) stride = a->stride; else if (a->stride != stride) RAW_REJ(PRR_STRIDE_MIX);
+        if (s_gpu.inline_active ? 0 : !a->offset) RAW_REJ(PRR_NO_OFFSET);
         if (a->offset < lo) lo = a->offset;
     }
-    if (!stride || (stride & 3) || stride > 2048) return 0;
+    /* (a vertex Direct3D 11 cannot read in place: repacked, see RawField) */
+    int repack = stride && stride <= 2048 && (stride & 3) && raw_repack_on();
+    if (!stride || ((stride & 3) && !repack) || stride > 2048) {
+        if (g_pt_on > 0) {
+            g_prr_sv[stride > 256 ? 257 : stride]++;
+            if (s_gpu.inline_active) g_prr_sinl++;
+            for (i = 0; i < hv->nin; i++) {
+                const VertexAttr *a = &s_gpu.attr[hv->inreg[i]];
+                if (!a->size || !a->stride) continue;
+                g_prr_sfmt[a->type & 7][a->size & 15]++;
+                g_prr_soff[(a->offset - lo) & 3]++;
+            }
+        }
+        RAW_REJ(PRR_STRIDE);
+    }
+    RawField fl[16];
+    uint32_t nf = 0, ds = 0, fi[16];
+    uint8_t regs[16];
+    const uint32_t nin0 = hv->nin;
+    if (nin0 > 16) RAW_REJ(PRR_NIN);
     for (i = 0; i < hv->nin; i++) {
         const VertexAttr *a = &s_gpu.attr[hv->inreg[i]];
-        DXGI_FORMAT f; uint32_t b, o;
+        DXGI_FORMAT f; uint32_t b, db, o, j; uint8_t pad = 0;
+        regs[i] = (uint8_t)hv->inreg[i];
+        fi[i] = 0;
         if (!a->size || !a->stride) { sig[i] = (1u << 31) | DXGI_FORMAT_R32G32B32A32_FLOAT; continue; }
-        if (!raw_format(a, &f, &b)) return 0;
+        if (raw_format(a, &f, &b)) db = b;
+        else if (raw_repack_on() && raw_format3(a, &f, &b, &db, &pad)) repack = 1;
+        else {
+            if (g_pt_on > 0) g_prr_fmt[a->type & 7][a->size & 15]++;
+            RAW_REJ(PRR_FORMAT);
+        }
         if (a->type == 6) packed_inputs |= 1u << hv->inreg[i];
         o = a->offset - lo;
-        if ((o & 3) || o >= stride || b > stride - o) return 0;
+        if (o >= stride || b > stride - o) RAW_REJ(PRR_ALIGN);
+        if (o & 3) { if (!raw_repack_on()) RAW_REJ(PRR_ALIGN); repack = 1; }
         if (o + b > span) span = o + b;
         sig[i] = (o << 8) | (uint32_t)f;
+        /* its repacked place: one for each distinct input */
+        for (j = 0; j < nf; j++)
+            if (fl[j].so == o && fl[j].type == a->type && fl[j].size == a->size) break;
+        if (j == nf) {
+            fl[nf].so = (uint16_t)o; fl[nf].sb = (uint16_t)b; fl[nf].d = (uint16_t)ds; fl[nf].pad = pad;
+            fl[nf].type = (uint8_t)a->type; fl[nf].size = (uint8_t)a->size;
+            ds += (db + 3) & ~3u; nf++;
+        }
+        fi[i] = j;
     }
+    if (repack)
+        for (i = 0; i < hv->nin; i++)
+            if (!(sig[i] >> 31)) sig[i] = ((uint32_t)fl[fi[i]].d << 8) | (sig[i] & 0xFF);
     /* the vertices the draw uses */
     DrawIndexRange range = draw_index_range();
     uint32_t mn = range.min, mx = range.max;
-    if (mx - mn >= 65536 * 4) return 0;
+    if (mx - mn >= 65536 * 4) RAW_REJ(PRR_RANGE);
     nvert = mx - mn + 1;
-    if (nvert > 4 * n + 256) return 0;  /* sparse indices: pack only the vertices used */
+    if (nvert > 4 * n + 256) RAW_REJ(PRR_SPARSE);  /* sparse indices: pack only the vertices used */
     vbytes = (nvert - 1) * stride + span;
     uint64_t at = (uint64_t)lo + (uint64_t)mn * stride;
     if (s_gpu.inline_active) {
-        if (at + vbytes > (uint64_t)s_gpu.inline_count * 4) return 0;
+        if (at + vbytes > (uint64_t)s_gpu.inline_count * 4) RAW_REJ(PRR_SPAN);
         src = (const uint8_t *)s_gpu.inline_buf + (size_t)at;
     } else {
-        if (!tt_guest_span_valid(at, vbytes)) return 0;
+        if (!tt_guest_span_valid(at, vbytes)) RAW_REJ(PRR_SPAN);
         if (!mem) mem = (const uint8_t *)xbox_GetMemoryOffset();
         src = mem + (size_t)at;
+    }
+    /* A repacked draw reads its vertices here, not through rt_copy_wc: the
+     * BLOCKRES copy of them when the title has one (as rt_copy_wc would). */
+    uint32_t sstride = stride;
+    const uint8_t *rsrc = src;
+    if (repack) {
+        if (!ds || ds > 256) RAW_REJ(PRR_STRIDE);
+        if (s_snapshot_reading && !s_gpu.inline_active) {
+            size_t cnt = vbytes;
+            const uint8_t *piece = blockres_snapshot_piece(src, &cnt);
+            if (cnt == vbytes) rsrc = piece;
+            else {
+                static uint8_t *tmp;
+                static size_t tmpcap;
+                if (vbytes > tmpcap) {
+                    free(tmp);
+                    tmpcap = vbytes < 65536 ? 65536 : (size_t)vbytes * 2;
+                    if (!(tmp = (uint8_t *)malloc(tmpcap))) { tmpcap = 0; RAW_REJ(PRR_STRIDE); }
+                }
+                blockres_snapshot_copy(tmp, src, vbytes);
+                rsrc = tmp;
+            }
+        }
+        stride = ds;   /* from here on, the vertex the card reads */
     }
     if (packed_inputs) {
         static int packed_on = -1;
         if (packed_on < 0) packed_on = xbox_RecompFix("RAW_CMP");
-        if (!packed_on) return 0;
+        if (!packed_on) RAW_REJ(PRR_CMP);
         hv = hwvp_lookup(packed_inputs);
-        if (!hv) return 0;
+        if (!hv) RAW_REJ(PRR_CMP);
     }
     pooled = cpool_enabled() && hv->vsp && hv->blobp;
     il = pooled ? raw_layout_p(hv, sig) : NULL;
     if (!il) { pooled = 0; il = raw_layout(hv, sig); }
-    if (!il) return 0;
+    if (!il) RAW_REJ(PRR_LAYOUT);
     nidx = gpu_expanded_index_count(n);
     if (!nidx) return 1;
     /* Combine compatible draws as a triangle list. Strips and fans are
@@ -4290,8 +4597,26 @@ static int gpu_batch_raw(HwVp *hv)
     }
     {   PT_T0(pt_r0);
         uint32_t base = g_mb.vbytes / stride, add = nvert * stride;
-        rt_copy_wc(g_mb.vb + g_mb.vbytes, src, vbytes);
-        if (add > vbytes) memset(g_mb.vb + g_mb.vbytes + vbytes, 0, add - vbytes);
+        if (repack) {
+            static RawOps op;   /* (kept while the layout repeats) */
+            static RawField ofl[16];
+            static uint32_t onf, ods;
+            uint32_t q = nf == onf && stride == ods;
+            for (i = 0; q && i < nf; i++)
+                q = fl[i].so == ofl[i].so && fl[i].sb == ofl[i].sb && fl[i].d == ofl[i].d && fl[i].pad == ofl[i].pad;
+            if (!q) {
+                raw_ops_build(&op, stride, fl, nf);
+                for (i = 0; i < nf; i++) ofl[i] = fl[i];
+                onf = nf; ods = stride;
+            }
+            raw_repack_wc(g_mb.vb + g_mb.vbytes, rsrc, nvert, sstride, stride, &op, fl, nf);
+            g_rrp_draws++; g_rrp_verts += nvert;
+            if (g_rrp_check && g_rrp_draws <= 5000)
+                raw_repack_check(regs, nin0, sig, rsrc, mn, nvert, sstride, stride, &op, fl, nf);
+        } else {
+            rt_copy_wc(g_mb.vb + g_mb.vbytes, src, vbytes);
+            if (add > vbytes) memset(g_mb.vb + g_mb.vbytes + vbytes, 0, add - vbytes);
+        }
         g_mb.vbytes += add;
         gpu_expand_indices(g_mb.ib + g_mb.nidx, nidx, base - mn);
         g_mb.nidx += nidx;
@@ -4524,6 +4849,7 @@ static void gpu_batch(void)
                 if (s_vpd_len > 3) g_frame_3d = 1;
                 if (gpu_batch_raw(hv)) return;
                 PTO_COUNT(PTO_RAW_REJECT);
+                if (g_pt_on > 0) g_prr_n[g_prr_why < PRR_N ? g_prr_why : PRR_OTHER]++;
             } else PTO_COUNT(cpu_range ? PTO_CPU_RANGE : PTO_NO_HV);
         } else PTO_COUNT(dbg || nul ? PTO_DBG : PTO_HUD);
     } else PTO_COUNT(s_3d.mode != 2 ? PTO_MODE : PTO_RAW_OFF);

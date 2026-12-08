@@ -198,7 +198,8 @@ static int listo_para_jugar(void)
 enum { A_ELEGIR, A_JUGAR_MEDIR, A_COMPROBAR, A_ABRIR_LOG, A_ABRIR_LOGS, A_PROBAR_SONIDO, A_PROBAR_MANDO,
        A_IMPORTAR, A_ABRIR_PARTIDAS, A_ABRIR_JUEGO, A_COPIAR, A_RESTAURAR, A_MEDIR, A_DIAG, A_VERIFICAR,
        A_CACHE, A_GUARDAR_PERFIL, A_CARGAR_PERFIL, A_RESET_PAGE, A_VER_ENTORNO,
-       A_CREDITOS_MODDB, A_CREDITOS_YOUTUBE, A_CREDITOS_KOFI, A_CREDITOS_PATREON, A_CREDITOS_FUENTES };
+       A_CREDITOS_MODDB, A_CREDITOS_YOUTUBE, A_CREDITOS_INSTAGRAM, A_CREDITOS_KOFI, A_CREDITOS_PATREON,
+       A_CREDITOS_FUENTES };
 
 static int g_x0, g_y, g_ancho, g_bx;
 static void empezar(void)
@@ -592,6 +593,9 @@ static void pagina_jugar(void)
     boton_fila(T(T_COMPROBAR), B_NORMAL, A_COMPROBAR);
     botones_fin();
     nota(T(T_JUGAR_AYUDA), C_GRIS);
+
+    seccion(T(T_SEC_PARTIDA));
+    filas_de(AJP_JUGAR, NULL);
 
     seccion(T(T_ESTADO_JUEGO));
     fmt(s, 1200, e->hay_lanzador ? T_ENCONTRADO : T_FALTA, LANZADOR_W);
@@ -993,7 +997,8 @@ static void poner_licencia(void)
 static const struct { int texto; const wchar_t *url; } k_creditos_enlaces[] = {
     { T_CREDITOS_MODDB,   L"https://www.moddb.com/members/the128rebits" },
     { T_CREDITOS_YOUTUBE, L"https://www.youtube.com/@The128ReBits" },
-    { T_CREDITOS_KOFI,    L"https://ko-fi.com/the128rebits" },
+    { T_CREDITOS_INSTAGRAM, L"https://www.instagram.com/the128rebits" },
+    { T_CREDITOS_KOFI,   L"https://ko-fi.com/the128rebits" },
     { T_CREDITOS_PATREON, L"https://www.patreon.com/The128ReBits" },
     { T_CREDITOS_FUENTES, L"https://github.com/The128ReBits/obiwan-pc-port#credits" },
 };
@@ -1729,7 +1734,7 @@ static void accion(int sub, int aj)
     case A_CARGAR_PERFIL: accion_cargar_perfil(); break;
     case A_RESET_PAGE: restablecer_pagina(); break;
     case A_VER_ENTORNO: accion_entorno(); break;
-    case A_CREDITOS_MODDB: case A_CREDITOS_YOUTUBE: case A_CREDITOS_KOFI:
+    case A_CREDITOS_MODDB: case A_CREDITOS_YOUTUBE: case A_CREDITOS_INSTAGRAM: case A_CREDITOS_KOFI:
     case A_CREDITOS_PATREON: case A_CREDITOS_FUENTES:
         abrir(k_creditos_enlaces[sub - A_CREDITOS_MODDB].url);
         break;

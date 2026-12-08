@@ -532,6 +532,34 @@ static void voice_set_mask(MCPXAPUState *d, uint16_t voice_handle,
  * thread's idle scan (RECOMP_APU_IDLE_SCAN) looks for it between bursts. */
 static volatile LONG s_idle_scan_due;
 
+/* Claude completo-9 (2026-12-07), RECOMP_FIX_STREAM_OFF. GitHub #8: the music
+ * cut in and out when a fight was retried, and on a second retry there was
+ * none at all. DirectSound (Obi-Wan USA) stops a stream voice by clearing
+ * PERSIST and writing VOICE_OFF; after that its flush (0x003B12DB) retires
+ * both SSLs with E_ABORT and sets its current SSL back to A, so to the title
+ * a stopped voice holds no segments. The VP kept both counts (xemu does the
+ * same). VOICE_ON resets only the position, so when the voice was started
+ * again and the title's next packet was late, the voice moved on from the new
+ * SSL A into the old SSL B -- the previous play's segments, or new audio
+ * already written to those buffers -- and the real SSL B, once loaded, was
+ * joined at the old one's segment, its start skipped. Played out of turn, the
+ * old B also leaves the VP on a different SSL from the one DirectSound loads
+ * next.
+ *
+ * Fix on: VOICE_OFF of a stream voice empties both SSLs, after notifying the
+ * current one as before, and waits while the frame thread is fetching that
+ * voice (voice_spin_lock), so the counts never change under a fetch. A
+ * restarted voice then plays only what it is given, like a fresh voice.
+ * RECOMP_FIX_STREAM_OFF=0 brings the old behaviour back.
+ * Test: tests/apu_stream. */
+static int stream_off_fix_on(void)
+{
+    static int s = -1;
+    if (s < 0)
+        s = xbox_RecompFix("STREAM_OFF");
+    return s;
+}
+
 static void voice_off(MCPXAPUState *d, uint16_t v)
 {
     voice_set_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
@@ -545,6 +573,17 @@ static void voice_off(MCPXAPUState *d, uint16_t v)
         assert(v < MCPX_HW_MAX_VOICES);
         assert(d->vp.ssl[v].ssl_index <= 1);
         notifier += d->vp.ssl[v].ssl_index;
+        if (stream_off_fix_on()) {
+            d->vp.ssl[v].count[0] = 0;
+            d->vp.ssl[v].count[1] = 0;
+            d->vp.ssl[v].ssl_seg = 0;
+            d->vp.ssl[v].ssl_index = 0;
+            /* RECOMP_APU_STREAMS: nothing is loaded or waiting any more. */
+            InterlockedExchange(&s_ss[v].loaded[0], 0);
+            InterlockedExchange(&s_ss[v].loaded[1], 0);
+            InterlockedExchange64(&s_ss[v].done_us[0], 0);
+            InterlockedExchange64(&s_ss[v].done_us[1], 0);
+        }
     }
     set_notify_status(d, v, notifier, NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
 }
@@ -736,9 +775,17 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         break;
     }
 
-    case NV1BA0_PIO_VOICE_OFF:
-        voice_off(d, (uint16_t)(argument & NV1BA0_PIO_VOICE_OFF_HANDLE));
+    case NV1BA0_PIO_VOICE_OFF: {
+        uint16_t h = (uint16_t)(argument & NV1BA0_PIO_VOICE_OFF_HANDLE);
+        /* RECOMP_FIX_STREAM_OFF: not while the frame thread fetches it. The
+         * frame thread never comes here (its voice_off calls are inside its
+         * own spin), so this cannot wait on itself. */
+        bool spin = h < MCPX_HW_MAX_VOICES && stream_off_fix_on();
+        if (spin) voice_spin_lock(d, h);
+        voice_off(d, h);
+        if (spin) voice_spin_unlock(d, h);
         break;
+    }
 
     case NV1BA0_PIO_VOICE_PAUSE:
         voice_set_mask(d, (uint16_t)(argument & NV1BA0_PIO_VOICE_PAUSE_HANDLE),

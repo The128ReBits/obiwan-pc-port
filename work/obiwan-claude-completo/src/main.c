@@ -359,6 +359,13 @@ static int guest_main(void) {
             return 3;
         }
         fprintf(stderr,"[BOOT] emulated APU initialized\n");
+        /* (Claude, #6) The game's DirectSound mutes the rear of every 3D
+         * sound unless the console says surround; say so when the host
+         * output is 5.1, so gameplay reaches the rear speakers. */
+        if (mcpx_apu_output_channels(g_apu_state) == 6) {
+            xbox_SetAudioSpeakerConfig(XC_AUDIO_FLAGS_SURROUND);
+            fprintf(stderr,"[BOOT] console speaker setting: surround (5.1 output)\n");
+        }
     }
     /* D3D device 0x003770A0 points its GPU-read sequence word at this guest
      * address (device+0x3F0 -> 0x8001D000). Its make-space path waits for
@@ -425,6 +432,7 @@ static int guest_main(void) {
  * removed on the relaunched one, the way a developer would have deleted it.
  * The title itself never writes Options.script. */
 void profile_start(void); /* perfil.c, RECOMP_PROFILE */
+void obiwan_frontend_boot(void); /* desbloqueo.c, issue #9 */
 
 static void level_shortcut(void) {
     const char *level=getenv("OBIWAN_NIVEL");
@@ -477,7 +485,7 @@ int main(int argc,char **argv) {
     if(argc==4 && !strcmp(argv[3],"--check-input")){free(image);return 0;}
     init_only=argc==4;
     if(!install_handlers()){perror("fault handlers");free(image);return 3;}
-    if(!init_only){level_shortcut();profile_start();}
+    if(!init_only){level_shortcut();profile_start();obiwan_frontend_boot();}
 #ifdef _WIN32
     /* fb_present.c opens its window on its own thread once the title sets a
      * display mode (RECOMP_FB_WINDOW=1); the guest runs on this thread. */

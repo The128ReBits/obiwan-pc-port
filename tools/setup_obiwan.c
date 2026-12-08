@@ -28,7 +28,7 @@
 #include <stdlib.h>
 #include <wchar.h>
 
-#define APP_VERSION   L"0.5.0"
+#define APP_VERSION   L"0.5.1"
 #define APP_NAME      L"Star Wars Obi-Wan (PC)"
 #define FOLDER_NAME   L"Star Wars Obi-Wan PC"
 #define UNINST_KEY    L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ObiWanPCPort"
@@ -47,11 +47,12 @@
 #define WM_APP_ASK    (WM_APP + 4)
 
 enum { ID_ISO = 100, ID_ISO_BTN, ID_DIR, ID_DIR_BTN, ID_DESKTOP, ID_STATUS, ID_PROGRESS, ID_LOG, ID_GO, ID_CLOSE,
-       ID_MODDB, ID_YOUTUBE, ID_KOFI, ID_PATREON };
+       ID_MODDB, ID_YOUTUBE, ID_INSTAGRAM, ID_KOFI, ID_PATREON };
 
 static const wchar_t *const k_author_urls[] = {
     L"https://www.moddb.com/members/the128rebits",
     YOUTUBE_URL,
+    L"https://www.instagram.com/the128rebits",
     L"https://ko-fi.com/the128rebits",
     L"https://www.patreon.com/The128ReBits",
 };
@@ -1140,12 +1141,13 @@ static void create_controls(void)
     const wchar_t *const author_links[] = {
         T5("ModDB", "ModDB", "ModDB", "ModDB", "ModDB"),
         T5("YouTube", "YouTube", "YouTube", "YouTube", "YouTube"),
+        T5("Instagram", "Instagram", "Instagram", "Instagram", "Instagram"),
         T5("Ko-fi", "Ko-fi", "Ko-fi", "Ko-fi", "Ko-fi"),
         T5("Patreon", "Patreon", "Patreon", "Patreon", "Patreon"),
     };
     for (int i = 0; i < (int)_countof(author_links); i++)
         add(L"BUTTON", author_links[i], BS_PUSHBUTTON | WS_TABSTOP,
-            16 + i * 88, 532, 80, 22, ID_MODDB + i, g_font);
+            16 + i * 74, 532, 70, 22, ID_MODDB + i, g_font);
     g_go = add(L"BUTTON", T5("Instalar", "Install",
                              "Installer",
                              "Installieren",
@@ -1181,7 +1183,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
                 DestroyWindow(h);
             } else if (!g_busy) start_install(h);
             return 0;
-        case ID_MODDB: case ID_YOUTUBE: case ID_KOFI: case ID_PATREON:
+        case ID_MODDB: case ID_YOUTUBE: case ID_INSTAGRAM: case ID_KOFI: case ID_PATREON:
             if (HIWORD(wp) == BN_CLICKED)
                 ShellExecuteW(h, L"open", k_author_urls[LOWORD(wp) - ID_MODDB], NULL, NULL, SW_SHOWNORMAL);
             return 0;

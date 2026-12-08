@@ -592,21 +592,36 @@ uint32_t nv2a_pb_seg_pend_bytes(uint32_t va)
     return s_seg_pend.left && s_seg_pend.va == va ? s_seg_pend.left * 4u : 0u;
 }
 
+/* (Claude, 0.5.1 perf) The register runs nv2a_pb_exec_stream also takes in
+ * one piece (gpu_tt's tt_pb_exec_regs, RECOMP_FIX_PB_BULK_REGS): vertex-program
+ * words, FF matrices/factors, combiner words, vertex-array offsets/formats.
+ * The executor refuses what it does not take, and those words then go one at
+ * a time below as before. */
+static int pb_bulk_regs(uint32_t method, uint32_t count, int noninc)
+{
+    uint32_t end = noninc ? method + 4u : method + count * 4u;
+    return (method >= 0x0400u && end <= 0x0800u) || (method >= 0x0A00u && end <= 0x0B80u) ||
+           (method >= 0x0260u && end <= 0x0280u) || (method >= 0x1E40u && end <= 0x1E60u) ||
+           (method >= 0x1720u && end <= 0x17A0u);
+}
+
 /* Consume only the part published at DMA_PUT. A partial packet continues
  * at the next PUT, and top-level GET remains at the previous packet until
  * all of these words have been read. */
-static void pb_segment_params(const uint32_t *data, uint32_t count,
-                              uint32_t subch, uint32_t method, int noninc)
+static void pb_segment_params_body(const uint32_t *data, uint32_t count,
+                                   uint32_t subch, uint32_t method, int noninc)
 {
     static int bulk = -1;
     static int direct = -1;
     int inventory = !s_fix_pb_inventory || s_scan_enabled > 0;
     if (bulk < 0) bulk = xbox_RecompFix("PB_LIVE_BULK");
     if (direct < 0) direct = xbox_RecompFix("PB_DIRECT_PARAMS");
-    if (bulk && !inventory && !s_snap_on && s_exec_enabled && !subch && count >= 4 &&
-        ((method >= 0x0B80u && method < 0x0C00u &&
-          (noninc || count <= (0x0C00u - method) / 4)) ||
-         (noninc && (method == 0x1800u || method == 0x1808u || method == 0x1818u)))) {
+    if (bulk && !inventory && !s_snap_on && s_exec_enabled && !subch &&
+        ((count >= 4 &&
+          ((method >= 0x0B80u && method < 0x0C00u &&
+            (noninc || count <= (0x0C00u - method) / 4)) ||
+           (noninc && (method == 0x1800u || method == 0x1808u || method == 0x1818u)))) ||
+         (count >= 2 && pb_bulk_regs(method, count, noninc)))) {
         while (count) {
             uint32_t before_ack = 255u - (s_ack_tick & 255u);
             uint32_t chunk = before_ack < count ? before_ack : count;
@@ -647,6 +662,64 @@ static void pb_segment_params(const uint32_t *data, uint32_t count,
             nv2a_pb_exec_method(subch, m, data[i]);
         }
     }
+}
+
+/* (Claude, 0.5.1 perf) RECOMP_PERFRT=1, a measure: where the walk's time goes
+ * by method. One packet in 8 (xorshift, so a repeating command pattern cannot
+ * alias with it) is timed with rdtsc; nv2a_pk_report writes [PORTPERF-PK]
+ * with the totals scaled back up. The packet that ends a draw (0x17FC) holds
+ * that draw's batch. Off: one test per packet. */
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
+static int s_pk_on = -1;
+static uint32_t s_pk_rng = 0x9E3779B9u;
+static unsigned long long s_pk_ticks[2056];
+static unsigned s_pk_n[2056], s_pk_w[2056], s_pk_all, s_pk_words;
+static void pb_segment_params(const uint32_t *data, uint32_t count,
+                              uint32_t subch, uint32_t method, int noninc)
+{
+    if (s_pk_on < 0) { const char *e = getenv("RECOMP_PERFRT"); s_pk_on = e && *e && *e != '0'; }
+    if (s_pk_on > 0) {
+        s_pk_all++; s_pk_words += count;
+        s_pk_rng ^= s_pk_rng << 13; s_pk_rng ^= s_pk_rng >> 17; s_pk_rng ^= s_pk_rng << 5;
+        if ((s_pk_rng & 7u) == 0) {
+            uint32_t k = subch ? 2048u + (subch & 7u) : (method >> 2) & 2047u;
+            unsigned long long t = __rdtsc();
+            pb_segment_params_body(data, count, subch, method, noninc);
+            s_pk_ticks[k] += __rdtsc() - t; s_pk_n[k]++; s_pk_w[k] += count;
+            return;
+        }
+    }
+    pb_segment_params_body(data, count, subch, method, noninc);
+}
+void nv2a_pk_report(FILE *f, double ms_per_tick)
+{
+    unsigned long long all = 0;
+    int i, j, top[20];
+    if (s_pk_on <= 0 || !s_pk_all) return;
+    for (i = 0; i < 2056; i++) all += s_pk_ticks[i];
+    for (j = 0; j < 20; j++) {
+        unsigned long long best = 0;
+        top[j] = -1;
+        for (i = 0; i < 2056; i++) {
+            int k, taken = 0;
+            for (k = 0; k < j; k++) if (top[k] == i) taken = 1;
+            if (!taken && s_pk_ticks[i] > best) { best = s_pk_ticks[i]; top[j] = i; }
+        }
+    }
+    fprintf(f, "  [PORTPERF-PK] packets %u words %u; sampled 1/8: all packets ~%.1f ms/s; top (ms/s, packets, words, ns/packet):",
+            s_pk_all, s_pk_words, 8.0 * (double)all * ms_per_tick);
+    for (j = 0; j < 20 && top[j] >= 0; j++) {
+        int k = top[j];
+        if (k >= 2048) fprintf(f, " sub%d", k - 2048);
+        else fprintf(f, " %04X", k * 4);
+        fprintf(f, " %.1f/%u/%u/%.0f", 8.0 * (double)s_pk_ticks[k] * ms_per_tick, 8u * s_pk_n[k], 8u * s_pk_w[k],
+                (double)s_pk_ticks[k] * ms_per_tick * 1e6 / (double)s_pk_n[k]);
+    }
+    fprintf(f, "\n");
+    memset(s_pk_ticks, 0, sizeof s_pk_ticks); memset(s_pk_n, 0, sizeof s_pk_n); memset(s_pk_w, 0, sizeof s_pk_w);
+    s_pk_all = s_pk_words = 0;
 }
 
 /* The pending method's parameters from *va on, up to end_va. */

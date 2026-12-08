@@ -8,6 +8,7 @@ typedef struct {
 #define FIX(n, clave, defecto, sombras) { "RECOMP_FIX_" #n, clave, T_FIX_##n, defecto, sombras }
 static const Arreglo k_arreglos[] = {
     FIX(APU_PANIC, "fix_apu_panic", 1, 0),
+    FIX(BOOT_MENU, NULL, 1, 0),
     FIX(CAPTURA_PAUSA, NULL, 1, 0),
     FIX(CRASH_DIAG, NULL, 1, 0),
     FIX(CUBE_REFLECT, NULL, 1, 1),
@@ -21,9 +22,11 @@ static const Arreglo k_arreglos[] = {
     FIX(GPU_SURFACE_BOUNDS, NULL, 1, 0),
     FIX(GPU_WAIT, "fix_gpu_wait", 1, 0),
     FIX(LAST_SAMPLE, "fix_last_sample", 1, 0),
+    FIX(MENU_CAMERA, NULL, 1, 0),
     FIX(MKB_LR, "fix_mkb_lr", 1, 0),
     FIX(PANORAMICA, "camara_panoramica", 1, 0),
     FIX(PB_BOUNDS, NULL, 1, 0),
+    FIX(PB_BULK_REGS, NULL, 1, 0),
     FIX(PB_HOTSPIN, NULL, 1, 0),
     FIX(PB_INVENTORY_GATE, NULL, 1, 0),
     FIX(PB_WRAP, NULL, 1, 0),
@@ -31,7 +34,8 @@ static const Arreglo k_arreglos[] = {
     FIX(READ_BOUNCE, "fix_read_bounce", 1, 0),
     FIX(RELAUNCH_HANDOFF, NULL, 1, 0),
     FIX(SHADOW_PCF, "fix_shadow_pcf", 1, 1),
-    FIX(SHADOW_SOFT, NULL, 1, 1),
+    FIX(SHADOW_SOFT, "sombras_suaves", 1, 1),
+    FIX(STREAM_OFF, NULL, 1, 0),
     FIX(STREAM_STALE, "fix_stream_stale", 1, 0),
     FIX(SW_METHODS, "fix_sw_methods", 1, 0),
     FIX(T16_PRESENT_DIAG, NULL, 1, 0),
@@ -57,7 +61,9 @@ static const Arreglo k_arreglos[] = {
 static int ajuste_del_arreglo(const Arreglo *a)
 {
     if (!a->clave) return -1;
-    return AJ(!strcmp(a->clave, "camara_panoramica") ? "Display" : "Developer", a->clave);
+    if (!strcmp(a->clave, "camara_panoramica")) return AJ("Display", a->clave);
+    if (!strcmp(a->clave, "sombras_suaves")) return AJ("Graphics", a->clave);
+    return AJ("Developer", a->clave);
 }
 
 /* Igual que aj_entorno: espacios iniciales omitidos, nombres de entorno
@@ -197,6 +203,7 @@ static const struct {
     { "original",    { "1",   "no",         "1",  "si" }, NULL },
     { "rendimiento", { "1.5", "fxaa",       "8",  "si" }, NULL },
     { "calidad",     { "2",   "msaa4",      "16", "si" }, NULL },
+    { "1440p",       { "3",   "msaa4",      "16", "si" }, "16:9" },
     { "4k",          { "4.5", "fxaa",       "16", "si" }, "16:9" },
     { "maximo",      { "4.5", "msaa8_fxaa", "16", "si" }, "16:9" },
     { "5k",          { "6",   "fxaa",       "16", "si" }, "16:9" },

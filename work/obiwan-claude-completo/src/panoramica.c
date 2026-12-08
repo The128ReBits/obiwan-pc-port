@@ -43,7 +43,11 @@
 
 extern volatile uint64_t g_ws_cam_tick;
 extern volatile int xbox_opening_crawl;
+#ifdef _WIN32
+extern volatile int xbox_frontend_hint;
+#endif
 extern float xbox_GfxAspect(void);
+extern int xbox_RecompFix(const char *name);
 void obiwan_fov_orig(void);
 void obiwan_proj_orig(void);
 void obiwan_frustum_orig(void);
@@ -56,7 +60,7 @@ void sub_00118540(void);
 #define MAIN_VIEW_RET 0x0020BA48u /* Projection built from the active camera. */
 #define MAIN_FRUSTUM_RET 0x0020BA83u /* The same camera builds its culling planes. */
 
-static RECOMP_TLS int pan_on = -1, pan_log, pan_cutscene_fill;
+static RECOMP_TLS int pan_on = -1, pan_log, pan_cutscene_fill, pan_menu_fix;
 static RECOMP_TLS float pan_r, fov_scale, distance_scale;
 
 static float camera_scale(const char *name, unsigned min, unsigned max)
@@ -83,6 +87,26 @@ static void pan_init(void)
     pan_on = !(f && f[0] == '0') && pan_r > 1.005f && pan_r < 4.5f;
     fov_scale = camera_scale("RECOMP_FOV_PERCENT", 60, 150);
     distance_scale = camera_scale("RECOMP_DRAW_DISTANCE_PERCENT", 50, 200);
+    pan_menu_fix = xbox_RecompFix("MENU_CAMERA");
+}
+
+/* Claude completo-9 (2026-12-07), issue #9 (the menu and the LucasArts logo
+ * in widescreen). Since 0.5.0 the presenter shows every front-end frame
+ * (xbox_frontend_hint == 1) at 4:3, as on the Xbox, while this file still
+ * opened the angle of the 3D drawn there (the logo, the city behind the
+ * menus): the picture then held the wider view squeezed into 4:3, with
+ * whatever the authors kept off screen at its sides. The front end now keeps
+ * the authored camera, like the opening crawl. Gameplay runs in a relaunched
+ * process (NextLevel reboots the title), where the hint is never 1.
+ * RECOMP_FIX_MENU_CAMERA=0 widens there again (0.5.0).
+ * Test: xboxrecomp-claude-completo9/tests/panoramica_menu. */
+static int pan_front_end(void)
+{
+#ifdef _WIN32
+    return pan_menu_fix && xbox_frontend_hint == 1;
+#else
+    return 0;
+#endif
 }
 
 /* The USA XBE keeps its COpeningCrawl instance at 0x49B864. The
@@ -105,7 +129,7 @@ void sub_0002F7A0(void)
     uint32_t cam;
     float k, h;
     pan_init();
-    if ((!pan_on && !pan_log && fov_scale == 1.0f) || opening_crawl_active()) {
+    if ((!pan_on && !pan_log && fov_scale == 1.0f) || opening_crawl_active() || pan_front_end()) {
         obiwan_fov_orig();
         return;
     }
@@ -144,7 +168,7 @@ void sub_00118540(void)
     pan_init();
     if (MEM32(g_esp) == MAIN_VIEW_RET) {
         xbox_opening_crawl = opening_crawl_active();
-        if (xbox_opening_crawl) {
+        if (xbox_opening_crawl || pan_front_end()) {
             obiwan_proj_orig();
             return;
         }

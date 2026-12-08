@@ -102,11 +102,15 @@ TX(T_DEFAULT_BUILD, "La del lanzador (completo-9)", "Launcher build (completo-9)
     "Version du lanceur (completo-9)",
     "Launcher-Version (completo-9)",
     "Versione dell’avviatore (completo-9)")
-TX(T_PROFILE_LEVELS,   "4K panorámico 3840×2160 con FXAA  ·  Ultra 4K con MSAA 8× y FXAA  ·  5K y 8K con FXAA",
-                        "4K widescreen 3840×2160 with FXAA  ·  Ultra 4K with 8× MSAA and FXAA  ·  5K and 8K with FXAA",
-    "4K panoramique 3840×2160 avec FXAA  ·  Ultra 4K avec MSAA 8× et FXAA  ·  5K et 8K avec FXAA",
-    "4K-Breitbild 3840×2160 mit FXAA  ·  Ultra 4K mit 8× MSAA und FXAA  ·  5K und 8K mit FXAA",
-    "4K panoramico 3840×2160 con FXAA  ·  Ultra 4K con MSAA 8× e FXAA  ·  5K e 8K con FXAA")
+TX(T_PROFILE_LEVELS,   "1440p panorámico 2560×1440 con MSAA 4×  ·  4K panorámico 3840×2160 con FXAA  ·  Ultra 4K con MSAA 8× y FXAA  ·  5K y 8K con FXAA",
+                        "1440p widescreen 2560×1440 with 4× MSAA  ·  4K widescreen 3840×2160 with FXAA  ·  Ultra 4K with 8× MSAA and FXAA  ·  5K and 8K with FXAA",
+    "1440p panoramique 2560×1440 avec MSAA 4×  ·  4K panoramique 3840×2160 avec FXAA  ·  Ultra 4K avec MSAA 8× et FXAA  ·  5K et 8K avec FXAA",
+    "1440p-Breitbild 2560×1440 mit 4× MSAA  ·  4K-Breitbild 3840×2160 mit FXAA  ·  Ultra 4K mit 8× MSAA und FXAA  ·  5K und 8K mit FXAA",
+    "1440p panoramico 2560×1440 con MSAA 4×  ·  4K panoramico 3840×2160 con FXAA  ·  Ultra 4K con MSAA 8× e FXAA  ·  5K e 8K con FXAA")
+TX(T_SEC_PARTIDA,      "Partida", "Game",
+    "Partie",
+    "Spiel",
+    "Partita")
 TX(T_FIX_TEST,         "Solo para pruebas. Cambia un arreglo cada vez para poder comparar el resultado.", "For testing only. Change one fix at a time so you can compare the results.",
     "Réservé aux essais. Modifiez un seul correctif à la fois pour comparer les résultats.",
     "Nur zum Testen. Ändere jeweils eine Korrektur, um die Ergebnisse vergleichen zu können.",
@@ -292,6 +296,22 @@ TX(T_FIX_ZBIAS_UNITS, "Convierte el sesgo de profundidad a las unidades del form
     "Convertit le biais de profondeur dans les unités du format de profondeur.",
     "Rechnet den Tiefenbias in die Einheiten des Tiefenformats um.",
     "Converte il bias di profondità nelle unità del formato di profondità.")
+TX(T_FIX_BOOT_MENU, "Muestra el logo de LucasArts del arranque en 4:3, como en la Xbox, en vez de estirado (issue #9).", "Shows the LucasArts logo at start-up at 4:3, as on the Xbox, instead of stretched (issue #9).",
+    "Affiche le logo LucasArts du démarrage en 4:3, comme sur la Xbox, au lieu de l’étirer (issue #9).",
+    "Zeigt das LucasArts-Logo beim Start in 4:3 wie auf der Xbox statt gestreckt (Issue #9).",
+    "Mostra il logo LucasArts all’avvio in 4:3, come su Xbox, invece che stirato (issue #9).")
+TX(T_FIX_MENU_CAMERA, "En panorámico, el menú y el logo usan la cámara original en vez de verse estirados (issue #9).", "In widescreen, the menu and logo keep the original camera instead of looking stretched (issue #9).",
+    "En panoramique, le menu et le logo gardent la caméra d’origine au lieu d’être étirés (issue #9).",
+    "Im Breitbild behalten Menü und Logo die Originalkamera, statt gestreckt zu wirken (Issue #9).",
+    "In panoramico, menu e logo mantengono la telecamera originale invece di apparire stirati (issue #9).")
+TX(T_FIX_PB_BULK_REGS, "Procesa en bloque los registros de la GPU: más FPS en combate.", "Processes GPU registers in bulk: higher frame rate in combat.",
+    "Traite les registres du GPU par blocs : plus d’images par seconde en combat.",
+    "Verarbeitet GPU-Register blockweise: mehr Bilder pro Sekunde im Kampf.",
+    "Elabora i registri della GPU in blocco: più FPS in combattimento.")
+TX(T_FIX_STREAM_OFF, "Vacía el sonido en streaming al pararlo, para que no se repitan trozos de audio anteriores.", "Empties streamed audio when it stops, so old audio chunks are not replayed.",
+    "Vide l’audio en streaming à l’arrêt, pour ne pas rejouer d’anciens morceaux.",
+    "Leert gestreamten Ton beim Stoppen, damit alte Tonstücke nicht erneut abgespielt werden.",
+    "Svuota l’audio in streaming quando si ferma, così i vecchi pezzi audio non vengono ripetuti.")
 TX(T_FIX_ZONLY_CLEAR, "Conserva el color al limpiar solo la profundidad.", "Preserves color during a depth-only clear.",
     "Préserve la couleur lorsque seule la profondeur est effacée.",
     "Behält die Farbe bei, wenn nur die Tiefe gelöscht wird.",
@@ -1170,7 +1190,8 @@ TX(T_CREDITOS_AUTOR,    "Port de PC hecho por The128ReBits", "PC port made by Th
     "Portage PC réalisé par The128ReBits", "PC-Portierung von The128ReBits", "Porting per PC realizzato da The128ReBits")
 TX(T_CREDITOS_MODDB,    "ModDB", "ModDB", "ModDB", "ModDB", "ModDB")
 TX(T_CREDITOS_YOUTUBE,  "YouTube", "YouTube", "YouTube", "YouTube", "YouTube")
-TX(T_CREDITOS_KOFI,     "Ko-fi", "Ko-fi", "Ko-fi", "Ko-fi", "Ko-fi")
+TX(T_CREDITOS_INSTAGRAM, "Instagram", "Instagram", "Instagram", "Instagram", "Instagram")
+TX(T_CREDITOS_KOFI,    "Ko-fi", "Ko-fi", "Ko-fi", "Ko-fi", "Ko-fi")
 TX(T_CREDITOS_PATREON,  "Patreon", "Patreon", "Patreon", "Patreon", "Patreon")
 TX(T_CREDITOS_FUENTES,  "Código y autores", "Source and authors", "Code et auteurs", "Quellcode und Autoren", "Codice e autori")
 TX(T_CREDITOS_TEXTO,    "Port de PC de Star Wars: Obi-Wan (Xbox, 2001) por recompilación estática del ejecutable original. Necesitas tu propia copia del juego: aquí no hay datos del juego.\r\n\r\n"

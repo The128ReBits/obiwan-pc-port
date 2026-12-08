@@ -1137,6 +1137,13 @@ extern PVOID            xbox_IdexChannelObject;
 NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(ULONG ValueIndex, PULONG Type, PVOID Value, ULONG ValueLength, PULONG ResultLength);
 NTSTATUS __stdcall xbox_ExSaveNonVolatileSetting(ULONG ValueIndex, ULONG Type, PVOID Value, ULONG ValueLength);
 
+/* Speaker setup answered for XC_AUDIO (and the XC_MAX_OS block). The host
+ * sets it from its audio output before the guest starts DirectSound: 0 stereo
+ * (the default), 1 mono, 2 surround. Encoded-output bits (AC3/DTS) are
+ * dropped, because the port has no encoder behind them. */
+void xbox_SetAudioSpeakerConfig(ULONG flags);
+ULONG xbox_GetAudioSpeakerConfig(void);
+
 /* ---- AV Pack types (returned by AvSendTVEncoderOption) ---- */
 #define AV_PACK_NONE            0x00
 #define AV_PACK_STANDARD        0x01
@@ -1243,6 +1250,13 @@ NTSTATUS __stdcall xbox_ExSaveNonVolatileSetting(ULONG ValueIndex, ULONG Type, P
 #define XC_VIDEO_FLAGS_HDTV         0x02
 #define XC_VIDEO_FLAGS_PAL_I        0x04
 #define XC_VIDEO_FLAGS_LETTERBOX    0x10
+
+/* Speaker flags in XC_AUDIO (low word: output, high bits: encoded formats) */
+#define XC_AUDIO_FLAGS_STEREO       0x00000000
+#define XC_AUDIO_FLAGS_MONO         0x00000001
+#define XC_AUDIO_FLAGS_SURROUND     0x00000002
+#define XC_AUDIO_FLAGS_ENABLE_AC3   0x00010000
+#define XC_AUDIO_FLAGS_ENABLE_DTS   0x00020000
 
 /* Unknown ordinals - stub */
 VOID    __stdcall xbox_Unknown_8(void);

@@ -185,6 +185,8 @@ static void gpu_report_timing(void)
                     g_mb_sent >= sent ? g_mb_sent - sent : g_mb_sent);
             memset(g_pt, 0, sizeof g_pt); g_pt_raw_n = g_pt_old_n = 0;
             pt_why_report(stderr);
+            {   extern void nv2a_pk_report(FILE *f, double ms_per_tick);   /* nv2a_pb_scan.c */
+                nv2a_pk_report(stderr, f); }
         }
         joined = g_mb_joined;
         sent = g_mb_sent;

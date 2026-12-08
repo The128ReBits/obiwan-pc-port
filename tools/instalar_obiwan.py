@@ -524,7 +524,7 @@ def main():
         f'Tâches de compilation MSVC en parallèle : {jobs}', f'Parallele MSVC-Kompiliervorgänge: {jobs}',
         f'Processi di compilazione MSVC in parallelo: {jobs}')
     run_cmd('build_claude_completo9.cmd', env, tr('Juego', 'Game', 'Jeu', 'Spiel', 'Gioco'),
-            'compile', 330 if jobs <= 4 else 270, progress_label='Game / Juego')
+            'compile', 900 if jobs <= 4 else 700, progress_label='Game / Juego')
     run_cmd('build_lanzador_obiwan_completo9.cmd', env, tr('Lanzador', 'Launcher', 'Lanceur', 'Launcher', 'Avviatore'),
             progress_label='Launcher / Lanzador')
     run_cmd('build_configurador_obiwan.cmd', env,

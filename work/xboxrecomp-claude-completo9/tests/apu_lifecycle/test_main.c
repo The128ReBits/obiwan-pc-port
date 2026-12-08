@@ -32,10 +32,11 @@ void *recomp_lookup_manual(unsigned long address) { (void)address; abort(); }
 
 /* ---- fake device: every xa2_* symbol, so apu_xaudio2.o is not linked ---- */
 static int dev_inits, dev_shutdowns, dev_open;
+static int dev_channels = APU_STEREO_CHANNELS;
 int  xa2_init(void)            { dev_inits++; dev_open = 1; return 1; }
 void xa2_shutdown(void)        { dev_shutdowns++; dev_open = 0; }
 int  xa2_is_active(void)       { return dev_open; }
-int  xa2_output_channels(void) { return APU_STEREO_CHANNELS; }
+int  xa2_output_channels(void) { return dev_channels; }
 #ifdef _WIN32
 void xa2_pause_output(int paused) { (void)paused; }
 #endif
@@ -187,6 +188,29 @@ static void cycle_case(uint8_t *ram)
     check(now - base < (long long)sizeof(DSPState), what);
 }
 
+/* mcpx_apu_output_channels: what the host opened, which the game is told as
+ * its speaker setting (issue #6). 6 only with the device playing 5.1. */
+static void speakers_case(uint8_t *ram)
+{
+    MCPXAPUState *d;
+
+    dev_channels = APU_SURROUND_CHANNELS;
+    d = bring_up(ram);
+    if (!d) { failures++; return; }
+    check(mcpx_apu_output_channels(d) == APU_SURROUND_CHANNELS, "5.1 device: 6 output channels");
+    mcpx_apu_shutdown(d);
+
+    dev_channels = APU_STEREO_CHANNELS;
+    d = bring_up(ram);
+    if (!d) { failures++; return; }
+    check(mcpx_apu_output_channels(d) == APU_STEREO_CHANNELS, "stereo device: 2 output channels");
+    mcpx_apu_shutdown(d);
+
+    dev_channels = APU_SURROUND_CHANNELS;
+    check(mcpx_apu_output_channels(NULL) == APU_STEREO_CHANNELS, "no APU: 2 output channels");
+    dev_channels = APU_STEREO_CHANNELS;
+}
+
 int main(void)
 {
     uint8_t *ram = (uint8_t *)calloc(1, FAKE_RAM);
@@ -196,6 +220,7 @@ int main(void)
     gate_case(ram);
     config_case(ram);
     cycle_case(ram);
+    speakers_case(ram);
     printf("%s: %d failure(s)\n", failures ? "FAIL" : "PASS", failures);
     free(ram);
     return failures ? 1 : 0;

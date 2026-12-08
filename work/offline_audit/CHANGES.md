@@ -476,6 +476,84 @@ Con eso quedan como avisos reales, en un log y en el otro, 6 y 3 `ERROR_PATH_NOT
 
 ---
 
+## Tras la 0.5.0: reportes #6, #8 y #9 de GitHub (sin commit)
+
+Fecha: 2026-12-07. Reportes de leonkyo2-png. El juego no se ha ejecutado; los tres arreglos tienen prueba offline,
+y su efecto en partida está por confirmar. El #7 (congelación al terminar un nivel) no tiene repro offline: lo prueba
+el usuario jugando. Resultados: `logs/tests_issues_6_8_9.txt`; fila por fila en `BUG_MATRIX.md`, sección F.
+
+### #6. 5.1: la consola dice surround
+
+| | |
+|---|---|
+| Archivos | `src/kernel/kernel_xbox.c`, `src/kernel/kernel.h`, `src/apu/apu_core.c`, `src/apu/apu.h`; juego: `src/main.c` |
+| Switch | ninguno: solo actúa si XAudio2 abre la salida a 5.1 |
+
+- `XC_AUDIO` siempre contestaba estéreo. El DirectSound del juego lo lee una vez al arrancar y, con estéreo o mono, silencia el envío trasero de cada sonido 3D.
+- Ahora `main.c` pregunta a la APU con cuántos canales abrió la salida (`mcpx_apu_output_channels`) y, si son 6, fija surround con `xbox_SetAudioSpeakerConfig` antes de que arranque DirectSound. El log lo dice: `[BOOT] console speaker setting: surround (5.1 output)`.
+- Los bits AC3/DTS no se anuncian nunca: harían que DirectSound cargara en la APU el programa codificador, que el port no ejecuta.
+- Tests: `kernel_audio_setting`, `kernel_eeprom_settings`, `apu_lifecycle` (más `apu_mixdown`, `apu_monitor`, `apu_irq` y `apu_dsp_ack`, sin cambios): PASS.
+
+### #8. `RECOMP_FIX_STREAM_OFF`: una voz de stream parada no guarda segmentos
+
+| | |
+|---|---|
+| Archivo | `src/apu/apu_vp.c` (`voice_off` y el PIO `VOICE_OFF`) |
+| Switch | `RECOMP_FIX_STREAM_OFF` (por defecto activo; `=0` vuelve al comportamiento anterior) |
+
+- DirectSound para una voz de stream quitando PERSIST y escribiendo `VOICE_OFF`; su flush (0x003B12DB) retira las dos SSL con E_ABORT y vuelve a la SSL A. El VP, como xemu, conservaba los dos contadores.
+- `VOICE_ON` solo reinicia la posición. Si al repetir el combate el siguiente paquete llegaba tarde, la voz pasaba de la nueva SSL A a la B vieja, con audio de la partida anterior o con audio nuevo ya escrito en esos búferes, y luego entraba en la B nueva por el segmento de la vieja, saltándose su principio. Eso es el corte y vuelta de la música.
+- Ahora `VOICE_OFF` de una voz de stream notifica la SSL actual como antes, vacía las dos (contadores, `ssl_seg`, `ssl_index` y el diagnóstico de `s_ss`) y lo hace con `voice_spin_lock`, para no cambiar los contadores mientras el hilo de frame lee esa voz.
+- Test nuevo `tests/apu_stream`: para y rearranca una voz con el paquete siguiente tarde. `apu_stream` exige que la voz solo toque lo que se le da; `apu_stream_switch_off` (`--old` con `=0`) exige que vuelva a sonar la SSL vieja. `tests/apu_vp/test_main.c` gana el stub de `xbox_RecompFix` (antes no enlazaba, LNK2019).
+
+### #9. `RECOMP_FIX_MENU_CAMERA` y `RECOMP_FIX_BOOT_MENU`: logo y menús a 4:3 de verdad
+
+| | |
+|---|---|
+| Archivos | juego: `src/panoramica.c`, `src/desbloqueo.c`, `src/main.c` |
+| Switches | `RECOMP_FIX_MENU_CAMERA` y `RECOMP_FIX_BOOT_MENU` (por defecto activos; con los dos a `0`, como en 0.5.0) |
+
+- La 0.5.0 presenta a 4:3 los fotogramas del menú (`xbox_frontend_hint == 1`), pero `panoramica.c` seguía abriendo la cámara 3D que se dibuja ahí (el logo, la ciudad detrás de los menús): en el cuadro 4:3 salía la vista ancha apretada, con lo que en la Xbox queda fuera de pantalla.
+- `MENU_CAMERA`: con la marca de menú, `sub_0002F7A0` y la proyección de la vista principal (`sub_00118540`) usan la cámara original, igual que el texto inicial. No suben `g_ws_cam_tick`.
+- `BOOT_MENU`: en el primer arranque, `RunTitleMainLoop` (0x25730) llama a `LoadOptionalStartupBundle` (0x20BB80, `d:\startup.bndl`; `Startup.script` reproduce `LECLogo_domestic.swf`) antes de que `StartFrontEnd` (0xA32E0) llegue a `RunFrontEndFlow`, así que el logo se dibujaba con la marca aún a -1: panorámico. Ahora `main()` llama a `obiwan_frontend_boot()`, que pone la marca a 1 si no hay `RECOMP_LAUNCH_PAGE`. Un primer arranque solo muestra el logo y el menú. `RunFrontEndFlow` la baja a 0 al terminar, como antes.
+- Los niveles se juegan en un proceso relanzado (`title_relaunch`, con `RECOMP_LAUNCH_PAGE`), donde la marca nunca es 1: el panorámico de la partida no cambia. Con `OBIWAN_NIVEL` el primer proceso solo hace el cambio de nivel y se relanza.
+- Test nuevo `tests/panoramica_menu`: compila los `panoramica.c` y `desbloqueo.c` del juego sobre una memoria falsa (su propio `recomp_types.h`) y recorre arranque, logo, `RunFrontEndFlow`, nivel y proceso relanzado. Con el arreglo, logo y menú usan h = 60 (cámara original, sin tick) y los niveles h = 75,178 (16:9). `panoramica_menu_switch_off` (`--old`, los dos switches a 0) exige el fallo de 0.5.0: logo y menú con la cámara abierta.
+
+### Build del juego
+
+`cmake --build build\obiwan-claude-completo9-build`: rc=0, sin avisos en los archivos cambiados. `obiwan_recomp.exe`
+157.244.928 bytes, SHA-256 `9dccb5107dbf25fd79f7b05e49475d82f0c7a0271250dc0d03f36ec9de81cdc4`. Mediciones: ninguna nueva;
+nada se enciende por defecto salvo los tres arreglos.
+
+## 0.5.1 (2026-12-08): rendimiento del combate, configurador y versión
+
+### Rendimiento del combate
+
+| | |
+|---|---|
+| Archivos | `work/obiwan-claude-completo/CMakeLists.txt`, `work/obiwan-claude-completo/tools/localiza_regs.py` (usa solo la biblioteca estándar: el Python del instalador la ejecuta con `OBIWAN_BUILD_PYTHON`), `templates/runtime/recomp_types.h`; `nv2a_pb_exec.c`, `nv2a_pb_scan.c` |
+| Switches | `OBIWAN_LOCAL_REGS` y `OBIWAN_MSVC_OPT_HUGE` (CMake, `ON` por defecto desde 0.5.1; `OFF` compila como la 0.5.0); `RECOMP_FIX_PB_BULK_REGS` (activo; `=0` lo apaga) |
+
+- `OBIWAN_LOCAL_REGS`: dentro de cada función traducida, los registros de la CPU invitada viven en variables locales y solo se vuelcan a memoria en llamadas y salidas, así que MSVC los puede tener en registros reales.
+- `OBIWAN_MSVC_OPT_HUGE`: obliga a MSVC a optimizar también las funciones traducidas enormes que antes dejaba sin optimizar.
+- `PB_BULK_REGS`: las tandas de escrituras de registros de la GPU en el pushbuffer se procesan en bloque.
+- Medida: prueba de combate grabada (mismas pulsaciones): 0.5.0 ~151-158 fps de media y 23-26 s por debajo de 120 (3-6 por debajo de 60); con los tres, ~306-320 fps y unos 2 s por debajo de 120. Datos locales en `perf/` (no se publican: llevan capturas del juego).
+- Coste: la compilación pasa de 253 s a 604 s con 4 hilos; `instalar_obiwan.py` sube la estimación de su barra (900 s con ≤ 4 hilos).
+
+### Configurador
+
+- `[Game] desbloquear_niveles` (página Jugar, sección Partida; apagado por defecto) pone `RECOMP_DESBLOQUEAR_TODO=1`. La ayuda avisa de que el juego lo guarda en el perfil y no se deshace.
+- `[Graphics] sombras_suaves` (página Sombras; `no` pone `RECOMP_FIX_SHADOW_SOFT=0`, el filtro 2×2 exacto de la NV2A). El interruptor `SHADOW_SOFT` de la lista de arreglos usa ahora esa clave.
+- Perfil rápido `1440p` (escala 3, MSAA 4×, anisotrópico 16×, mipmaps, 16:9).
+- Lista de arreglos: `BOOT_MENU`, `MENU_CAMERA`, `PB_BULK_REGS` y `STREAM_OFF`, con su texto en cinco idiomas (`comprobar_textos.py`: 290 filas TX OK). Configurador y lanzador compilan sin avisos (`/W4 /WX` en el configurador).
+- Botón de Instagram en la página Créditos y en el instalador (`setup_obiwan.c`), junto a ModDB, YouTube, Ko-fi y Patreon.
+
+### Build de la 0.5.1
+
+Compilada como en el instalador (`OBIWAN_BUILD_PYTHON` definido: troceo, registros en locales y optimización de funciones grandes), `rc=0`: `obiwan_recomp.exe` 153.308.672 bytes, SHA-256 `f523f4b9f2878e8456e741ee73b6ececc6757138f597de4f84a15fd60abe56ac`. Pruebas en `TEST_RESULTS.txt`, sección 12.
+
+---
+
 ## Cambios en el harness y en los tests (no afectan al juego)
 
 | Archivo | Qué |

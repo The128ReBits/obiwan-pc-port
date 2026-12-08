@@ -46,6 +46,16 @@ const char *mcpx_apu_phys_class(uint64_t addr) { (void)addr; return "fake"; }
 int apu_env_on(const char *name) { (void)name; return 0; }
 ApuIrqStats apu_irq_stats;
 
+/* As kernel_bridge.c: on unless RECOMP_FIX_<name> starts with '0'. */
+int xbox_RecompFix(const char *name)
+{
+    char var[64];
+    const char *v;
+    snprintf(var, sizeof var, "RECOMP_FIX_%s", name);
+    v = getenv(var);
+    return !(v && *v == '0');
+}
+
 #define CHECK(cond, ...) do { if (!(cond)) { \
     fprintf(stderr, "FAIL line %d: ", __LINE__); \
     fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); s_failures++; } } while (0)

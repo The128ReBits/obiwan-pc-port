@@ -306,15 +306,33 @@ extern RECOMP_TLS uint32_t g_mxcsr;
  * PC narrows the significand only; the exponent keeps the register's range.
  * So a plain (float) cast is right only inside float's range -- outside it,
  * it would turn a large intermediate into inf (and inf*0 into NaN) or flush a
- * tiny one to 0, where the x87 carries on. Those go the long way. */
-static inline double recomp_fp_round24(double x) {
-    double ax = fabs(x);
+ * tiny one to 0, where the x87 carries on. Those go the long way.
+ *
+ * Every x87 arithmetic op runs through here under PC=24. With the frexp/ldexp
+ * path inside it, MSVC would not inline it: a translated function made one
+ * call per op (284 in the hottest per-triangle loop of a level) and had to
+ * reload the guest state it kept in registers after each. The in-range case
+ * is forced inline; everything else goes to recomp_fp_round24_wide, which
+ * returns exactly what the single function returned. */
+#if defined(_MSC_VER)
+#define RECOMP_FP_INLINE_ALWAYS __forceinline
+#define RECOMP_FP_INLINE_NEVER __declspec(noinline) inline
+#else
+#define RECOMP_FP_INLINE_ALWAYS inline __attribute__((always_inline))
+#define RECOMP_FP_INLINE_NEVER inline __attribute__((noinline))
+#endif
+static RECOMP_FP_INLINE_NEVER double recomp_fp_round24_wide(double x) {
     int e;
-    if ((ax <= 3.4028234663852886e38 && ax >= 1.1754943508222875e-38) || ax == 0.0
-        || x != x || ax == INFINITY)
+    if (x == 0.0 || x != x || fabs(x) == INFINITY)
         return (double)(float)x;
     x = frexp(x, &e);                      /* |x| in [0.5, 1): float-exact range */
     return ldexp((double)(float)x, e);
+}
+static RECOMP_FP_INLINE_ALWAYS double recomp_fp_round24(double x) {
+    double ax = fabs(x);
+    if (ax <= 3.4028234663852886e38 && ax >= 1.1754943508222875e-38)
+        return (double)(float)x;
+    return recomp_fp_round24_wide(x);
 }
 #define RECOMP_FP_PC(x) ((g_fp_control_word & 0x300u) ? (double)(x) : recomp_fp_round24(x))
 #define RECOMP_FCMP_CC(c) ((uint16_t)((c)==2 ? 0x4500u : (c)<0 ? 0x0100u : (c)>0 ? 0u : 0x4000u))

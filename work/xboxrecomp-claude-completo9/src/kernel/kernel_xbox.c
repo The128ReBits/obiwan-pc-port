@@ -209,6 +209,27 @@ static ULONG xbox_config_language(void)
         (ULONG)(s[0] - '0') : 1;
 }
 
+/* XC_AUDIO. The title's DirectSound reads it once, when it starts: with
+ * stereo or mono it mutes the rear send of every 3D sound (Obi-Wan's
+ * sub_003AE07D sets the rear volume to -10000), so a 5.1 host only gets
+ * surround from the game if this says surround. AC3/DTS would make
+ * DirectSound download the encoder program to the APU (sub_003B1C97), which
+ * the port does not run, so they are never reported. */
+static volatile ULONG s_audio_flags = XC_AUDIO_FLAGS_STEREO;
+
+void xbox_SetAudioSpeakerConfig(ULONG flags)
+{
+    ULONG speakers = flags & 0xFFFFu;
+    if (speakers > XC_AUDIO_FLAGS_SURROUND)
+        speakers = XC_AUDIO_FLAGS_STEREO;
+    s_audio_flags = speakers;
+}
+
+ULONG xbox_GetAudioSpeakerConfig(void)
+{
+    return s_audio_flags;
+}
+
 NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
     ULONG ValueIndex, PULONG Type, PVOID Value, ULONG ValueLength, PULONG ResultLength)
 {
@@ -238,10 +259,10 @@ NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
         break;
 
     case XC_AUDIO:
-        /* Stereo PCM matches the two-channel host output. 1 means mono;
-         * advertising AC3 requires an encoded-output path. */
+        /* What the host output is (xbox_SetAudioSpeakerConfig): stereo
+         * unless the host opened a 5.1 output; never AC3/DTS. */
         if (ValueLength >= sizeof(ULONG)) {
-            *(PULONG)Value = 0x00000000;
+            *(PULONG)Value = s_audio_flags;
             if (Type) *Type = 4; /* REG_DWORD */
             if (ResultLength) *ResultLength = sizeof(ULONG);
         }
@@ -323,6 +344,7 @@ NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
         memcpy(blk + 0x2C, &s_tz.dlt_bias, 4);
         { ULONG v = xbox_config_language(); memcpy(blk + 0x30, &v, 4); }                       /* English */
         { ULONG v = XC_VIDEO_FLAGS_WIDESCREEN | XC_VIDEO_FLAGS_HDTV; memcpy(blk + 0x34, &v, 4); }
+        { ULONG v = s_audio_flags; memcpy(blk + 0x38, &v, 4); }          /* same as XC_AUDIO */
         /* 0x58 is MiscFlags (0); DvdRegion is the last field, at 0x5C. */
         { ULONG v = 1; memcpy(blk + 0x5C, &v, 4); }                       /* DVD region 1 */
         if (Type) *Type = 3;

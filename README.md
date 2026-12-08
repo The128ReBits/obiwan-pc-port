@@ -7,9 +7,8 @@ own code is translated to C and compiled for x86-64. Graphics are low-level: the
 recompiled code and writes real NV2A pushbuffer commands, which a runtime thread executes on Direct3D 11. Audio runs
 through the emulated MCPX APU.
 
-**Status:** playable. Measured on one PC: about 100–157 fps in a combat test run of the first level (combat is limited
-by the game's own CPU code) and about 320 fps in a quieter section of another level. Reducing GPU fence waits gave +9 %
-in combat. Measurements and notes are in `docs/` (Spanish).
+**Status:** playable. Measured on one PC with 0.5.1: about 306–320 fps on average in a combat test run (0.5.0: about
+151–158). Measurements and notes are in `docs/` (Spanish).
 
 **Made by The128ReBits** · [YouTube](https://www.youtube.com/@The128ReBits) ·
 [ModDB](https://www.moddb.com/members/the128rebits) · [Ko-fi](https://ko-fi.com/the128rebits) ·
@@ -18,6 +17,11 @@ in combat. Measurements and notes are in `docs/` (Spanish).
 🎬 **Video: stability test of 0.4.0 across many levels, picked at random (4K, 60+ FPS):**
 
 [![Star Wars: Obi-Wan native PC port 0.4.0 - stability test video](https://img.youtube.com/vi/vvkBOKREKyI/maxresdefault.jpg)](https://youtu.be/vvkBOKREKyI)
+
+**0.5.1** (pre-alpha): **about twice the FPS in combat** (same test: ~155 → ~310 fps average; in my playthroughs it no
+longer drops below ~120 fps), real surround for the game, fixes for the music cutting out and the stretched widescreen
+logo and menus, a Defender check on every installer, and new options in the settings tool (unlock all levels, 1440p
+preset, soft shadows). Thanks again to leonkyo2-png. See [`docs/NOTAS_0.5.1.md`](docs/NOTAS_0.5.1.md).
 
 **0.5.0** (pre-alpha): Spanish, French, German and Italian voices and text from your PAL ISO, 5.1 audio and centred
 cutscene voices, fixes for the reported music, freeze and widescreen menu bugs, *Play and measure* with a shareable
@@ -166,8 +170,8 @@ Port a Windows de *Star Wars: Obi-Wan* (Xbox, 2001) por **recompilación estáti
 y se compila para PC. Los gráficos son de bajo nivel: la biblioteca Direct3D 8 del propio juego escribe órdenes reales
 de la GPU NV2A y un hilo del runtime las ejecuta sobre Direct3D 11. El sonido pasa por el APU emulado.
 
-**Estado:** jugable. Medido en un PC: unos 100-157 fps en una prueba de combate del primer nivel y unos 320 fps en un
-tramo tranquilo de otro nivel. Las notas están en `docs/`.
+**Estado:** jugable. Medido en un PC con la 0.5.1: una media de unos 306-320 fps en una prueba de combate (0.5.0: unos
+151-158). Las notas están en `docs/`.
 
 **Hecho por The128ReBits** · [YouTube](https://www.youtube.com/@The128ReBits) ·
 [ModDB](https://www.moddb.com/members/the128rebits) · [Ko-fi](https://ko-fi.com/the128rebits) ·
@@ -176,6 +180,12 @@ tramo tranquilo de otro nivel. Las notas están en `docs/`.
 🎬 **Vídeo: prueba de estabilidad de la 0.4.0 en muchos niveles elegidos al azar (4K, más de 60 FPS):**
 
 [![Star Wars: Obi-Wan native PC port 0.4.0 - stability test video](https://img.youtube.com/vi/vvkBOKREKyI/maxresdefault.jpg)](https://youtu.be/vvkBOKREKyI)
+
+**0.5.1** (pre-alfa): **unos el doble de FPS en combate** (misma prueba: media de ~155 → ~310 fps; en mis partidas ya
+no baja de unos 120 fps), sonido envolvente de verdad, arreglos de la música que se corta y del logo y los menús
+estirados en panorámico, un análisis de Defender en cada instalador y opciones nuevas en el configurador (desbloquear
+todos los niveles, perfil 1440p, sombras suaves). Gracias otra vez a leonkyo2-png. Ver
+[`docs/NOTAS_0.5.1.md`](docs/NOTAS_0.5.1.md).
 
 **0.5.0** (pre-alfa): voces y textos en castellano, francés, alemán e italiano desde tu ISO PAL, sonido 5.1 y voces
 de cinemática centradas, arreglos de los fallos reportados de música, parón y menús panorámicos, *Jugar y medir* con

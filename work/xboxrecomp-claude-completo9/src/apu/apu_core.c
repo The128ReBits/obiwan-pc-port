@@ -1529,6 +1529,14 @@ MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr)
     return d;
 }
 
+int mcpx_apu_output_channels(const MCPXAPUState *d)
+{
+    /* The same test mcpx_apu_monitor_frame uses to hand the device 5.1. */
+    if (d && xa2_is_active() && xa2_output_channels() == APU_SURROUND_CHANNELS)
+        return APU_SURROUND_CHANNELS;
+    return APU_STEREO_CHANNELS;
+}
+
 void mcpx_apu_shutdown(MCPXAPUState *d)
 {
     if (!d) return;

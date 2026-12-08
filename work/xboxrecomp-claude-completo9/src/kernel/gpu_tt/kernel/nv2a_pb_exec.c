@@ -3216,6 +3216,10 @@ void nv2a_pb_exec_raw(const uint32_t *w, uint32_t n)
 /* (1.9.5) timed for the log's [PERFRT] line */
 void nv2a_pb_exec_inline(const uint32_t *w, uint32_t n) { PT_T0(t0); nv2a_pb_exec_inline_(w, n); PT_ADD(PT_INLINE, t0); }
 void nv2a_pb_exec_consts(const uint32_t *w, uint32_t n) { PT_T0(t0); nv2a_pb_exec_consts_(w, n); PT_ADD(PT_CONSTS, t0); }
+/* Set by the first method through tt_pb_exec_method (its one-time setup);
+ * tt_pb_exec_regs waits for it. */
+static int s_tt_exec_inited;
+static int tt_pb_exec_regs(uint32_t method, const uint32_t *words, uint32_t count, int noninc);
 /* Only these methods are streams of data with no intermediate host side
  * effects. All other live methods, including BEGIN/END and fences, stay in
  * the scalar decoder. Capture and register history retain the old path. */
@@ -3250,7 +3254,7 @@ int tt_pb_exec_stream(uint32_t method, const uint32_t *words, uint32_t count, in
         }
         return 1;
     }
-    return 0;
+    return tt_pb_exec_regs(method, words, count, noninc);
 }
 
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
@@ -3293,13 +3297,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             }
         }
     }
-    static int inited;
     if (s_cap_fp) {
         uint32_t r[3] = { subch, method, param };
         fwrite(r, sizeof r, 1, s_cap_fp);
     }
-    if (!inited) {
-        inited = 1;
+    if (!s_tt_exec_inited) {
+        s_tt_exec_inited = 1;
         s_gpu.min_x = s_gpu.min_y = 1e30f;
         s_gpu.max_x = s_gpu.max_y = -1e30f;
     }
@@ -3783,6 +3786,96 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         }
         break;
     }
+}
+
+/* (Claude, 0.5.1 perf) RECOMP_FIX_PB_BULK_REGS: a packet of several words for
+ * the vertex-program words (0x0B00), the fixed-function matrices, factors and
+ * viewport (0x0400-0x07FF, 0x0A00-0x0AFF), the combiner words (0x0260,
+ * 0x1E40) or the vertex-array offsets/formats (0x1720-0x179F). In a combat
+ * scene these are about 60 words a draw, and each went through both
+ * executors' entry tests (semaphore, surface, flip and keep lists, capture,
+ * histogram, verbose, index and constant shortcuts) and then through this
+ * file's switch before reaching the steps below. None of those tests applies
+ * to these methods: the switch has no case among them, and none is a texture,
+ * vertex-array (other than the vertex-array range itself, taken exactly as the
+ * WALK_VTX_ARRAYS shortcut does) or immediate-vertex method. So each word here
+ * takes only the steps that act -- pb_note_change1 (and the flush it asks
+ * for), sw3d_method, and for what sw3d_method leaves, note_unhandled -- in the
+ * same order. A run of program words equal to the program already loaded at
+ * the load position is taken at once: for those words pb_note_change1 reports
+ * no change, sw3d_method's FF generation is not involved (0x0B00 is not FF
+ * state) and its stores write the values already there; what remains is the
+ * s_ffr mirror and the load position. The caller (nv2a_pb_scan.c) keeps the
+ * acknowledgement every 256 words. =0: one word at a time, as before. */
+static int pb_bulk_regs_range(uint32_t method, uint32_t end)
+{
+    return (method >= 0x0400u && end <= 0x0800u) || (method >= 0x0A00u && end <= 0x0B00u) ||
+           (method >= 0x0B00u && end <= 0x0B80u) || (method >= 0x0260u && end <= 0x0280u) ||
+           (method >= 0x1E40u && end <= 0x1E60u) ||
+           (method >= NV097_SET_VERTEX_DATA_ARRAY_OFFSET &&
+            end <= NV097_SET_VERTEX_DATA_ARRAY_OFFSET + NV_VERTEX_ATTRS * 8u);
+}
+static int tt_pb_exec_regs(uint32_t method, const uint32_t *words, uint32_t count, int noninc)
+{
+    static int on = -1, vtx = -1;
+    uint32_t i, step = noninc ? 0u : 4u, end = noninc ? method + 4u : method + count * 4u;
+    if (on < 0) { on = xbox_RecompFix("PB_BULK_REGS"); vtx = xbox_RecompFix("WALK_VTX_ARRAYS"); }
+    if (!on || !s_tt_exec_inited || !count || (method & 3u) || !pb_bulk_regs_range(method, end))
+        return 0;
+    if (method >= NV097_SET_VERTEX_DATA_ARRAY_OFFSET &&
+        method < NV097_SET_VERTEX_DATA_ARRAY_OFFSET + NV_VERTEX_ATTRS * 8u) {
+        if (!vtx) return 0;
+        for (i = 0; i < count; i++, method += step) {
+            uint32_t param = words[i], mi = method >> 2;
+            uint32_t a = (method - NV097_SET_VERTEX_DATA_ARRAY_OFFSET) / 4;
+#if defined(_WIN32)
+            g_cnt_rt++;
+#endif
+            if ((s_mlast[mi] != param || !(s_mseen[mi >> 5] & (1u << (mi & 31))))
+                    && pb_note_change1(0, method, param)) {
+                if (g_pt_on > 0 && g_mb.on) { g_ptf_method[mi & 0x7FFu]++; g_ptf_why = PTF_METHOD; }
+                gpu_mb_flush();
+            }
+            s_ffr[mi] = param;
+            if (a < NV_VERTEX_ATTRS) {
+                s_gpu.attr[a].offset = dma_resolve(param);
+            } else {
+                VertexAttr *v = &s_gpu.attr[a - NV_VERTEX_ATTRS];
+                v->type   =  param        & 0x0F;
+                v->size   = (param >> 4)  & 0x0F;
+                v->stride = (param >> 8)  & 0xFF;
+            }
+        }
+        return 1;
+    }
+    if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM + 0x80u &&
+        s_3d.load_slot < VP_SLOTS) {
+        uint32_t at = s_3d.load_slot * 4u + s_3d.load_word;
+        if (count <= VP_SLOTS * 4u - at && !memcmp(&s_3d.prog[0][0] + at, words, (size_t)count * 4u)) {
+#if defined(_WIN32)
+            g_cnt_rt += count;
+#endif
+            if (noninc) s_ffr[method / 4] = words[count - 1];
+            else memcpy(&s_ffr[method / 4], words, (size_t)count * 4u);
+            at += count;
+            s_3d.load_slot = at / 4u;
+            s_3d.load_word = at % 4u;
+            return 1;
+        }
+    }
+    for (i = 0; i < count; i++, method += step) {
+        uint32_t param = words[i];
+#if defined(_WIN32)
+        g_cnt_rt++;
+#endif
+        if (pb_note_change1(0, method, param)) {
+            if (g_pt_on > 0 && g_mb.on) { g_ptf_method[(method >> 2) & 0x7FFu]++; g_ptf_why = PTF_METHOD; }
+            gpu_mb_flush();
+        }
+        if (!sw3d_method(method, param))
+            note_unhandled(method, param);
+    }
+    return 1;
 }
 
 /* Find where the title actually wrote its quad.

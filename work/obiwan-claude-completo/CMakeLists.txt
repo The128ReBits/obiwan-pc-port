@@ -67,6 +67,68 @@ if(OBIWAN_APU_FAST)
   endforeach()
   message(STATUS "APU fast path: ${_apu_files}")
 endif()
+# (2026-12-07) Guest registers in locals. The generated code keeps eax..esp
+# and the x87 stack in thread-local globals, and since every guest memory
+# access is volatile MSVC reloads and stores them around each one: most of
+# the game thread's time in a combat stretch, spread over thousands of
+# functions. tools/localiza_regs.py writes copies in which each function works
+# on locals and stores them back before every call and return (see the
+# script for what it leaves alone). Runs before the renames and forced
+# includes below so their properties land on the copies.
+# On by default since 0.5.1 (about twice the combat frame rate measured
+# offline); OBIWAN_LOCAL_REGS=OFF compiles the generated files unchanged.
+option(OBIWAN_LOCAL_REGS "Keep guest registers in locals inside translated functions" ON)
+set(OBIWAN_LOCAL_REGS_SKIP "recomp_0048.c;recomp_stubs_unresolved.c"
+  CACHE STRING "Generated files compiled without localiza_regs.py")
+if(OBIWAN_LOCAL_REGS)
+  if(DEFINED ENV{OBIWAN_BUILD_PYTHON})
+    set(_lr_python "$ENV{OBIWAN_BUILD_PYTHON}")
+  else()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(_lr_python "${Python3_EXECUTABLE}")
+  endif()
+endif()
+function(obiwan_local_regs _var _sub _todo)
+  set(_files "${${_var}}")
+  set(_lr_out "${CMAKE_CURRENT_BINARY_DIR}/${_sub}")
+  set(_lr_script "${CMAKE_CURRENT_SOURCE_DIR}/tools/localiza_regs.py")
+  file(MAKE_DIRECTORY "${_lr_out}")
+  list(JOIN _todo "\n" _lr_text)
+  file(WRITE "${_lr_out}/entrada.txt" "${_lr_text}\n")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_lr_script}")
+  execute_process(COMMAND "${_lr_python}" -B "${_lr_script}"
+                  --list "${_lr_out}/entrada.txt" --out "${_lr_out}" --fp
+                  --skip "${OBIWAN_LOCAL_REGS_SKIP}" --stats "${_lr_out}/informe.txt"
+                  RESULT_VARIABLE _lr_result OUTPUT_VARIABLE _lr_pairs
+                  OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(NOT _lr_result STREQUAL "0")
+    message(FATAL_ERROR "localiza_regs.py failed (${_lr_result})")
+  endif()
+  string(REPLACE "\n" ";" _lr_pairs "${_lr_pairs}")
+  set(_n 0)
+  foreach(_p IN LISTS _lr_pairs)
+    string(FIND "${_p}" "|" _bar)
+    if(_bar LESS 1)
+      continue()
+    endif()
+    string(SUBSTRING "${_p}" 0 ${_bar} _in)
+    math(EXPR _b1 "${_bar} + 1")
+    string(SUBSTRING "${_p}" ${_b1} -1 _copy)
+    string(STRIP "${_copy}" _copy)
+    file(TO_CMAKE_PATH "${_copy}" _copy)
+    list(FIND _files "${_in}" _idx)
+    if(_idx GREATER -1)
+      list(REMOVE_AT _files ${_idx})
+      list(INSERT _files ${_idx} "${_copy}")
+      math(EXPR _n "${_n} + 1")
+    endif()
+  endforeach()
+  message(STATUS "Guest registers in locals (${_sub}): ${_n} files, see ${_lr_out}/informe.txt")
+  set(${_var} "${_files}" PARENT_SCOPE)
+endfunction()
+if(OBIWAN_LOCAL_REGS)
+  obiwan_local_regs(GENERATED regs_locales "${GENERATED}")
+endif()
 # (2026-11-29) Real widescreen: the generated camera field-of-view function
 # (0x2F7A0) and the projection builder (0x118540) are compiled under other
 # names and src/panoramica.c takes their place, so the generated code itself
@@ -154,8 +216,38 @@ if(MSVC AND DEFINED ENV{OBIWAN_BUILD_PYTHON} AND NOT "$ENV{RECOMP_FIX_BUILD_SPLI
       string(REPLACE "\n" ";" _split_parts "${_split_parts}")
       list(REMOVE_ITEM GENERATED "${_chunk}")
       list(APPEND GENERATED ${_split_parts})
+      if(OBIWAN_LOCAL_REGS)
+        obiwan_local_regs(GENERATED regs_locales_split "${_split_parts}")
+      endif()
     endif()
   endif()
+endif()
+# (2026-12-07) MSVC gives up optimising a function past an internal size
+# limit (warning C4883, off by default) and emits it as if /Od: every guest
+# register access recomputes its thread-local address. The hottest game-thread
+# function of a level (sub_0010BD40, a per-triangle loop) is one of them.
+# /d2OptimizeHugeFunctions lifts the limit. The files listed in
+# OBIWAN_MSVC_OPT_HUGE_SKIP hold functions of 5 000 to 44 000 lines that would
+# take far too long to optimise; they keep the default behaviour.
+# On by default since 0.5.1; OBIWAN_MSVC_OPT_HUGE=OFF compiles every file as
+# before (much faster to build, slower to run).
+option(OBIWAN_MSVC_OPT_HUGE "Force MSVC to optimise very large translated functions" ON)
+set(OBIWAN_MSVC_OPT_HUGE_SKIP
+  "recomp_0005.c;recomp_0009.c;recomp_0023.c;recomp_0048.c;recomp_0049.c;recomp_0123.c;recomp_0210.c;recomp_0211.c;recomp_0216.c;recomp_0222.c;recomp_0228.c;recomp_0269.c;recomp_0270.c;recomp_0271.c"
+  CACHE STRING "Generated files left to MSVC's default size limit")
+if(MSVC AND OBIWAN_MSVC_OPT_HUGE)
+  set(_huge_files "")
+  foreach(_g IN LISTS GENERATED)
+    get_filename_component(_huge_name "${_g}" NAME)
+    # recomp_0048_NN.c are the parts the split above cuts recomp_0048.c into.
+    if(_huge_name MATCHES "^recomp_entry_|^recomp_0048_" OR _huge_name IN_LIST OBIWAN_MSVC_OPT_HUGE_SKIP)
+      continue()
+    endif()
+    set_property(SOURCE "${_g}" APPEND PROPERTY COMPILE_OPTIONS /d2OptimizeHugeFunctions)
+    list(APPEND _huge_files "${_huge_name}")
+  endforeach()
+  list(LENGTH _huge_files _huge_count)
+  message(STATUS "MSVC huge-function optimisation: ${_huge_count} generated files")
 endif()
 add_executable(obiwan_recomp src/main.c src/manual.c src/perfil.c src/panoramica.c src/desbloqueo.c src/apu_rapido.c src/mando.c src/submit_gpu.c src/sombras.c ${GENERATED})
 target_include_directories(obiwan_recomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen")

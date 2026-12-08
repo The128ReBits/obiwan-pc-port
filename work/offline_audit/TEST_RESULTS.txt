@@ -241,3 +241,45 @@ tools\mutate.py (11 mutaciones)                      rc=0   (mutation_050.txt)
 
 No cubierto: ninguna partida real. Que los FPS suban en partida no esta
 demostrado; el informe de "Jugar y medir" es la forma de medirlo.
+
+
+11. REPORTES #6, #8 Y #9 DE GITHUB (2026-12-07, sin commit)
+-----------------------------------------------------------
+Detalle en CHANGES.md ("Tras la 0.5.0") y BUG_MATRIX.md (seccion F).
+Tampoco aqui se ejecuto el juego.        log: tests_issues_6_8_9.txt
+
+tests\panoramica_menu (nuevo, #9)             2/2 PASS, sin avisos C4
+    arreglo: logo y menu con la camara original (h 60), niveles y proceso
+        relanzado panoramicos (h 75,178 a 16:9)
+    --old con MENU_CAMERA=0 y BOOT_MENU=0: vuelve el fallo de 0.5.0 (logo y
+        menu con la camara abierta), y el test lo exige
+tests\apu_stream (nuevo, #8)                  2/2 PASS
+    --old con STREAM_OFF=0: vuelve a sonar la SSL vieja, y el test lo exige
+tests\apu_vp                                  1/1 PASS (stub de xbox_RecompFix)
+#6 y resto del audio: kernel_audio_setting, kernel_eeprom_settings,
+    apu_lifecycle, apu_irq, apu_dsp_ack, apu_mixdown (2), apu_monitor (3)
+                                              todos PASS
+
+Build del juego (cmake --build build\obiwan-claude-completo9-build)  rc=0
+    obiwan_recomp.exe  157.244.928 bytes, 2026-12-07 15:06
+    9dccb5107dbf25fd79f7b05e49475d82f0c7a0271250dc0d03f36ec9de81cdc4
+
+No cubierto (requiere partida): los altavoces traseros con 5.1 (#6), la
+musica al repetir un combate (#8), la imagen real del logo y del menu
+(#9) y la congelacion al terminar un nivel (#7, la prueba el usuario).
+
+
+12. VERSION 0.5.1 (2026-12-08)
+------------------------------
+Pruebas offline desde cero (cmake + ctest en %TEMP%\oa\build\<prueba>):
+panoramica_menu 2/2, apu_stream 2/2, apu_vp 1/1, apu_lifecycle 1/1,
+apu_irq 1/1, apu_dsp_ack 1/1, apu_mixdown 2/2, apu_monitor 3/3,
+kernel_audio_setting 1/1, kernel_eeprom_settings 1/1        todos PASS
+tools\comprobar_textos.py: 291 TX, 80 T5, mensajes del instalador  OK
+Configurador y lanzador compilados                                 rc=0
+
+Build del juego como en el instalador (OBIWAN_BUILD_PYTHON definido: troceo
++ registros en locales + optimizacion de funciones grandes)        rc=0
+    obiwan_recomp.exe  153.308.672 bytes, 2026-12-08 03:00
+    f523f4b9f2878e8456e741ee73b6ececc6757138f597de4f84a15fd60abe56ac
+    Mismo tamano que el exe con el que se jugo y midio el combate.

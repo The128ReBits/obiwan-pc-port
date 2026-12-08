@@ -78,6 +78,31 @@ void LoadProfileSavegame(void)
     if (des_on) des_subir(prof, slot, "partida cargada");
 }
 
+/* Claude completo-9 (2026-12-07), issue #9 (the LucasArts logo in
+ * widescreen). xbox_frontend_hint tells the presenter that a frame belongs to
+ * the front end (shown at 4:3, as on the Xbox) and panoramica.c to keep the
+ * authored camera; RunFrontEndFlow below raises it. On a first boot
+ * RunTitleMainLoop (0x25730) calls LoadOptionalStartupBundle (0x20BB80,
+ * d:\startup.bndl; data/scripts/Startup.script plays LECLogo_domestic.swf)
+ * before StartFrontEnd (0xA32E0) reaches RunFrontEndFlow, so the logo could
+ * be drawn with the hint still at -1: wide, with the 3D camera opened (Leo's
+ * pictures of 0.4.5). A first boot has no launch data and shows only the
+ * logo and the front end, so it counts as front end from the start. A
+ * relaunched process (RECOMP_LAUNCH_PAGE, every level change) is left alone:
+ * that is where the game is played. RECOMP_FIX_BOOT_MENU=0: as in 0.5.0.
+ * Called by main() before the title starts. */
+void obiwan_frontend_boot(void)
+{
+#ifdef _WIN32
+    extern volatile int xbox_frontend_hint;
+    extern int xbox_RecompFix(const char *name);
+    const char *kept = getenv("RECOMP_LAUNCH_PAGE");
+    if (kept && *kept) return;
+    if (!xbox_RecompFix("BOOT_MENU")) return;
+    xbox_frontend_hint = 1;
+#endif
+}
+
 void RunFrontEndFlow(void)
 {
 #ifdef _WIN32

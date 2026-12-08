@@ -18,6 +18,11 @@ typedef struct MCPXAPUState MCPXAPUState;
  * Returns the APU state, or NULL on failure. */
 MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr);
 
+/* Speaker channels the host output was opened with: 6 when XAudio2 plays
+ * 5.1 (device layout or RECOMP_AUDIO_LAYOUT=5.1), else 2 (stereo device,
+ * waveOut fallback, SDL backend or no APU). Known once init returns. */
+int mcpx_apu_output_channels(const MCPXAPUState *d);
+
 /* Shut down and free the APU state. */
 void mcpx_apu_shutdown(MCPXAPUState *d);
 

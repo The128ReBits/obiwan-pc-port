@@ -13,9 +13,10 @@
  * number does not undo that (D3D names its window pages constantly); freeing
  * the heap block gives the page back to the window, except a page the freed
  * block shares with a live neighbour, which goes back once that neighbour is
- * freed too. Only heap pages are recorded: an image or stack page is never
- * freed, so its record would never clear (and a voice array at a window
- * number inside a large image must stay the window). */
+ * freed too. A window name from DirectSound's own code (the DSOUND section)
+ * does undo it (#8). Only heap pages are recorded: an image or stack page is
+ * never freed, so its record would never clear (and a voice array at a
+ * window number inside a large image must stay the window). */
 #include "kernel.h"
 #include "xbox_memory_layout.h"
 #include "apu_shim.h"
@@ -140,6 +141,44 @@ int main(int argc, char **argv)
     /* b merges with free a and c; the page b shared with c is free now. */
     xbox_HeapFree(b);
     check(side(b) == 1, "a page shared by two blocks both now free goes back");
+
+    /* #8: DirectSound built a stream ring in the window at numbers it had
+     * named from the heap earlier, with that heap block still live. Its own
+     * window name now drops the RAM name for that page; D3D's does not. */
+    {
+        extern RECOMP_TLS uint32_t g_xbox_kernel_caller;
+        uint32_t lo = g_xbox_dsound_lo, hi = g_xbox_dsound_hi;
+        uint32_t d = xbox_HeapAlloc(0x2000, 4096);
+
+        if (!d || d + 0x2000 > XBOX_CONTIG_SIZE) {
+            printf("heap block 0x%08X: need it below 64 MB\n", d);
+            return 2;
+        }
+        g_xbox_dsound_lo = 0x00200000u;
+        g_xbox_dsound_hi = 0x00201000u;
+        xbox_ContiguousClaim(XBOX_CONTIG_BASE + d, 0x2000);
+        xbox_MmGetPhysicalAddress((PVOID)(uintptr_t)d);
+        xbox_MmGetPhysicalAddress((PVOID)(uintptr_t)(d + 0x1000));
+        check(side(d + 0x10) == 0 && side(d + 0x1010) == 0,
+              "the heap pages DirectSound named read RAM");
+
+        g_xbox_kernel_caller = 0x00100000u;            /* D3D, say */
+        xbox_MmGetPhysicalAddress((PVOID)(uintptr_t)(XBOX_CONTIG_BASE + d));
+        check(side(d + 0x10) == 0, "a window name from outside DSOUND keeps RAM");
+
+        g_xbox_kernel_caller = 0x00200800u;            /* inside DSOUND */
+        xbox_MmGetPhysicalAddress((PVOID)(uintptr_t)(XBOX_CONTIG_BASE + d));
+        check(side(d + 0x10) == 1, "a window name from DSOUND reads the window");
+        check(side(d + 0x1010) == 0, "and only that page: the next one stays RAM");
+
+        xbox_MmGetPhysicalAddress((PVOID)(uintptr_t)d);
+        check(side(d + 0x10) == 0, "a later heap name of the page is RAM again");
+
+        g_xbox_kernel_caller = 0;
+        g_xbox_dsound_lo = lo;
+        g_xbox_dsound_hi = hi;
+        xbox_HeapFree(d);
+    }
 
     printf("apu_phys: %s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;

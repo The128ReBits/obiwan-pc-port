@@ -1935,7 +1935,8 @@ ptrdiff_t g_xbox_mem_offset = 0;
 uint32_t g_xbox_image_lo = 0;
 uint32_t g_xbox_image_hi = 0;
 /* The XBE's DSOUND section, zero if it has none (xbox_PhysNoteWindowName). */
-static uint32_t g_xbox_dsound_lo, g_xbox_dsound_hi;
+uint32_t g_xbox_dsound_lo = 0;
+uint32_t g_xbox_dsound_hi = 0;
 
 /* Toolkit region placement (xbox_memory_layout.h). The initial values are the
  * small-image layout; xbox_MemoryLayoutInit recomputes them from the image. */

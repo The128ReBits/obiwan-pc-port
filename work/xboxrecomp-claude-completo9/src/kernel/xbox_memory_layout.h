@@ -96,6 +96,9 @@ uint32_t xbox_ReserveAlloc(uint32_t size, uint32_t align);
  * stay out of this range. */
 extern uint32_t g_xbox_image_lo;
 extern uint32_t g_xbox_image_hi;
+/* The XBE's DSOUND section (DirectSound's own code), zero if it has none. */
+extern uint32_t g_xbox_dsound_lo;
+extern uint32_t g_xbox_dsound_hi;
 
 extern uint32_t g_xbox_code_lo;
 extern uint32_t g_xbox_code_hi;

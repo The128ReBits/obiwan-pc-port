@@ -351,19 +351,22 @@ static const char s_hlsl_src[] =
  * tenth and repeated it 10% up and down, so anything moving near the edge
  * (the LucasArts logo flying in, the Select Mission panels) came out twice,
  * mirrored and in steps. They are now a soft light from the picture's
- * outermost columns only: blurred over a fifth of its height, the same across
+ * outer columns only: blurred over a fifth of its height, the same across
  * the panel and fading out towards the screen's edge, so no shape can be
- * copied. The samples stay a texel and a half inside the 640x480 picture
- * (the surface around it may hold something else). The opening crawl keeps
- * its starfield extension. */
+ * copied. The columns are 26 to 54 pixels in: the menus are drawn inside the
+ * TV safe area, with about 23 black pixels on each side (measured on the main
+ * menu), and nearer columns gave black panels. 13 rows x 3 columns, fewer
+ * samples than the first version (25 x 2). The samples stay a texel and a
+ * half inside the 640x480 picture (the surface around it may hold something
+ * else). The opening crawl keeps its starfield extension. */
 "float3 menu_edge_glow(float2 xy, bool right, float2 scale) {\n"
 "  float2 lo = 1.5 * abs(clear_color.zw) / scale;\n"
 "  float3 sum = 0; float wsum = 0;\n"
-"  [unroll] for (int k = -12; k <= 12; k++) {\n"
-"    float w = 13 - abs(k);\n"
-"    float y = clamp(xy.y + k * 0.008, lo.y, 1 - lo.y);\n"
-"    [unroll] for (int j = 0; j < 2; j++) {\n"
-"      float x = max(lo.x, 0.004 + j * 0.012);\n"
+"  [unroll] for (int k = -6; k <= 6; k++) {\n"
+"    float w = 7 - abs(k);\n"
+"    float y = clamp(xy.y + k * 0.016, lo.y, 1 - lo.y);\n"
+"    [unroll] for (int j = 0; j < 3; j++) {\n"
+"      float x = max(lo.x, 0.04 + j * 0.022);\n"
 "      sum += w * tx0.SampleLevel(sm0, float2(right ? 1 - x : x, y) * scale, 0).rgb;\n"
 "      wsum += w;\n"
 "    }\n"

@@ -355,23 +355,38 @@ static const char s_hlsl_src[] =
  * the panel and fading out towards the screen's edge, so no shape can be
  * copied. The columns are 26 to 54 pixels in: the menus are drawn inside the
  * TV safe area, with about 23 black pixels on each side (measured on the main
- * menu), and nearer columns gave black panels. 13 rows x 3 columns, fewer
- * samples than the first version (25 x 2). The samples stay a texel and a
- * half inside the 640x480 picture (the surface around it may hold something
- * else). The opening crawl keeps its starfield extension. */
-"float3 menu_edge_glow(float2 xy, bool right, float2 scale) {\n"
+ * menu), and nearer columns gave black panels. The samples stay a texel and
+ * a half inside the 640x480 picture (the surface around it may hold something
+ * else). The opening crawl keeps its starfield extension.
+ *
+ * The light is the same across a row, so it is worked out once per row and
+ * side: ps_menu_glow draws it into a 2x480 strip (column 0 the left side,
+ * column 1 the right) before the panels, and each panel pixel reads that strip
+ * and one texel of the picture's edge, 2 samples instead of 39. In the strip
+ * the taps are 2 texels of the drawn surface apart, each on the line between
+ * two texels, so the bilinear samples cover every row and a thin highlight
+ * gives a smooth light instead of stripes. 7 columns from 26 to 54 pixels in.
+ * At the join the panel starts from the picture's own edge colour and turns
+ * into the light within 8% of its width, so there is no hard seam where a
+ * lit picture meets the light, or where the light meets a black margin. */
+"float4 ps_menu_glow(PV i) : SV_Target {\n"
+"  bool right = i.pos.x > 1;\n"
+"  float2 scale = clear_color.xy;\n"
 "  float2 lo = 1.5 * abs(clear_color.zw) / scale;\n"
+"  float texel = abs(clear_color.w) / scale.y;\n"
+"  int n = (int)min(ceil(0.05 / texel), 256);\n"
+"  float y0 = floor(i.pos.y / 480 / texel + 0.5) * texel;\n"
 "  float3 sum = 0; float wsum = 0;\n"
-"  [unroll] for (int k = -6; k <= 6; k++) {\n"
-"    float w = 7 - abs(k);\n"
-"    float y = clamp(xy.y + k * 0.016, lo.y, 1 - lo.y);\n"
-"    [unroll] for (int j = 0; j < 3; j++) {\n"
-"      float x = max(lo.x, 0.04 + j * 0.022);\n"
+"  [loop] for (int k = -n; k <= n; k++) {\n"
+"    float w = n + 1 - abs(k);\n"
+"    float y = clamp(y0 + 2 * k * texel, lo.y, 1 - lo.y);\n"
+"    [unroll] for (int j = 0; j < 7; j++) {\n"
+"      float x = max(lo.x, 0.04 + j * (0.044 / 6));\n"
 "      sum += w * tx0.SampleLevel(sm0, float2(right ? 1 - x : x, y) * scale, 0).rgb;\n"
 "      wsum += w;\n"
 "    }\n"
 "  }\n"
-"  return sum / wsum;\n"
+"  return float4(sum / wsum, 1);\n"
 "}\n"
 "float4 menu_edge(PV i, bool right) {\n"
 "  float2 xy = i.uv / clear_color.xy;\n"
@@ -379,8 +394,12 @@ static const char s_hlsl_src[] =
 "  float2 scale = clear_color.xy;\n"
 "  bool crawl = clear_color.w < 0;\n"
 "  if (!crawl) {\n"
-"    float fade = 1 - smoothstep(0.0, 1.0, d);\n"
-"    return float4(post_grade(menu_edge_glow(xy, right, scale) * 0.55 * fade), 1);\n"
+"    float2 lo = 1.5 * abs(clear_color.zw) / scale;\n"
+"    float y = clamp(xy.y, lo.y, 1 - lo.y);\n"
+"    float3 edge = tx0.SampleLevel(sm0, float2(right ? 1 - lo.x : lo.x, y) * scale, 0).rgb;\n"
+"    float3 glow = tx1.SampleLevel(sm0, float2(right ? 0.75 : 0.25, saturate(xy.y)), 0).rgb * 0.55;\n"
+"    float3 c = lerp(edge, glow, smoothstep(0.0, 0.08, d)) * (1 - smoothstep(0.0, 1.0, d));\n"
+"    return float4(post_grade(c), 1);\n"
 "  }\n"
 "  float x = right ? 1 - d * 0.10 : d * 0.10;\n"
 "  float y = saturate(xy.y);\n"

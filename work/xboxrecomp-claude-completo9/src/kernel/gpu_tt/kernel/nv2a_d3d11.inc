@@ -75,6 +75,11 @@ static ID3D11PixelShader *g_ps_sh_one, *g_ps_sh_dil, *g_ps_sh_ero, *g_ps_sh_fill
 static ID3D11PixelShader *g_ps, *g_ps_clear, *g_ps_present, *g_ps_copy, *g_ps_fxaa, *g_ps_zres, *g_ps_zprobe, *g_ps_menu;
 static ID3D11PixelShader *g_ps_sres, *g_ps_sres_bit;
 static ID3D11PixelShader *g_ps_menu_left, *g_ps_menu_right;
+/* (issue #11) the adapted menus' side light, one texel per row and side */
+static ID3D11PixelShader *g_ps_menu_glow;
+static ID3D11Texture2D *g_menu_glow_tex;
+static ID3D11RenderTargetView *g_menu_glow_rtv;
+static ID3D11ShaderResourceView *g_menu_glow_srv;
 static int g_menu_adapt;
 
 /* Internal resolution: every render target and depth buffer is allocated at
@@ -1988,7 +1993,26 @@ static int gpu_init(void)
                     ID3D10Blob_Release(edge);
                 }
             }
-            if (!g_ps_menu_left || !g_ps_menu_right) g_menu_adapt = 0;
+            {   /* (issue #11) the light worked out once per row: a 2x480 strip */
+                ID3DBlob *glow = gpu_compile("ps_menu_glow", "ps_5_0");
+                D3D11_TEXTURE2D_DESC td;
+                if (glow) {
+                    ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(glow),
+                                                  ID3D10Blob_GetBufferSize(glow), NULL, &g_ps_menu_glow);
+                    ID3D10Blob_Release(glow);
+                }
+                memset(&td, 0, sizeof td);
+                td.Width = 2; td.Height = 480; td.MipLevels = 1; td.ArraySize = 1;
+                td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.SampleDesc.Count = 1;
+                td.Usage = D3D11_USAGE_DEFAULT;
+                td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+                if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &g_menu_glow_tex))) {
+                    ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_menu_glow_tex, NULL, &g_menu_glow_srv);
+                    ID3D11Device_CreateRenderTargetView(g_dev, (ID3D11Resource *)g_menu_glow_tex, NULL, &g_menu_glow_rtv);
+                }
+            }
+            if (!g_ps_menu_left || !g_ps_menu_right || !g_ps_menu_glow ||
+                !g_menu_glow_srv || !g_menu_glow_rtv) g_menu_adapt = 0;
         }
     }
     {   ID3D10Blob *bm = gpu_compile("ps_menu", "ps_5_0");   /* (1.9.7) the overlays on an HDR screen */
@@ -6074,6 +6098,20 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
             float side_uv[] = { uvs[0], uvs[1], uvs[2], -uvs[3] };
             ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)g_cb_cl, 0, NULL, side_uv, 0, 0);
         }
+        if (!crawl) {
+            /* The light, once per row and side, into the 2x480 strip the
+             * panels read at t1 (see ps_menu_glow). */
+            D3D11_VIEWPORT strip = { 0, 0, 2, 480, 0, 1 };
+            D3D11_RECT strip_sc = { 0, 0, 2, 480 }, full_sc = { 0, 0, (LONG)g_sc_w, (LONG)g_sc_h };
+            ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &g_menu_glow_rtv, NULL);
+            ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &strip);
+            ID3D11DeviceContext_RSSetScissorRects(g_ctx, 1, &strip_sc);
+            ID3D11DeviceContext_PSSetShader(g_ctx, g_ps_menu_glow, NULL, 0);
+            ID3D11DeviceContext_Draw(g_ctx, 3, 0);
+            ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &g_sc_rtv, NULL);
+            ID3D11DeviceContext_RSSetScissorRects(g_ctx, 1, &full_sc);
+            ID3D11DeviceContext_PSSetShaderResources(g_ctx, 1, 1, &g_menu_glow_srv);
+        }
         float left = fmaxf(0, floorf((g_sc_w - menu_full_width) * 0.5f));
         edge.TopLeftX = left;
         edge.Width = vp.TopLeftX - left;
@@ -6091,8 +6129,8 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
     }
     ID3D11DeviceContext_Draw(g_ctx, 3, 0);
     {
-        ID3D11ShaderResourceView *none = NULL;
-        ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 1, &none);
+        ID3D11ShaderResourceView *none[2] = { NULL, NULL };
+        ID3D11DeviceContext_PSSetShaderResources(g_ctx, 0, 2, none);   /* t1: the menus' light strip */
     }
     {
         const uint32_t *mpx; int mw, mh; unsigned mver;

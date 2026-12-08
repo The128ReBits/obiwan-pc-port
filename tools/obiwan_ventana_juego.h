@@ -9,6 +9,14 @@ typedef struct {
     int fullscreen;
 } VentanaJuego;
 
+/* Issue #11 (2026-12-08): the host may change how Windows frames the window
+ * (the settings tool asks for rounded corners and a coloured border, which
+ * Windows 11 keeps drawing on a borderless window that fills the monitor).
+ * Called with the new mode before the style and size change. */
+#ifndef VENTANA_MODO_CAMBIADO
+#define VENTANA_MODO_CAMBIADO(hwnd, fullscreen) ((void)(hwnd), (void)(fullscreen))
+#endif
+
 typedef struct { unsigned remaining; HMONITOR found; } VentanaMonitor;
 
 static BOOL CALLBACK ventana_buscar_monitor(HMONITOR monitor, HDC dc, LPRECT bounds, LPARAM data)
@@ -93,6 +101,7 @@ static void ventana_pantalla_completa(VentanaJuego *v)
         style = WS_POPUP | WS_CLIPCHILDREN;
     }
     v->fullscreen = !v->fullscreen;
+    VENTANA_MODO_CAMBIADO(hwnd, v->fullscreen);
     SetWindowLongPtrW(hwnd, GWL_STYLE, style | (IsWindowVisible(hwnd) ? WS_VISIBLE : 0));
     SetWindowPos(hwnd, NULL, target.left, target.top, target.right - target.left,
                  target.bottom - target.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE);

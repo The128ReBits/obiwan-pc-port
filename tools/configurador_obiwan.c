@@ -46,7 +46,9 @@
 
 #pragma warning(disable: 4204)   /* inicializadores no constantes (C) */
 #pragma warning(disable: 4505)   /* funciones static que no se usan en esta herramienta */
+static void tema_marco(HWND h, int pantalla_completa);
 #ifdef OBIWAN_FUSION
+#define VENTANA_MODO_CAMBIADO(hwnd, fullscreen) tema_marco((hwnd), (fullscreen))
 #include "obiwan_ventana_juego.h"
 #endif
 
@@ -249,16 +251,27 @@ static void tema_control(HWND h, const wchar_t *oscuro, const wchar_t *claro)
     if (p_allow_dark) p_allow_dark(h, g_oscuro);
     SetWindowTheme(h, g_oscuro ? oscuro : claro, NULL);
 }
+/* Issue #11 (2026-12-08): Windows 11 keeps drawing the rounded corners and
+ * the C_BORDE border asked for here on the borderless window that fills the
+ * monitor while playing: a thin line at the very edge of the picture (Leo's
+ * capture shows exactly C_BORDE, 63,74,93). Full screen asks for neither. */
+static int g_marco_completo;
+static void tema_marco(HWND h, int pantalla_completa)
+{
+    DWM_WINDOW_CORNER_PREFERENCE esquina = pantalla_completa ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
+    COLORREF borde = pantalla_completa ? DWMWA_COLOR_NONE : g_col[C_BORDE];
+    g_marco_completo = pantalla_completa;
+    DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &esquina, sizeof esquina);
+    DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &borde, sizeof borde);
+}
 static void tema_ventana(HWND h)
 {
     BOOL d = g_oscuro;
-    DWM_WINDOW_CORNER_PREFERENCE esquina = DWMWCP_ROUND;
     if (p_allow_dark) p_allow_dark(h, g_oscuro);
     DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &d, sizeof d);
-    DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &esquina, sizeof esquina);
     DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, &g_col[C_PANEL], sizeof(COLORREF));
     DwmSetWindowAttribute(h, DWMWA_TEXT_COLOR, &g_col[C_TEXTO], sizeof(COLORREF));
-    DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &g_col[C_BORDE], sizeof(COLORREF));
+    tema_marco(h, g_marco_completo);
 }
 
 /* ------------------------------------------------------------------ */

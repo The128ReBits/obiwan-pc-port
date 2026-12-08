@@ -19,7 +19,7 @@ set "PYTHONPATH="
 set "PYTHONIOENCODING=utf-8"
 set "PYTHONNOUSERSITE=1"
 set "PY=%~dp0python\python.exe"
-set "VERSION=0.5.1"
+set "VERSION=0.5.2"
 
 echo(
 echo  Star Wars Obi-Wan - port nativo para PC %VERSION% (proyecto de fans / fan project)

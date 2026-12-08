@@ -347,13 +347,40 @@ static const char s_hlsl_src[] =
 "  if (crawl && c.r > c.b * 1.25 + 0.015 && c.g > c.b * 1.2 + 0.012) return 0;\n"
 "  return c;\n"
 "}\n"
+/* Issue #11 (2026-12-08): the menus' side panels mirrored the picture's outer
+ * tenth and repeated it 10% up and down, so anything moving near the edge
+ * (the LucasArts logo flying in, the Select Mission panels) came out twice,
+ * mirrored and in steps. They are now a soft light from the picture's
+ * outermost columns only: blurred over a fifth of its height, the same across
+ * the panel and fading out towards the screen's edge, so no shape can be
+ * copied. The samples stay a texel and a half inside the 640x480 picture
+ * (the surface around it may hold something else). The opening crawl keeps
+ * its starfield extension. */
+"float3 menu_edge_glow(float2 xy, bool right, float2 scale) {\n"
+"  float2 lo = 1.5 * abs(clear_color.zw) / scale;\n"
+"  float3 sum = 0; float wsum = 0;\n"
+"  [unroll] for (int k = -12; k <= 12; k++) {\n"
+"    float w = 13 - abs(k);\n"
+"    float y = clamp(xy.y + k * 0.008, lo.y, 1 - lo.y);\n"
+"    [unroll] for (int j = 0; j < 2; j++) {\n"
+"      float x = max(lo.x, 0.004 + j * 0.012);\n"
+"      sum += w * tx0.SampleLevel(sm0, float2(right ? 1 - x : x, y) * scale, 0).rgb;\n"
+"      wsum += w;\n"
+"    }\n"
+"  }\n"
+"  return sum / wsum;\n"
+"}\n"
 "float4 menu_edge(PV i, bool right) {\n"
 "  float2 xy = i.uv / clear_color.xy;\n"
 "  float d = saturate(right ? xy.x : 1 - xy.x);\n"
-"  float x = right ? 1 - d * 0.10 : d * 0.10;\n"
-"  float y = saturate(xy.y);\n"
 "  float2 scale = clear_color.xy;\n"
 "  bool crawl = clear_color.w < 0;\n"
+"  if (!crawl) {\n"
+"    float fade = 1 - smoothstep(0.0, 1.0, d);\n"
+"    return float4(post_grade(menu_edge_glow(xy, right, scale) * 0.55 * fade), 1);\n"
+"  }\n"
+"  float x = right ? 1 - d * 0.10 : d * 0.10;\n"
+"  float y = saturate(xy.y);\n"
 "  float3 edge = menu_edge_sample(float2(x, y) * scale, crawl);\n"
 "  float3 blur = (menu_edge_sample(float2(x, saturate(y - 0.10)) * scale, crawl) +\n"
 "                 menu_edge_sample(float2(x, saturate(y + 0.10)) * scale, crawl) + edge) / 3;\n"

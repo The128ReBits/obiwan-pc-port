@@ -30,6 +30,7 @@ uint8_t *guest;
 volatile uint64_t g_ws_cam_tick;
 volatile int xbox_opening_crawl;
 volatile int xbox_frontend_hint = -1; /* as in nv2a_gpu_tt_shims.c */
+volatile int xbox_boot_logo;          /* as in nv2a_gpu_tt_shims.c */
 
 float xbox_GfxAspect(void) { return 16.0f / 9.0f; }
 

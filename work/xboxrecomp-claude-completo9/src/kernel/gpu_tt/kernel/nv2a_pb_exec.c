@@ -3457,8 +3457,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 static unsigned char said[5];
                 if (!said[s_gpu.prim]) {
                     said[s_gpu.prim] = 1;
-                    fprintf(stderr, "  [NV2A] %s batch not drawn: points and lines are not implemented\n",
-                            s_gpu.prim == 1 ? "a points" : "a lines");
+                    /* (Claude completo-9, 2026-12-12) fixed-function points are now
+                     * drawn as sprites in the D3D11 backend (gpu_points, issue #16) */
+                    fprintf(stderr, "  [NV2A] %s\n", s_gpu.prim == 1 ?
+                            "a points batch: drawn as sprites without a vertex program (RECOMP_FIX_POINTS), not with one" :
+                            "a lines batch not drawn: lines are not implemented");
                 }
             }
             /* Three ways a batch can have arrived, and only one is in use at

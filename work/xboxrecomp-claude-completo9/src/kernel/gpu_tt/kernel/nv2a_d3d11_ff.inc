@@ -122,7 +122,8 @@ static const char g_ff_hlsl[] =
 "[unroll]for(int k=0;k<4;k++){uint g=TG[a*4+k];float4 pl=rr[(0x840+a*64+k*16)/16];if(g==0x2400)tc[a][k]=row(pl,eye);else if(g==0x2401)tc[a][k]=row(pl,v.p);else if(g==0x8511)tc[a][k]=k<3?n[k]:1;else if(g==0x8512)tc[a][k]=k<3?r[k]:1;else if(g==0x2402&&k<2){precise float z=r.z+1;precise float m=r.x*r.x+r.y*r.y;m=2*sqrt(m+z*z);tc[a][k]=m>1e-12?r[k]/m+0.5:0.5;}}\n"
 "if(TM[a]){float4 t=tc[a];[unroll]for(int k=0;k<4;k++)tc[a][k]=row(rr[(0x6c0+a*64+k*16)/16],t);}}\n"
 "[unroll]for(int k=0;k<4;k++){if(o.d0[k]<0)o.d0[k]=0;if(o.d0[k]>1)o.d0[k]=1;if(o.d1[k]<0)o.d1[k]=0;if(o.d1[k]>1)o.d1[k]=1;}\n"
-"o.t0=tc[0];o.t1=tc[1];o.t2=tc[2];o.t3=tc[3];o.pos=float4(o.win.x*vp.x-w,w-o.win.y*vp.y,o.win.z*vp.z,w);return o;}\n"
+"o.t0=tc[0];o.t1=tc[1];o.t2=tc[2];o.t3=tc[3];float2 sxy=o.win.xy;if(vp.w>0&&w>0)sxy=floor(sxy/w*vp.w)/vp.w*w;\n"   /* NV2A 1/16 px snap (RECOMP_FIX_SUBPIXEL_SNAP) */
+"o.pos=float4(sxy.x*vp.x-w,w-sxy.y*vp.y,o.win.z*vp.z,w);return o;}\n"
 "[maxvertexcount(1)]void gs_so(point VO i[1],inout PointStream<VO> s){s.Append(i[0]);}\n";
 
 static char *ffgpu_source(const FfKey *k)

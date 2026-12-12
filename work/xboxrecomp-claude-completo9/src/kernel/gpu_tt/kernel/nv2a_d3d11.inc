@@ -254,7 +254,11 @@ static void post_fill(void)
         { 1.15f, 0.30f, 0.72f, 0.00f, 1.05f, -0.020f, 0.000f,  0.025f,  0.012f, 0.006f, -0.006f } };
     int lk = xbox_GfxGet(GFX_LOOK); float st = xbox_GfxGetF(GFX_LOOKSTR), ms = xbox_GfxGetF(GFX_MOVIESHARP);
     if (lk < 0 || lk > 3) lk = 0;
-    g_post[0] = xbox_GfxGetF(GFX_BRIGHT); g_post[1] = xbox_GfxGetF(GFX_SHARP); g_post[2] = xbox_GfxGetF(GFX_COLOR); g_post[3] = 0;
+    static int edge = -1;
+    if (edge < 0) edge = xbox_RecompFix("PRESENT_EDGE");
+    g_post[0] = xbox_GfxGetF(GFX_BRIGHT); g_post[1] = xbox_GfxGetF(GFX_SHARP); g_post[2] = xbox_GfxGetF(GFX_COLOR);
+    /* (Claude completo-9, 2026-12-12, issue #9) post.w: present_uv's edge, see nv2a_d3d11_shaders.h. */
+    g_post[3] = edge ? 1.0f : 0.0f;
     if (g_post[0] < 0.5f) g_post[0] = 1.0f;
     if (g_post[2] < 0.0f) g_post[2] = 1.0f;
     if (ms > 0 && xbox_MoviePlaying()) g_post[1] = ms;
@@ -2569,7 +2573,16 @@ static void gpu_apply_draw_targets(void)
             if (n++ < 8) fprintf(stderr, "  [DEPTHRT] %08X %ux%u fmt %X ctl0 %X clipmax %.9g zmax %.9g vpz %.9g\n",
                 g_cur_ds->base, g_cur_ds->w, g_cur_ds->h, s_gpu.format, s_ffr[0x290 / 4], s_clip_max, zmax, s_3d.c[58][2]);
         }
-        c[0] = 2.0f / (float)g_cur_rt->w; c[1] = 2.0f / (float)g_cur_rt->h; c[2] = 1.0f / zmax; c[3] = 0;
+        /* (Claude completo-9, 2026-12-12, issue #14) c[3] = 16 makes the
+         * vertex shaders truncate window x/y to 1/16 pixel, as the NV2A
+         * rasteriser does. The Xbox D3D viewport offset 0.53125 then lands
+         * on 0.5, so a full-target quad (0.53125..W+0.53125) covers row and
+         * column 0. Unsnapped, D3D11 leaves them unpainted: the Jin'ha
+         * water ripple maps kept a stale edge that showed as lines across
+         * the water. RECOMP_FIX_SUBPIXEL_SNAP=0 restores the old mapping. */
+        static int snap = -1;
+        if (snap < 0) snap = xbox_RecompFix("SUBPIXEL_SNAP");
+        c[0] = 2.0f / (float)g_cur_rt->w; c[1] = 2.0f / (float)g_cur_rt->h; c[2] = 1.0f / zmax; c[3] = snap ? 16.0f : 0.0f;
         if (!g_sh.cbvs_ok || memcmp(g_sh.cbvs, c, sizeof c)) {
             ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)g_cb_vs, 0, NULL, c, 0, 0);
             memcpy(g_sh.cbvs, c, sizeof c); g_sh.cbvs_ok = 1;
@@ -4774,6 +4787,114 @@ static int gpu_hash_indices(uint32_t *nverts)
     return 1;
 }
 
+/* Claude completo-9 (2026-12-12), issue #16: points, as square sprites.
+ * Jin'ha's rain is one fixed-function batch of 10000 points (position only,
+ * POINT_PARAMS_ENABLE and POINT_SMOOTH_ENABLE = point sprites on), its streak
+ * texture on stage 3 -- the stage that gets the sprite's coordinates on the
+ * NV2A; the combiner reads t3 alone. No backend drew points, so the rain was
+ * heard and never seen. The size is what the title's D3D (sub_0036D5A0)
+ * programs: POINT_PARAMS p0..p2 = A, B, C times k^2 with
+ * k = (max - min) / (height * POINTSIZE), p3..p5 = max - min,
+ * p6 = -min / (max - min), p7 = min; so
+ *   size = clamp(1 / sqrt(p0 + p1 d + p2 d^2) + p6, 0, 1) * p3 + p7
+ * is D3D's POINTSIZE * height * sqrt(1 / (A + B d + C d^2)) clamped to
+ * [min, max], d the eye distance (model-view 0x0480). Without scaling the size
+ * is POINT_SIZE (0x043C) in 1/8 pixels (D3D writes POINTSIZE * 8). Pixels are
+ * the guest surface's, which the render scale then scales. Vertex-program
+ * points (their size is the program's oPts) are still not drawn.
+ * RECOMP_FIX_POINTS=0 drops points again. */
+static float *g_psz;
+static uint32_t g_psz_cap;
+static int gpu_points(uint32_t *nverts_out)
+{
+    const uint32_t n = s_gpu.idx_count;
+    const float *mv = (const float *)&s_ffr[0x0480 / 4];
+    const float *pp = (const float *)&s_ffr[0x0A30 / 4];
+    const int scaled = s_ffr[0x0318 / 4] != 0, sprite = s_ffr[0x031C / 4] != 0;
+    const float fixed = (float)(s_ffr[0x043C / 4] & 0x1FF) / 8.0f;
+    const int both = s_3d.cull_enable != 0;   /* points are never culled: both windings */
+    uint32_t k, nv = 0, j;
+    {   /* each kind of point batch once in the log (mode, stage 3 texture) */
+        static uint32_t seen[32]; static int ns;
+        uint32_t key = (s_3d.mode << 30) ^ (s_stage[3].enabled ? s_stage[3].t.offset : 0) ^ (sprite << 29) ^ (scaled << 28);
+        int q;
+        for (q = 0; q < ns && seen[q] != key; q++) {}
+        if (q == ns && ns < 32) {
+            seen[ns++] = key;
+            fprintf(stderr, "  [POINTS] frame %u: %u points, %s, sprite %d scaled %d size %u/8 t3 %08X%s\n",
+                    g_present_n, n, s_3d.mode ? "vertex program" : "fixed function", sprite, scaled,
+                    s_ffr[0x043C / 4] & 0x1FF, s_stage[3].enabled ? s_stage[3].t.offset : 0,
+                    s_3d.mode ? " (not drawn)" : "");
+        }
+    }
+    if (s_3d.mode != 0 || !n) return 0;
+    if (n > g_vidx_cap && !gpu_reserve_vertex_slots(n)) return 0;
+    rt_copy(g_vidx, s_gpu.idx, n * sizeof *g_vidx);
+    if (!gpu_transform_all(n)) return 0;
+    if (4 * n > g_verts_cap) {
+        uint32_t nc = g_verts_cap ? g_verts_cap : 4096;
+        GVert *nvp;
+        while (nc < 4 * n) nc *= 2;
+        nvp = (GVert *)realloc(g_verts, nc * sizeof(GVert));
+        if (!nvp) return 0;
+        g_verts = nvp; g_verts_cap = nc;
+    }
+    if (n > g_psz_cap) {
+        float *ns = (float *)realloc(g_psz, n * sizeof *g_psz);
+        if (!ns) return 0;
+        g_psz = ns; g_psz_cap = n;
+    }
+    if (n * (both ? 12u : 6u) > g_idx_cap && !gpu_reserve_indices(n * (both ? 12u : 6u))) return 0;
+    for (k = 0; k < n; k++) {
+        float size = fixed;
+        if (!g_vok[k] || !(g_verts[k].p[3] > 0.0f)) continue;   /* behind the eye */
+        if (scaled) {
+            float P[4], e[4], d, q, f;
+            int i;
+            fetch_attr_any(0, g_vidx[k], P);
+            for (i = 0; i < 4; i++) e[i] = mv[4*i] * P[0] + mv[4*i+1] * P[1] + mv[4*i+2] * P[2] + mv[4*i+3] * P[3];
+            if (e[3] != 0.0f && e[3] != 1.0f) { e[0] /= e[3]; e[1] /= e[3]; e[2] /= e[3]; }
+            d = sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+            q = pp[0] + pp[1] * d + pp[2] * d * d;
+            f = (q > 0.0f ? 1.0f / sqrtf(q) : 1.0f) + pp[6];
+            if (!(f > 0.0f)) f = 0.0f; else if (f > 1.0f) f = 1.0f;
+            size = f * pp[3] + pp[7];
+        }
+        if (!(size > 0.0f)) continue;
+        if (nv != k) g_verts[nv] = g_verts[k];
+        g_psz[nv++] = size;
+    }
+    /* Spread each point into its four corners, from the last so nothing
+     * not yet read is overwritten (point j goes to 4j..4j+3, 4j >= j). */
+    g_nidx = 0;
+    for (j = nv; j-- > 0; ) {
+        const GVert c = g_verts[j];
+        const float h = g_psz[j] * 0.5f * c.p[3];
+        int q;
+        for (q = 0; q < 4; q++) {
+            GVert *g = &g_verts[4 * j + q];
+            *g = c;
+            g->p[0] += (q & 1) ? h : -h;
+            g->p[1] += (q & 2) ? h : -h;   /* window y grows downwards: v 0 at the top */
+            if (sprite) {
+                g->t[3][0] = (q & 1) ? 1.0f : 0.0f; g->t[3][1] = (q & 2) ? 1.0f : 0.0f;
+                g->t[3][2] = 0.0f; g->t[3][3] = 1.0f;
+            }
+        }
+    }
+    for (j = 0; j < nv; j++) {
+        const uint32_t b = 4 * j;
+        g_idx[g_nidx++] = b; g_idx[g_nidx++] = b + 1; g_idx[g_nidx++] = b + 2;
+        g_idx[g_nidx++] = b + 2; g_idx[g_nidx++] = b + 1; g_idx[g_nidx++] = b + 3;
+        if (both) {
+            g_idx[g_nidx++] = b; g_idx[g_nidx++] = b + 2; g_idx[g_nidx++] = b + 1;
+            g_idx[g_nidx++] = b + 2; g_idx[g_nidx++] = b + 3; g_idx[g_nidx++] = b + 1;
+        }
+    }
+    *nverts_out = 4 * nv;
+    return nv != 0;
+}
+
 static void gpu_batch(void)
 {
     uint32_t i, n = s_gpu.idx_count, nverts = 0;
@@ -4887,6 +5008,12 @@ static void gpu_batch(void)
      * reads individual guest attributes through the CPU fetch plan. */
     vertex_fetch_prepare();
     g_nidx = 0;
+    if (s_gpu.prim == NV_PRIM_POINTS) {   /* issue #16: see gpu_points */
+        static int pts = -1;
+        if (pts < 0) pts = xbox_RecompFix("POINTS");
+        if (!pts || !gpu_points(&nverts)) return;
+        goto cpu_verts_ready;
+    }
     PT_T0(pt_w0);
     if (!gpu_try_inline_indices(&nverts) && !gpu_hash_indices(&nverts)) return;
     PT_ADD(PT_WALK, pt_w0);
@@ -4923,10 +5050,21 @@ static void gpu_batch(void)
                              (dialogue || gpu_hud_piece_bounds(mnx, mxx, mny, mxy));
             /* ...and not screen-space effects that sample a rendered frame
              * at their own position (lava heat haze): moving those would
-             * show the wrong part of the picture. */
+             * show the wrong part of the picture.
+             * Claude completo-9 (2026-12-12), issue #13: only a frame-sized
+             * surface counts. In Jin'ha's swamp the game leaves stage 2
+             * bound to the water reflection's 128x128 target while drawing
+             * the HUD (stage 2 is unused by the HUD's combiner); that alone
+             * kept the life ring at 4:3 width on a 16:9 screen -- stretched
+             * whenever the reflection was in view. The heat haze reads a
+             * frame-wide back-buffer copy (see the CopyRects path), which
+             * still vetoes. RECOMP_FIX_HUD_SMALL_RT=0 restores the old test. */
+            static int small_rt_ok = -1;
+            if (small_rt_ok < 0) small_rt_ok = xbox_RecompFix("HUD_SMALL_RT");
             for (int st = 0; move_piece && st < 4; st++) {
                 int isd;
-                if (s_stage[st].enabled && gpu_surface_for_texture(&s_stage[st].t, &isd))
+                GSurf *gs = s_stage[st].enabled ? gpu_surface_for_texture(&s_stage[st].t, &isd) : NULL;
+                if (gs && (!small_rt_ok || GS_SCALED(gs->w, gs->h)))
                     move_piece = 0;
             }
             if (move_piece) {
@@ -6052,7 +6190,14 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
             vp.TopLeftX + pw < ww || vp.TopLeftY + ph < wh)
             ID3D11DeviceContext_ClearRenderTargetView(g_ctx, g_sc_rtv, black);
         vp.Width = pw; vp.Height = ph; vp.MinDepth = 0; vp.MaxDepth = 1;
-        if (g_menu_adapt && menu2d && !crawl && !menus_wide)
+        /* (Claude completo-9, 2026-12-12, issue #9) the LucasArts logo
+         * (xbox_boot_logo: first boot, before the front end) keeps plain black
+         * sides: the panels' light copied the purple LUCAS bar into the right
+         * one. The menus keep theirs. RECOMP_FIX_LOGO_PLAIN=0: panels on it too. */
+        static int logo_plain = -1;
+        extern volatile int xbox_boot_logo;
+        if (logo_plain < 0) logo_plain = xbox_RecompFix("LOGO_PLAIN");
+        if (g_menu_adapt && menu2d && !crawl && !menus_wide && !(logo_plain && xbox_boot_logo))
             menu_full_width = fminf(ww, ph * g_aspect);
         if (present_diag)
             fprintf(stderr, "  [FPRES] frame %u viewport %g,%g %gx%g client %gx%g stretch %d\n",

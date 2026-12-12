@@ -4854,6 +4854,18 @@ static NTSTATUS bridge_create_file_impl(
             fprintf(stderr, "  [FILE] %s (disp %u opts 0x%X from 0x%08X) -> 0x%08X\n",
                     gpath, (unsigned)disposition, (unsigned)options,
                     g_xbox_kernel_caller, status);
+        /* (Claude completo-9, 2026-12-12, issue #9) the LucasArts logo is
+         * LECLogo_domestic.swf; the first other Flash movie the title opens
+         * (start.swf, the title screen) ends it (xbox_boot_logo, set by the
+         * port on a first boot; RunFrontEndFlow has run and returned by then,
+         * so it cannot mark the end). */
+        {
+            extern volatile int xbox_boot_logo;
+            size_t gl = strlen(gpath);
+            if (!status && xbox_boot_logo && gl > 4 && !_stricmp(gpath + gl - 4, ".swf") &&
+                !strstr(gpath, "LECLogo"))
+                xbox_boot_logo = 0;
+        }
     }
     fflush(stderr);
     return st;

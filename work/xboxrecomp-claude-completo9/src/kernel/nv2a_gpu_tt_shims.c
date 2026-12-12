@@ -21,6 +21,11 @@
 
 volatile long xbox_gfx_rev = 1;
 volatile int xbox_frontend_hint = -1;
+/* (Claude completo-9, 2026-12-12, issue #9) 1 from a first boot until the
+ * title opens its next Flash movie: the LucasArts logo (obiwan_frontend_boot
+ * in the port's desbloqueo.c sets it, kernel_bridge.c clears it). The
+ * presenter shows it without side panels. */
+volatile int xbox_boot_logo;
 
 static int env_int(const char *name, int def, int lo, int hi)
 {

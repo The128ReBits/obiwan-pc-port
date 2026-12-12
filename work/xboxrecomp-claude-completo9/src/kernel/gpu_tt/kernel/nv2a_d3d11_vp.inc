@@ -243,6 +243,7 @@ static char *hwvp_translate(HwVp *e)
     hwvp_cat(&p, &cap, &len,
         "  VO r;\n"
         "  float w = o[0].w; if (w == 0) w = 1e-30;\n"
+        "  if (vp.w > 0 && w > 0) o[0].xy = floor(o[0].xy * vp.w) / vp.w;\n"   /* NV2A 1/16 px snap (RECOMP_FIX_SUBPIXEL_SNAP) */
         "  float4 P = float4(o[0].xyz * w, w);\n"
         "  r.pos = float4(P.x * vp.x - P.w, P.w - P.y * vp.y, P.z * vp.z, P.w);\n"
         "  r.d0 = saturate(o[3]); r.d1 = saturate(o[4]); r.fog = float4(o[5].x, 0, 0, 0);\n"

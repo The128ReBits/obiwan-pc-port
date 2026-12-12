@@ -95,9 +95,14 @@ void obiwan_frontend_boot(void)
 {
 #ifdef _WIN32
     extern volatile int xbox_frontend_hint;
+    extern volatile int xbox_boot_logo;
     extern int xbox_RecompFix(const char *name);
     const char *kept = getenv("RECOMP_LAUNCH_PAGE");
     if (kept && *kept) return;
+    /* (Claude completo-9, 2026-12-12, issue #9) the logo plays from here
+     * until the title opens its next Flash movie (kernel_bridge.c clears
+     * it): the presenter gives it plain black sides. */
+    xbox_boot_logo = 1;
     if (!xbox_RecompFix("BOOT_MENU")) return;
     xbox_frontend_hint = 1;
 #endif

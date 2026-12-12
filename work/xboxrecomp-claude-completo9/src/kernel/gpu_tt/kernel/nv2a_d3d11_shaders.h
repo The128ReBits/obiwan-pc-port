@@ -20,7 +20,9 @@ static const char s_hlsl_src[] =
 "            float4 t0:TEXCOORD0; float4 t1:TEXCOORD1; float4 t2:TEXCOORD2; float4 t3:TEXCOORD3; };\n"
 "VO vs_main(VI i) {\n"
 "  VO o;\n"
-"  o.pos = float4(i.p.x * vp.x - i.p.w, i.p.w - i.p.y * vp.y, i.p.z * vp.z, i.p.w);\n"
+"  float2 xy = i.p.xy;\n"
+"  if (vp.w > 0 && i.p.w > 0) xy = floor(xy / i.p.w * vp.w) / vp.w * i.p.w;\n"   /* NV2A 1/16 px snap (RECOMP_FIX_SUBPIXEL_SNAP) */
+"  o.pos = float4(xy.x * vp.x - i.p.w, i.p.w - xy.y * vp.y, i.p.z * vp.z, i.p.w);\n"
 "  o.d0 = i.d0; o.d1 = i.d1; o.fog = i.fog; o.t0 = i.t0; o.t1 = i.t1; o.t2 = i.t2; o.t3 = i.t3;\n"
 "  return o;\n"
 "}\n"
@@ -334,10 +336,24 @@ static const char s_hlsl_src[] =
 "  float l = dot(c, float3(0.299, 0.587, 0.114));\n"
 "  return post_hdr(post_look(saturate(lerp(l.xxx, c, post.z))));\n"
 "}\n"
+/* (Claude completo-9, 2026-12-12, issue #9) The title's full-screen quads
+ * start and end on pixel centres (0.5 after the 1/16 snap): on the Xbox that
+ * covers the whole first column and row, but at a higher internal resolution
+ * the edge falls in the middle of the first pixel's block and the outer half
+ * of it is never painted. It kept black or stale colour, a thin line down the
+ * left of the picture (on the LucasArts logo, a grey one at 4K) and along the
+ * top. The picture is read no nearer its edges than one of the title's
+ * pixels: the outermost pixel repeats its neighbour's inner half.
+ * post.w = 0 (RECOMP_FIX_PRESENT_EDGE=0): as before. */
+"float2 present_uv(float2 uv) {\n"
+"  if (post.w <= 0) return uv;\n"
+"  float2 g = clear_color.xy / float2(640, 480);\n"
+"  return clamp(uv, g, clear_color.xy - g);\n"
+"}\n"
 "float4 ps_present(PV i) : SV_Target {\n"
-"  float2 f = ds_foot(i.uv);\n"
-"  if (max(f.x, f.y) > 1.5) return float4(post_grade(ds_present(i.uv, f)), 1);\n"
-"  float3 c = tx0.Sample(sm0, i.uv).rgb; return float4(post_grade(post_sharp(c, i.uv)), 1);\n"
+"  float2 f = ds_foot(i.uv), uv = present_uv(i.uv);\n"
+"  if (max(f.x, f.y) > 1.5) return float4(post_grade(ds_present(uv, f)), 1);\n"
+"  float3 c = tx0.Sample(sm0, uv).rgb; return float4(post_grade(post_sharp(c, uv)), 1);\n"
 "}\n"
 "float4 ps_copy(PV i) : SV_Target { return tx0.Sample(sm0, i.uv); }\n"
 /* The crawl's side panels extend the stars without duplicating its gold
@@ -464,8 +480,8 @@ static const char s_hlsl_src[] =
  * one source texel in uv units. */
 "float fx_luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }\n"
 "float4 ps_fxaa(PV i) : SV_Target {\n"
-"  float2 rc = clear_color.zw, uv = i.uv;\n"
-"  float2 f = ds_foot(uv);\n"
+"  float2 rc = clear_color.zw, uv = present_uv(i.uv);\n"
+"  float2 f = ds_foot(i.uv);\n"
 "  if (max(f.x, f.y) > 1.5) return float4(post_grade(ds_present(uv, f)), 1);\n"   /* (drawn larger: smoothed already) */
 "  float3 nw = tx0.SampleLevel(sm0, uv + float2(-1, -1) * rc, 0).rgb;\n"
 "  float3 ne = tx0.SampleLevel(sm0, uv + float2( 1, -1) * rc, 0).rgb;\n"

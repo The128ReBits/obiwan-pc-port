@@ -252,6 +252,8 @@ endif()
 add_executable(obiwan_recomp src/main.c src/manual.c src/perfil.c src/panoramica.c src/desbloqueo.c src/apu_rapido.c src/mando.c src/submit_gpu.c src/sombras.c ${GENERATED})
 target_include_directories(obiwan_recomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen")
 if(WIN32)
+  # UTF-8 process code page for non-ASCII install and save folders (see the file).
+  target_sources(obiwan_recomp PRIVATE src/obiwan_recomp.manifest)
   # CNG hashes the XBE; dbghelp names the host function in a fatal report.
   target_link_libraries(obiwan_recomp PRIVATE xboxrecomp bcrypt dbghelp)
   target_compile_definitions(obiwan_recomp PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

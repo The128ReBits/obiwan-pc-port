@@ -23,6 +23,16 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+/* 2026-12-13: Xbox ANSI strings (RtlAnsiString*, FATX names, search
+ * patterns) are Latin-1: the Xbox kernel widens each byte as it is. The
+ * host code page is UTF-8 since obiwan_recomp.exe asks for it in its
+ * manifest, so guest strings name their own code page, not CP_ACP. */
+#ifdef _WIN32
+#define XBOX_ANSI_CP 28591u
+#else
+#define XBOX_ANSI_CP CP_ACP
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

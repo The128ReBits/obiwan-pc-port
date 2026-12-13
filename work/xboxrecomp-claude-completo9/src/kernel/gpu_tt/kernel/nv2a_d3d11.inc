@@ -6104,10 +6104,17 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
         ID3D11Texture2D *bb = NULL;
         if (g_sc_rtv) { ID3D11RenderTargetView_Release(g_sc_rtv); g_sc_rtv = NULL; }
         ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 0, NULL, NULL);
-        g_sc_w = rc.right - rc.left; g_sc_h = rc.bottom - rc.top;
-        if (FAILED(IDXGISwapChain_ResizeBuffers(g_sc, 0, g_sc_w, g_sc_h, DXGI_FORMAT_UNKNOWN, g_tear ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0))) {
-            fprintf(stderr, "  [D3D11] ResizeBuffers %ux%u failed\n", g_sc_w, g_sc_h); fflush(stderr);
+        UINT want_w = rc.right - rc.left, want_h = rc.bottom - rc.top;
+        /* 2026-12-13: the size is kept only once the buffers have it. Kept
+         * on failure, the next frames took the old buffers for the new size
+         * (a stretched or cut picture) and never tried again. */
+        if (FAILED(IDXGISwapChain_ResizeBuffers(g_sc, 0, want_w, want_h, DXGI_FORMAT_UNKNOWN, g_tear ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0))) {
+            static int resize_fail_said;
+            if (resize_fail_said++ < 8) { fprintf(stderr, "  [D3D11] ResizeBuffers %ux%u failed\n", want_w, want_h); fflush(stderr); }
+            g_sc_w = 0; g_sc_h = 0;
+            return;
         }
+        g_sc_w = want_w; g_sc_h = want_h;
         IDXGISwapChain_GetBuffer(g_sc, 0, &IID_ID3D11Texture2D, (void **)&bb);
         if (bb) { ID3D11Device_CreateRenderTargetView(g_dev, (ID3D11Resource *)bb, NULL, &g_sc_rtv); ID3D11Texture2D_Release(bb); }
     }

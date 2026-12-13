@@ -228,7 +228,7 @@ static BOOL translate_obj_path(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes,
             win_path, buf_size, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
         if (!used || used >= buf_size || used + 1 >= buf_size) return FALSE;
         if (win_path[used - 1] != L'\\') win_path[used++] = L'\\';
-        int count = MultiByteToWideChar(CP_ACP, 0, xbox_path, -1,
+        int count = MultiByteToWideChar(XBOX_ANSI_CP, 0, xbox_path, -1,
             win_path + used, (int)(buf_size - used));
         return count != 0;
     }
@@ -768,7 +768,6 @@ NTSTATUS __stdcall xbox_NtQueryVolumeInformationFile(
     HANDLE FileHandle, PXBOX_IO_STATUS_BLOCK IoStatusBlock,
     PVOID FsInformation, ULONG Length, XBOX_FS_INFORMATION_CLASS FsInformationClass)
 {
-    (void)FileHandle; (void)Length;
     if (!IoStatusBlock || !FsInformation)
         return STATUS_INVALID_PARAMETER;
 
@@ -776,7 +775,21 @@ NTSTATUS __stdcall xbox_NtQueryVolumeInformationFile(
         case XboxFileFsSizeInformation: {
             PXBOX_FILE_FS_SIZE_INFORMATION info = (PXBOX_FILE_FS_SIZE_INFORMATION)FsInformation;
             ULARGE_INTEGER free_bytes, total_bytes, total_free;
-            if (GetDiskFreeSpaceExW(NULL, &free_bytes, &total_bytes, &total_free)) {
+            if (Length < sizeof(XBOX_FILE_FS_SIZE_INFORMATION)) {
+                IoStatusBlock->Status = (NTSTATUS)0xC0000004L; /* STATUS_INFO_LENGTH_MISMATCH */
+                return (NTSTATUS)0xC0000004L;
+            }
+            /* 2026-12-13: ask about the volume the handle is on. The working
+             * directory's drive said nothing about a save folder kept on
+             * another disk, so a full C: refused saves bound for D: (and a
+             * roomy C: hid a full D:). */
+            WCHAR vol_path[MAX_PATH], vol_root[MAX_PATH];
+            const WCHAR *root = NULL;
+            DWORD vn = GetFinalPathNameByHandleW(FileHandle, vol_path, MAX_PATH,
+                                                 FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+            if (vn && vn < MAX_PATH && GetVolumePathNameW(vol_path, vol_root, MAX_PATH))
+                root = vol_root;
+            if (GetDiskFreeSpaceExW(root, &free_bytes, &total_bytes, &total_free)) {
                 info->BytesPerSector = XBOX_BYTES_PER_SECTOR;
                 info->SectorsPerAllocationUnit = XBOX_SECTORS_PER_CLUSTER;
                 ULONGLONG cs = (ULONGLONG)info->BytesPerSector * info->SectorsPerAllocationUnit;
@@ -801,12 +814,24 @@ NTSTATUS __stdcall xbox_NtQueryVolumeInformationFile(
 
 NTSTATUS __stdcall xbox_NtFlushBuffersFile(HANDLE FileHandle, PXBOX_IO_STATUS_BLOCK IoStatusBlock)
 {
-    FlushFileBuffers(FileHandle);
+    NTSTATUS status = STATUS_SUCCESS;
+    /* 2026-12-13: a save whose data never reached the disk used to be
+     * reported as flushed. A handle opened for reading has nothing to
+     * flush (Windows refuses with access denied), so only real write
+     * failures are passed on. */
+    if (!FlushFileBuffers(FileHandle)) {
+        DWORD err = GetLastError();
+        if (err == ERROR_DISK_FULL || err == ERROR_HANDLE_DISK_FULL)
+            status = (NTSTATUS)0xC000007FL;       /* STATUS_DISK_FULL */
+        else if (err != ERROR_ACCESS_DENIED && err != ERROR_INVALID_FUNCTION &&
+                 err != ERROR_INVALID_HANDLE)  /* not a host file: as before */
+            status = (NTSTATUS)0xC00000E9L;       /* STATUS_UNEXPECTED_IO_ERROR */
+    }
     if (IoStatusBlock) {
-        IoStatusBlock->Status = STATUS_SUCCESS;
+        IoStatusBlock->Status = status;
         IoStatusBlock->Information = 0;
     }
-    return STATUS_SUCCESS;
+    return status;
 }
 
 NTSTATUS __stdcall xbox_NtQueryFullAttributesFile(
@@ -846,26 +871,58 @@ typedef struct {
     HANDLE file_handle;
     HANDLE find_handle;
     BOOL   first_done;
+    /* 2026-12-13: a slot is taken under the lock, not when FindFirstFileW
+     * later fills find_handle; two threads opening directories at once
+     * could otherwise both claim the same empty slot. */
+    BOOL   in_use;
     WIN32_FIND_DATAW find_data;
 } DIR_CONTEXT;
 
 static DIR_CONTEXT s_dir_contexts[MAX_DIR_CONTEXTS];
 static CRITICAL_SECTION s_dir_cs;
 static BOOL s_dir_cs_init = FALSE;
+static INIT_ONCE s_dir_cs_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK dir_cs_init_once(PINIT_ONCE once, PVOID param, PVOID *ctx)
+{
+    (void)once; (void)param; (void)ctx;
+    InitializeCriticalSection(&s_dir_cs);
+    s_dir_cs_init = TRUE;
+    return TRUE;
+}
+
+/* Returns the slot to its free state; call with s_dir_cs held. */
+static void dir_context_release_locked(DIR_CONTEXT *ctx)
+{
+    if (ctx->find_handle && ctx->find_handle != INVALID_HANDLE_VALUE)
+        FindClose(ctx->find_handle);
+    ctx->find_handle = NULL;
+    ctx->file_handle = NULL;
+    ctx->first_done = FALSE;
+    ctx->in_use = FALSE;
+}
+
+static void dir_context_release(DIR_CONTEXT *ctx)
+{
+    EnterCriticalSection(&s_dir_cs);
+    dir_context_release_locked(ctx);
+    LeaveCriticalSection(&s_dir_cs);
+}
 
 static DIR_CONTEXT* find_or_create_dir_context(HANDLE FileHandle, BOOL create)
 {
-    if (!s_dir_cs_init) { InitializeCriticalSection(&s_dir_cs); s_dir_cs_init = TRUE; }
+    InitOnceExecuteOnce(&s_dir_cs_once, dir_cs_init_once, NULL, NULL);
     EnterCriticalSection(&s_dir_cs);
     for (int i = 0; i < MAX_DIR_CONTEXTS; i++) {
-        if (s_dir_contexts[i].file_handle == FileHandle && s_dir_contexts[i].find_handle != NULL) {
+        if (s_dir_contexts[i].in_use && s_dir_contexts[i].file_handle == FileHandle) {
             LeaveCriticalSection(&s_dir_cs);
             return &s_dir_contexts[i];
         }
     }
     if (!create) { LeaveCriticalSection(&s_dir_cs); return NULL; }
     for (int i = 0; i < MAX_DIR_CONTEXTS; i++) {
-        if (s_dir_contexts[i].find_handle == NULL) {
+        if (!s_dir_contexts[i].in_use) {
+            s_dir_contexts[i].in_use = TRUE;
             s_dir_contexts[i].file_handle = FileHandle;
             s_dir_contexts[i].first_done = FALSE;
             LeaveCriticalSection(&s_dir_cs);
@@ -886,14 +943,8 @@ void xbox_dir_context_drop(HANDLE FileHandle)
         return;
     EnterCriticalSection(&s_dir_cs);
     for (int i = 0; i < MAX_DIR_CONTEXTS; i++) {
-        if (s_dir_contexts[i].file_handle == FileHandle) {
-            if (s_dir_contexts[i].find_handle &&
-                s_dir_contexts[i].find_handle != INVALID_HANDLE_VALUE)
-                FindClose(s_dir_contexts[i].find_handle);
-            s_dir_contexts[i].find_handle = NULL;
-            s_dir_contexts[i].file_handle = NULL;
-            s_dir_contexts[i].first_done = FALSE;
-        }
+        if (s_dir_contexts[i].in_use && s_dir_contexts[i].file_handle == FileHandle)
+            dir_context_release_locked(&s_dir_contexts[i]);
     }
     LeaveCriticalSection(&s_dir_cs);
 }
@@ -906,6 +957,8 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
 {
     DIR_CONTEXT* ctx;
     PXBOX_FILE_DIRECTORY_INFORMATION entry;
+    const ULONG header_size =
+        (ULONG)((ULONG_PTR)&((PXBOX_FILE_DIRECTORY_INFORMATION)0)->FileName);
     (void)Event; (void)ApcRoutine; (void)ApcContext;
 
     if (!IoStatusBlock || !FileInformation)
@@ -914,6 +967,12 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     if (FileInformationClass != XboxFileDirectoryInformation) {
         IoStatusBlock->Status = STATUS_INVALID_INFO_CLASS;
         return STATUS_INVALID_INFO_CLASS;
+    }
+    /* 2026-12-13: the fixed part of the entry has to fit before anything is
+     * written or an entry is used up (NT answers the same way). */
+    if (Length < header_size) {
+        IoStatusBlock->Status = (NTSTATUS)0xC0000004L; /* STATUS_INFO_LENGTH_MISMATCH */
+        return (NTSTATUS)0xC0000004L;
     }
 
     ctx = find_or_create_dir_context(FileHandle, TRUE);
@@ -930,33 +989,52 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
         DWORD path_len = GetFinalPathNameByHandleW(FileHandle, dir_path, MAX_PATH,
                                                    FILE_NAME_NORMALIZED);
         if (path_len == 0 || path_len >= MAX_PATH) {
+            dir_context_release(ctx);
             IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
             return STATUS_UNSUCCESSFUL;
         }
         WCHAR* clean_path = dir_path;
         if (wcsncmp(clean_path, L"\\\\?\\", 4) == 0)
             clean_path += 4;
-        if (FileName && FileName->Buffer) {
-            WCHAR pattern_wide[MAX_PATH];
-            MultiByteToWideChar(CP_ACP, 0, FileName->Buffer, FileName->Length,
-                                pattern_wide, MAX_PATH);
-            pattern_wide[FileName->Length] = L'\0';
-            swprintf_s(search_path, MAX_PATH, L"%s\\%s", clean_path, pattern_wide);
+        /* 2026-12-13: a long search pattern used to index past pattern_wide
+         * and end in swprintf_s's fatal handler. Refuse what will not fit. */
+        WCHAR pattern_wide[MAX_PATH];
+        int pattern_len = 0;
+        if (FileName && FileName->Buffer && FileName->Length) {
+            if (FileName->Length >= MAX_PATH)
+                pattern_len = -1;
+            else
+                pattern_len = MultiByteToWideChar(XBOX_ANSI_CP, 0, FileName->Buffer,
+                                                  FileName->Length, pattern_wide,
+                                                  MAX_PATH - 1);
+            if (pattern_len <= 0) {
+                dir_context_release(ctx);
+                IoStatusBlock->Status = STATUS_OBJECT_NAME_INVALID;
+                return STATUS_OBJECT_NAME_INVALID;
+            }
+            pattern_wide[pattern_len] = L'\0';
         } else {
-            swprintf_s(search_path, MAX_PATH, L"%s\\*", clean_path);
+            pattern_wide[0] = L'*';
+            pattern_wide[1] = L'\0';
+            pattern_len = 1;
         }
+        if (wcslen(clean_path) + 1 + (size_t)pattern_len >= MAX_PATH) {
+            dir_context_release(ctx);
+            IoStatusBlock->Status = STATUS_OBJECT_NAME_INVALID;
+            return STATUS_OBJECT_NAME_INVALID;
+        }
+        swprintf_s(search_path, MAX_PATH, L"%s\\%s", clean_path, pattern_wide);
         ctx->find_handle = FindFirstFileW(search_path, &ctx->find_data);
         if (ctx->find_handle == INVALID_HANDLE_VALUE) {
             ctx->find_handle = NULL;
+            dir_context_release(ctx);
             IoStatusBlock->Status = STATUS_NO_MORE_FILES;
             return STATUS_NO_MORE_FILES;
         }
         ctx->first_done = TRUE;
     } else {
         if (!FindNextFileW(ctx->find_handle, &ctx->find_data)) {
-            FindClose(ctx->find_handle);
-            ctx->find_handle = NULL;
-            ctx->file_handle = NULL;
+            dir_context_release(ctx);
             IoStatusBlock->Status = STATUS_NO_MORE_FILES;
             return STATUS_NO_MORE_FILES;
         }
@@ -966,9 +1044,7 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     while (!wcscmp(ctx->find_data.cFileName, L".") ||
            !wcscmp(ctx->find_data.cFileName, L"..")) {
         if (!FindNextFileW(ctx->find_handle, &ctx->find_data)) {
-            FindClose(ctx->find_handle);
-            ctx->find_handle = NULL;
-            ctx->file_handle = NULL;
+            dir_context_release(ctx);
             IoStatusBlock->Status = STATUS_NO_MORE_FILES;
             return STATUS_NO_MORE_FILES;
         }
@@ -977,7 +1053,7 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     entry = (PXBOX_FILE_DIRECTORY_INFORMATION)FileInformation;
     memset(entry, 0, Length);
     char filename_ansi[MAX_PATH];
-    int name_len = WideCharToMultiByte(CP_ACP, 0, ctx->find_data.cFileName, -1,
+    int name_len = WideCharToMultiByte(XBOX_ANSI_CP, 0, ctx->find_data.cFileName, -1,
                                        filename_ansi, MAX_PATH, NULL, NULL);
     if (name_len > 0) name_len--;
 
@@ -994,13 +1070,18 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     entry->AllocationSize.QuadPart = (entry->EndOfFile.QuadPart + 4095) & ~4095LL;
     entry->FileAttributes = ctx->find_data.dwFileAttributes;
     entry->FileNameLength = name_len;
-    {
-        ULONG header_size = (ULONG)((ULONG_PTR)&((PXBOX_FILE_DIRECTORY_INFORMATION)0)->FileName);
-        if (name_len > 0 && (header_size + name_len) <= Length)
-            memcpy(entry->FileName, filename_ansi, name_len);
-        IoStatusBlock->Status = STATUS_SUCCESS;
-        IoStatusBlock->Information = header_size + name_len;
+    if (name_len < 0) name_len = 0;
+    if ((ULONG)name_len > Length - header_size) {
+        /* NT hands back as much of the name as fits and says so. */
+        memcpy(entry->FileName, filename_ansi, Length - header_size);
+        IoStatusBlock->Status = STATUS_BUFFER_OVERFLOW;
+        IoStatusBlock->Information = Length;
+        return STATUS_BUFFER_OVERFLOW;
     }
+    if (name_len > 0)
+        memcpy(entry->FileName, filename_ansi, name_len);
+    IoStatusBlock->Status = STATUS_SUCCESS;
+    IoStatusBlock->Information = header_size + name_len;
     return STATUS_SUCCESS;
 }
 
@@ -1027,7 +1108,7 @@ NTSTATUS __stdcall xbox_RenameFileByHandle(
         WCHAR *slash = wcsrchr(src, L'\\');
         size_t dir = slash ? (size_t)(slash - src) + 1 : 0;
         memcpy(dst, src, dir * sizeof(WCHAR));
-        if (!MultiByteToWideChar(CP_ACP, 0, name, -1, dst + dir,
+        if (!MultiByteToWideChar(XBOX_ANSI_CP, 0, name, -1, dst + dir,
                                  (int)(MAX_PATH - dir)))
             return STATUS_OBJECT_NAME_INVALID;
     } else if (!translate_obj_path(NewName, dst, MAX_PATH)) {

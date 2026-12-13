@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- 2026-12-13: the game takes its folders as narrow argv and hands them to
+     fopen, _fullpath and the kernel, which reads them as UTF-8. With UTF-8 as
+     the process code page (Windows 10 1903 and later) a folder such as
+     C:\Users\José\... reaches all of them intact; older Windows ignore it. -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>

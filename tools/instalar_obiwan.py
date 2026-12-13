@@ -484,6 +484,22 @@ def parse_args():
     return ap.parse_args()
 
 
+def extraction_complete(game):
+    """True when every file EXTRACCION.json lists is there at its size.
+
+    2026-12-13: the XBE hash and the manifest alone let a reinstall skip
+    extraction over a folder with files deleted or cut short (an antivirus,
+    a full disk, a hand clean-up); the build then failed far from the cause.
+    """
+    try:
+        listed = json.loads((game / 'EXTRACCION.json').read_text(encoding='utf-8'))['files']
+        for item in listed:
+            if (game.joinpath(*item['path'].split('/'))).stat().st_size != item['size']:
+                return False
+        return bool(listed)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
 def main():
     global installer_progress
     args = parse_args()
@@ -535,7 +551,7 @@ def main():
 
     # 2. game files
     xbe = GAME / target['executable']
-    if xbe.exists() and sha256_file(xbe) == target['sha256'] and (GAME / 'EXTRACCION.json').exists():
+    if xbe.exists() and sha256_file(xbe) == target['sha256'] and extraction_complete(GAME):
         say(f'Los archivos del juego ya están en {GAME}', f'Game files already extracted in {GAME}',
             f'Les fichiers du jeu sont déjà extraits dans {GAME}', f'Die Spieldateien liegen bereits in {GAME}',
             f'I file del gioco sono già estratti in {GAME}')

@@ -651,6 +651,40 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
     d->regs[NV_PAPU_FEDECPARAM] = argument;
     unsigned int selected_handle, list;
 
+    /* 2026-12-13: these methods index per-voice or per-HRTF-entry state
+     * with a handle the title chose; the asserts below vanish in release
+     * builds. A handle past the tables is dropped instead of writing past
+     * them (DirectSound never sends one; a stray write could). */
+    switch (method) {
+    case NV1BA0_PIO_VOICE_ON:
+    case NV1BA0_PIO_VOICE_RELEASE:
+    case NV1BA0_PIO_VOICE_OFF:
+    case NV1BA0_PIO_VOICE_PAUSE:
+        if ((argument & 0xFFFFu) >= MCPX_HW_MAX_VOICES)
+            return;
+        break;
+    case NV1BA0_PIO_VOICE_LOCK:
+    case NV1BA0_PIO_SET_VOICE_SSL_A:
+    case NV1BA0_PIO_SET_VOICE_SSL_B:
+        if (d->regs[NV_PAPU_FECV] >= MCPX_HW_MAX_VOICES)
+            return;
+        break;
+    case NV1BA0_PIO_SET_VOICE_TAR_HRTF: {
+        unsigned int handle =
+            GET_MASK(argument, NV1BA0_PIO_SET_VOICE_TAR_HRTF_HANDLE);
+        if (d->regs[NV_PAPU_FECV] >= MCPX_HW_MAX_VOICES ||
+            (handle != HRTF_NULL_HANDLE && handle >= HRTF_ENTRY_COUNT))
+            return;
+        break;
+    }
+    default:
+        if (((method >= NV1BA0_PIO_SET_HRIR && method < NV1BA0_PIO_SET_HRIR_X) ||
+             method == NV1BA0_PIO_SET_HRIR_X) &&
+            (unsigned int)d->vp.hrtf.current_entry >= HRTF_ENTRY_COUNT)
+            return;
+        break;
+    }
+
     switch (method) {
     case NV1BA0_PIO_VOICE_LOCK:
         voice_lock(d, (uint16_t)d->regs[NV_PAPU_FECV], argument & 1);
@@ -2193,6 +2227,8 @@ static void vp_trace_positions(MCPXAPUState *d)
     for (int list = 0; list < 3; list++) {
         uint32_t h = d->regs[voice_list_regs[list].top];
         for (int i = 0; h != 0xFFFF && i < MCPX_HW_MAX_VOICES; i++) {
+            if (h >= MCPX_HW_MAX_VOICES)
+                break;  /* a corrupt link: no voice record or lock behind it */
             uint16_t v = (uint16_t)h;
             if (voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE))
@@ -2233,6 +2269,8 @@ int mcpx_apu_vp_idle_scan(MCPXAPUState *d)
     for (int list = 0; list < 3; list++) {
         uint32_t h = d->regs[voice_list_regs[list].top];
         for (int i = 0; h != 0xFFFF && i < MCPX_HW_MAX_VOICES; i++) {
+            if (h >= MCPX_HW_MAX_VOICES)
+                break;  /* a corrupt link: no voice record or lock behind it */
             uint16_t v = (uint16_t)h;
             uint32_t next = voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
                                NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
@@ -2272,6 +2310,14 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
             }
 
             uint16_t v = (uint16_t)d->regs[current];
+            /* 2026-12-13: the handle comes from guest memory (the previous
+             * voice's link) or a list register the title writes. Past the
+             * 256 voices it would index the per-voice locks and tables out
+             * of bounds; end the walk as for a list that never ends. */
+            if (v >= MCPX_HW_MAX_VOICES) {
+                DPRINTF("Voice list contains invalid entry!\n");
+                break;
+            }
             d->regs[next] = voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
                                NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
 

@@ -143,6 +143,28 @@ typedef struct {
     int ndif;
 } Estado;
 static Estado g_est;
+/* 2026-12-13: el juego sigue usando UDATA/TDATA de la carpeta del juego
+ * (instalaciones antiguas) mientras la carpeta de partidas no tenga la suya
+ * (kernel_path.c, s_user_in_game). Las copias de seguridad las incluyen;
+ * antes decían «no hay partidas» o se dejaban las de verdad. k: 0 UDATA,
+ * 1 TDATA. Devuelve 1 y la ruta en o si esa carpeta es la que se usa. */
+static int partidas_en_juego(const wchar_t *partidas, int k, wchar_t *o, size_t n)
+{
+    static const wchar_t *nombres[2] = { L"UDATA", L"TDATA" };
+    wchar_t en_partidas[MAX_PATH];
+    if (!g_est.hay_juego || !g_est.juego[0]) return 0;
+    if (_snwprintf_s(en_partidas, MAX_PATH, _TRUNCATE, L"%s\\%s", partidas, nombres[k]) < 0 ||
+        es_dir(en_partidas))
+        return 0;
+    return _snwprintf_s(o, n, _TRUNCATE, L"%s\\%s", g_est.juego, nombres[k]) >= 0 && es_dir(o);
+}
+static int contar_partidas(const wchar_t *partidas)
+{
+    wchar_t viejo[MAX_PATH]; int k, n = es_dir(partidas) ? contar_arbol(partidas) : 0;
+    for (k = 0; k < 2; k++)
+        if (partidas_en_juego(partidas, k, viejo, MAX_PATH)) n += contar_arbol(viejo);
+    return n;
+}
 
 static void calcular_estado(void)
 {
@@ -180,7 +202,7 @@ static void calcular_estado(void)
         }
     }
     ruta_partidas(e->ed_xbe ? e->ed_xbe : (ed->build ? ed : aj_edicion("usa")), e->partidas, MAX_PATH);
-    e->npartidas = es_dir(e->partidas) ? contar_arbol(e->partidas) : 0;
+    e->npartidas = contar_partidas(e->partidas);
     e->abierto = juego_abierto() > 0;
     leer_ultimo_log(&e->u);
     for (i = 0; i < AJ_N; i++) if (!aj_es_defecto(&g_guardada, i)) e->ndif++;
@@ -1480,11 +1502,18 @@ static void accion_copiar(void)
 {
     wchar_t d[MAX_PATH], dst[MAX_PATH], f[32], wid[32], s[1200], c[MAX_PATH]; DWORD err = 0; int n;
     const AjEdicion *ed = g_est.ed_xbe ? g_est.ed_xbe : ed_actual();
+    wchar_t viejo[MAX_PATH], dst_k[MAX_PATH]; int k, nk;
     ruta_partidas(ed, g_est.partidas, MAX_PATH);
-    if (!es_dir(g_est.partidas) || contar_arbol(g_est.partidas) == 0) { poner_estado(C_AVISO, L"%s", T(T_COPIA_NADA)); return; }
+    if (contar_partidas(g_est.partidas) == 0) { poner_estado(C_AVISO, L"%s", T(T_COPIA_NADA)); return; }
     dir_copias(d, MAX_PATH); fecha_ahora(f, 32); u8w(ed->id, wid, 32);
     _snwprintf_s(dst, MAX_PATH, _TRUNCATE, L"%s\\partidas-%s-%s", d, wid, f);
-    n = copiar_arbol(g_est.partidas, dst, &err);
+    n = es_dir(g_est.partidas) ? copiar_arbol(g_est.partidas, dst, &err) : 0;
+    for (k = 0; n >= 0 && k < 2; k++) {
+        if (!partidas_en_juego(g_est.partidas, k, viejo, MAX_PATH)) continue;
+        _snwprintf_s(dst_k, MAX_PATH, _TRUNCATE, L"%s\\%s", dst, k ? L"TDATA" : L"UDATA");
+        nk = copiar_arbol(viejo, dst_k, &err);
+        n = nk < 0 ? -1 : n + nk;
+    }
     if (n < 0) { fmt(s, 1200, T_COPIA_ERR, err); poner_estado(C_ERROR, L"%s", s); return; }
     ruta_corta(dst, c, MAX_PATH);
     fmt(s, 1200, T_COPIA_OK, c, n); poner_estado(C_OK, L"%s", s);
@@ -1500,17 +1529,38 @@ static void accion_restaurar(void)
     if (!juego_cerrado_o_aviso()) return;
     fmt(s, 1200, T_PREG_RESTAURAR, nom);
     if (MessageBoxW(g_main, s, T(T_TITULO), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+    wchar_t nuevo[MAX_PATH];
     dir_copias(d, MAX_PATH);
     _snwprintf_s(src, MAX_PATH, _TRUNCATE, L"%s\\%s", d, nom);
     ruta_partidas(ed, g_est.partidas, MAX_PATH);
     antes[0] = 0;
-    if (es_dir(g_est.partidas) && !dir_vacio(g_est.partidas)) {   /* lo que hay se aparta, no se borra */
-        fecha_ahora(f, 32);
-        _snwprintf_s(antes, MAX_PATH, _TRUNCATE, L"%s-antes-%s", g_est.partidas, f);
-        if (!MoveFileExW(g_est.partidas, antes, 0)) { fmt(s, 1200, T_COPIA_ERR, GetLastError()); poner_estado(C_ERROR, L"%s", s); return; }
+    fecha_ahora(f, 32);
+    /* 2026-12-13: primero se copia al lado, y solo con la copia entera se
+     * cambia de sitio. Antes se apartaban las partidas actuales y luego se
+     * copiaba: un fallo a medias dejaba una carpeta de partidas incompleta. */
+    if (_snwprintf_s(nuevo, MAX_PATH, _TRUNCATE, L"%s-restaurando-%s", g_est.partidas, f) < 0 ||
+        _snwprintf_s(antes, MAX_PATH, _TRUNCATE, L"%s-antes-%s", g_est.partidas, f) < 0) {
+        fmt(s, 1200, T_COPIA_ERR, (DWORD)ERROR_FILENAME_EXCED_RANGE); poner_estado(C_ERROR, L"%s", s); return;
     }
-    n = copiar_arbol(src, g_est.partidas, &err);
-    if (n < 0) { fmt(s, 1200, T_COPIA_ERR, err); poner_estado(C_ERROR, L"%s", s); return; }
+    antes[0] = 0;
+    n = copiar_arbol(src, nuevo, &err);
+    if (n < 0) { a_papelera(nuevo); fmt(s, 1200, T_COPIA_ERR, err); poner_estado(C_ERROR, L"%s", s); return; }
+    if (es_dir(g_est.partidas)) {
+        if (dir_vacio(g_est.partidas)) RemoveDirectoryW(g_est.partidas);
+        else {                                         /* lo que hay se aparta, no se borra */
+            _snwprintf_s(antes, MAX_PATH, _TRUNCATE, L"%s-antes-%s", g_est.partidas, f);
+            if (!MoveFileExW(g_est.partidas, antes, 0)) {
+                err = GetLastError(); a_papelera(nuevo);
+                fmt(s, 1200, T_COPIA_ERR, err); poner_estado(C_ERROR, L"%s", s); return;
+            }
+        }
+    }
+    if (!MoveFileExW(nuevo, g_est.partidas, 0)) {
+        err = GetLastError();
+        if (antes[0]) MoveFileExW(antes, g_est.partidas, 0);   /* todo como estaba */
+        a_papelera(nuevo);
+        fmt(s, 1200, T_COPIA_ERR, err); poner_estado(C_ERROR, L"%s", s); return;
+    }
     if (antes[0]) ruta_corta(antes, c, MAX_PATH); else wcsncpy_s(c, MAX_PATH, L"-", _TRUNCATE);
     fmt(s, 1200, T_RESTAURADO, nom, c); poner_estado(C_OK, L"%s", s);
     g_est.hecho = 0;

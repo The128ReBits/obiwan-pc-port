@@ -865,6 +865,11 @@ static void waveout_submit(MCPXAPUState *d, const int16_t period[][2])
             qemu_mutex_lock(&d->lock);
             if (++wait_loops > 50) break;
         }
+        /* 2026-12-13: the driver still owns this buffer after the wait (a
+         * stalled device). Writing into it, and queueing it a second time,
+         * is undefined; drop this period instead and try again next one. */
+        if (!(hdr->dwFlags & WHDR_DONE) && (hdr->dwFlags & WHDR_INQUEUE))
+            return;
     }
 
     memcpy(g_waveout.bufs[idx][fill], period,
@@ -874,10 +879,16 @@ static void waveout_submit(MCPXAPUState *d, const int16_t period[][2])
         return;
 
     hdr->dwFlags &= ~WHDR_DONE;
-    waveOutWrite(g_waveout.hwo, hdr, sizeof(WAVEHDR));
+    fill = 0;
+    if (waveOutWrite(g_waveout.hwo, hdr, sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
+        /* Not queued: the buffer stays ours and the ring stays where it is,
+         * so the next period refills this one rather than skipping ahead to
+         * a buffer the device may still be playing. */
+        hdr->dwFlags |= WHDR_DONE;
+        return;
+    }
     g_waveout.next_buf = (idx + 1) % WAVEOUT_NUM_BUFS;
     g_waveout.frames_written++;
-    fill = 0;
 }
 
 /* Called once per 32-sample frame; acts on the last frame of each EP period

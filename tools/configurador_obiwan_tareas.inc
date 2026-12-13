@@ -813,18 +813,23 @@ static void leer_ultimo_log(UltimoLog *u)
 /* ------------------------------------------------------------------ */
 /* copias de partidas                                                  */
 /* ------------------------------------------------------------------ */
-/* Copia recursiva sin sobrescribir. Devuelve archivos copiados o -1. */
+/* Copia recursiva sin sobrescribir. Devuelve archivos copiados o -1.
+ * 2026-12-13: una carpeta de origen que no se puede leer, una ruta que no
+ * cabe o un listado cortado son errores; antes salían como copia hecha
+ * (con 0 archivos o con parte), y restaurar daba por buena una copia vacía. */
 static int copiar_arbol(const wchar_t *de, const wchar_t *a, DWORD *err)
 {
     wchar_t pat[MAX_PATH], s[MAX_PATH], d[MAX_PATH]; WIN32_FIND_DATAW fd; HANDLE h; int n = 0, k;
     if (!crear_dirs(a)) { *err = GetLastError(); return -1; }
-    _snwprintf_s(pat, MAX_PATH, _TRUNCATE, L"%s\\*", de);
+    if (_snwprintf_s(pat, MAX_PATH, _TRUNCATE, L"%s\\*", de) < 0) { *err = ERROR_FILENAME_EXCED_RANGE; return -1; }
     h = FindFirstFileW(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (h == INVALID_HANDLE_VALUE) { *err = GetLastError(); return -1; }
     do {
         if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
-        _snwprintf_s(s, MAX_PATH, _TRUNCATE, L"%s\\%s", de, fd.cFileName);
-        _snwprintf_s(d, MAX_PATH, _TRUNCATE, L"%s\\%s", a, fd.cFileName);
+        if (_snwprintf_s(s, MAX_PATH, _TRUNCATE, L"%s\\%s", de, fd.cFileName) < 0 ||
+            _snwprintf_s(d, MAX_PATH, _TRUNCATE, L"%s\\%s", a, fd.cFileName) < 0) {
+            *err = ERROR_FILENAME_EXCED_RANGE; FindClose(h); return -1;
+        }
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
             k = copiar_arbol(s, d, err);
@@ -835,7 +840,9 @@ static int copiar_arbol(const wchar_t *de, const wchar_t *a, DWORD *err)
             n++;
         }
     } while (FindNextFileW(h, &fd));
+    k = (int)GetLastError();
     FindClose(h);
+    if (k != ERROR_NO_MORE_FILES) { *err = (DWORD)k; return -1; }
     return n;
 }
 static int contar_arbol(const wchar_t *de)

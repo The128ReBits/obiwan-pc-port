@@ -1685,7 +1685,11 @@ static int gpu_set_raster(void)
     D3D11_CULL_MODE cm = D3D11_CULL_NONE;
     float bias = 0.0f, slope = 0.0f;
     static int ztol = -1;
-    if (s_3d.cull_enable && !gpu_cached_option(3)) {
+    /* (issue #16) fixed-function points go out as sprites (gpu_points):
+     * the NV2A never culls a point, so they get no culling here, whatever
+     * the title's polygon cull, front and back included. */
+    const int points = s_gpu.prim == NV_PRIM_POINTS && s_3d.mode == 0;
+    if (s_3d.cull_enable && !gpu_cached_option(3) && !points) {
         if (s_3d.cull_face == 0x408) return 0;        /* front and back: nothing drawn */
         cm = s_3d.cull_face == 0x404 ? D3D11_CULL_FRONT : D3D11_CULL_BACK;
     }
@@ -4812,7 +4816,9 @@ static int gpu_points(uint32_t *nverts_out)
     const float *pp = (const float *)&s_ffr[0x0A30 / 4];
     const int scaled = s_ffr[0x0318 / 4] != 0, sprite = s_ffr[0x031C / 4] != 0;
     const float fixed = (float)(s_ffr[0x043C / 4] & 0x1FF) / 8.0f;
-    const int both = s_3d.cull_enable != 0;   /* points are never culled: both windings */
+    /* Points are never culled: gpu_set_raster binds no culling for them, so
+     * one quad each (both windings drew them twice with RECOMP_GPU_NOCULL). */
+    const int both = 0;
     uint32_t k, nv = 0, j;
     {   /* each kind of point batch once in the log (mode, stage 3 texture) */
         static uint32_t seen[32]; static int ns;

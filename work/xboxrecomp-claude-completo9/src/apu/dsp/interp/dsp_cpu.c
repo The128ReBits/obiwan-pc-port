@@ -396,6 +396,7 @@ void dsp56k_reset_cpu(dsp_core_t* dsp)
 
     /* Misc */
     dsp->loop_rep = 0;
+    dsp->fault = 0;
 
 
     /* runtime shit */
@@ -403,7 +404,7 @@ void dsp56k_reset_cpu(dsp_core_t* dsp)
     // start_time = SDL_GetTicks();
     dsp->num_inst = 0;
 
-    dsp->exception_debugging = true;
+    dsp->exception_debugging = false; /* port: no debug asserts in the game */
     dsp->disasm_prev_inst_pc = 0xFFFFFFFF;
 }
 
@@ -416,8 +417,8 @@ static const OpcodeEntry *lookup_opcode_slow(uint32_t op) {
         }
     }
 
-    fprintf(stderr, "op = %08x\n", op);
-    assert(!"Invalid op code in dsp_cpu");
+    /* port: no assert. The caller treats NULL as a fault (an asserting
+     * build would abort the game; a release one dereferenced NULL). */
     return NULL;
 }
 
@@ -621,12 +622,14 @@ void dsp56k_execute_instruction(dsp_core_t* dsp)
     }
 
     if (dsp->cur_inst < 0x100000) {
-        const OpcodeEntry *op = dsp->pram_opcache[dsp->pc];
+        const OpcodeEntry *op = dsp->pram_opcache[dsp->pc & (DSP_PRAM_SIZE - 1)];
         if (op == NULL) {
             op = lookup_opcode(dsp->cur_inst);
-            dsp->pram_opcache[dsp->pc] = op;
+            dsp->pram_opcache[dsp->pc & (DSP_PRAM_SIZE - 1)] = op;
         }
-        if (op->emu_func) {
+        if (op == NULL) {
+            emu_undefined(dsp);         /* flags the fault */
+        } else if (op->emu_func) {
             op->emu_func(dsp);
         } else {
             DPRINTF("%x - %s\n", dsp->cur_inst, op->name);
@@ -886,13 +889,30 @@ static void dsp_postexecute_interrupts(dsp_core_t* dsp)
  *  Read/Write memory functions
  **********************************/
 
+/* port: one line per distinct fault kind, then quiet; the APU glue turns a
+ * fault into the passthrough mix. */
+void dsp56k_fault(dsp_core_t* dsp, const char *what, uint32_t value)
+{
+    static const char *shown[8];
+    int i;
+
+    dsp->fault = 1;
+    for (i = 0; i < 8 && shown[i] && shown[i] != what; i++) {}
+    if (i < 8 && !shown[i]) {
+        shown[i] = what;
+        fprintf(stderr, "[APU] DSP %s fault: %s (0x%06x) at P:0x%04x\n",
+                dsp->is_gp ? "GP" : "EP", what, value, dsp->pc);
+    }
+}
+
 static uint32_t read_memory_p(dsp_core_t* dsp, uint32_t address)
 {
-    assert((address & 0xFF000000) == 0);
-    assert(address < DSP_PRAM_SIZE);
+    if (address >= DSP_PRAM_SIZE) {
+        dsp56k_fault(dsp, "P memory read out of range", address);
+        address &= DSP_PRAM_SIZE - 1;
+    }
     uint32_t r = ldl_le_p(&dsp->pram[address]);
-    assert((r & 0xFF000000) == 0);
-    return r;
+    return r & 0x00FFFFFF;
 }
 
 /* port: xemu also mapped X:0xC00..0xFFF onto the mix buffer. That is plain
@@ -902,7 +922,10 @@ static uint32_t read_memory_p(dsp_core_t* dsp, uint32_t address)
  * buffer is only at X:0x1400. */
 uint32_t dsp56k_read_memory(dsp_core_t* dsp, int space, uint32_t address)
 {
-    assert((address & 0xFF000000) == 0);
+    if (address & 0xFF000000) {
+        dsp56k_fault(dsp, "memory read past 24 bits", address);
+        address &= 0x00FFFFFF;
+    }
 
     if (space == DSP_SPACE_X) {
         if (address >= DSP_PERIPH_BASE) {
@@ -914,17 +937,20 @@ uint32_t dsp56k_read_memory(dsp_core_t* dsp, int space, uint32_t address)
             if (address < DSP_XRAM_SIZE) {
                 return dsp->xram[address];
             } else {
-                fprintf(stderr, "Out of bounds read at %x!\n", address);
+                dsp56k_fault(dsp, "X memory read out of range", address);
                 return 0x00FFFFFF; // FIXME: What does the DSP actually do in this case?
             }
         }
     } else if (space == DSP_SPACE_Y) {
-        assert(address < DSP_YRAM_SIZE);
+        if (address >= DSP_YRAM_SIZE) {
+            dsp56k_fault(dsp, "Y memory read out of range", address);
+            address &= DSP_YRAM_SIZE - 1;
+        }
         return dsp->yram[address];
     } else if (space == DSP_SPACE_P) {
         return read_memory_p(dsp, address);
     } else {
-        assert(!"Invalid dsp space in read memory");
+        dsp56k_fault(dsp, "read from an invalid memory space", (uint32_t)space);
         return 0;
     }
 }
@@ -937,10 +963,12 @@ void dsp56k_write_memory(dsp_core_t* dsp, int space, uint32_t address, uint32_t 
         write_memory_raw(dsp, space, address, value);
 }
 
+/* port: xemu bounds these with asserts only, and release builds drop them:
+ * a stray address wrote past the DSP arrays into the heap. Out-of-range
+ * writes are dropped and flagged instead. */
 static void write_memory_raw(dsp_core_t* dsp, int space, uint32_t address, uint32_t value)
 {
-    assert((value & 0xFF000000) == 0);
-    assert((address & 0xFF000000) == 0);
+    value &= 0x00FFFFFF;
 
     if (space == DSP_SPACE_X) {
         if (address >= DSP_PERIPH_BASE) {
@@ -949,19 +977,25 @@ static void write_memory_raw(dsp_core_t* dsp, int space, uint32_t address, uint3
             return;
         } else if (address >= DSP_MIXBUFFER_BASE && address < DSP_MIXBUFFER_BASE+DSP_MIXBUFFER_SIZE) {
             dsp->mixbuffer[address-DSP_MIXBUFFER_BASE] = value;
-        } else {
-            assert(address < DSP_XRAM_SIZE);
+        } else if (address < DSP_XRAM_SIZE) {
             dsp->xram[address] = value;
+        } else {
+            dsp56k_fault(dsp, "X memory write out of range", address);
         }
     } else if (space == DSP_SPACE_Y) {
-        assert(address < DSP_YRAM_SIZE);
-        dsp->yram[address] = value;
+        if (address < DSP_YRAM_SIZE)
+            dsp->yram[address] = value;
+        else
+            dsp56k_fault(dsp, "Y memory write out of range", address);
     } else if (space == DSP_SPACE_P) {
-        assert(address < DSP_PRAM_SIZE);
-        stl_le_p(&dsp->pram[address], value);
-        dsp->pram_opcache[address] = NULL;
+        if (address < DSP_PRAM_SIZE) {
+            stl_le_p(&dsp->pram[address], value);
+            dsp->pram_opcache[address] = NULL;
+        } else {
+            dsp56k_fault(dsp, "P memory write out of range", address);
+        }
     } else {
-        assert(!"Invalid dsp space in write raw memory");
+        dsp56k_fault(dsp, "write to an invalid memory space", (uint32_t)space);
     }
 }
 
@@ -1028,9 +1062,7 @@ static void dsp_write_reg(dsp_core_t* dsp, uint32_t numreg, uint32_t value)
                 dsp56k_add_interrupt(dsp, DSP_INTER_STACK_ERROR);
                 dsp->registers[DSP_REG_SP] = value & (3<<DSP_SP_SE);
                 DPRINTF("Dsp: Stack Overflow or Underflow\n");
-                if (dsp->exception_debugging) {
-                    assert(!"Dsp stack overflow or underflow detected");
-                }
+                dsp56k_fault(dsp, "stack overflow or underflow", value);
             } else {
                 dsp->registers[DSP_REG_SP] = value & BITMASK(6);
             }
@@ -1071,8 +1103,7 @@ static void dsp_stack_push(dsp_core_t* dsp, uint32_t curpc, uint32_t cursr, uint
         /* Stack full, raise interrupt */
         dsp56k_add_interrupt(dsp, DSP_INTER_STACK_ERROR);
         DPRINTF("Dsp: Stack Overflow\n");
-        if (dsp->exception_debugging)
-            assert(!"dsp stack overflow");
+        dsp56k_fault(dsp, "stack overflow", stack);
     }
 
     dsp->registers[DSP_REG_SP] = (underflow | stack_error | stack) & BITMASK(6);
@@ -1107,8 +1138,7 @@ static void dsp_stack_pop(dsp_core_t* dsp, uint32_t *newpc, uint32_t *newsr)
         /* Stack empty*/
         dsp56k_add_interrupt(dsp, DSP_INTER_STACK_ERROR);
         DPRINTF("Dsp: Stack underflow\n");
-        if (dsp->exception_debugging)
-            assert(!"Dsp stack underflow");
+        dsp56k_fault(dsp, "stack underflow", stack);
     }
 
     dsp->registers[DSP_REG_SP] = (underflow | stack_error | stack) & BITMASK(6);

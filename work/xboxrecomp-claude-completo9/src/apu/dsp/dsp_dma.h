@@ -62,6 +62,12 @@ typedef struct DSPDMAState {
     bool error;
     bool eol;
 
+    /* port: a descriptor the emulation cannot follow (an address outside the
+     * DSP memories, an unknown format or buffer, a list that never reaches
+     * EOL). xemu asserts; release builds drop asserts. The run stops and the
+     * APU glue stops emulating (dsp_get_fault). Cleared by a reset. */
+    uint32_t fault;
+
     /* DMA completion timer: counts reads of DMA_CONTROL while RUNNING.
      * After 3 reads, transitions RUNNING -> STOPPED. */
     uint32_t dma_read_count;

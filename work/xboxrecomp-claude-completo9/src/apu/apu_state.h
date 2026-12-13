@@ -387,6 +387,7 @@ struct MCPXAPUState {
     uint64_t sample_count;
 
     int ep_frame_div;
+    int64_t frame_t0_us;        /* when se_frame began (the DSP's slow check) */
     int sleep_acc_us;
     int frame_count;
     int64_t frame_count_time_ms;

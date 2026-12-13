@@ -270,6 +270,23 @@ static const char s_hlsl_src[] =
 /* Picture adjustments on the way to the window (b3): post.x = brightness
  * (gamma, 1 = original), post.y = sharpening, post.z = colour saturation. */
 "cbuffer POSTC : register(b3) { float4 post; float4 look; float4 look2; float4 shade; float4 light; float4 hdr; };\n"
+/* (Claude completo-9, 2026-12-12, issue #9) The title's full-screen quads
+ * start and end on pixel centres (0.5 after the 1/16 snap): on the Xbox that
+ * covers the whole first column and row, but at a higher internal resolution
+ * the edge falls in the middle of the first pixel's block and the outer half
+ * of it is never painted. It kept black or stale colour, a thin line down the
+ * left of the picture (on the LucasArts logo, a grey one at 4K) and along the
+ * top. The picture is read no nearer its edges than one of the title's
+ * pixels: the outermost pixel repeats its neighbour's inner half.
+ * post.w = 0 (RECOMP_FIX_PRESENT_EDGE=0): as before. */
+"float2 present_uv(float2 uv) {\n"
+"  if (post.w <= 0) return uv;\n"
+"  float2 g = clear_color.xy / float2(640, 480);\n"
+"  return clamp(uv, g, clear_color.xy - g);\n"
+"}\n"
+/* every tap of the present filters (the downsample, sharpening, FXAA) goes
+ * through it, not only the centre: an offset tap read the unpainted edge. */
+"float3 tx_p(float2 uv) { return tx0.SampleLevel(sm0, present_uv(uv), 0).rgb; }\n"
 "float3 sharp_apply(float3 c, float3 n, float3 s, float3 w, float3 e) {\n"
 "  float3 mn = min(c, min(min(n, s), min(w, e))), mx = max(c, max(max(n, s), max(w, e)));\n"
 "  float3 amp = saturate(min(mn, 1.0 - mx) / max(mx, 1e-4));\n"     /* CAS-style: less where contrast is already high */
@@ -279,8 +296,8 @@ static const char s_hlsl_src[] =
 "float3 post_sharp(float3 c, float2 uv) {\n"
 "  if (post.y <= 0) return c;\n"
 "  float2 rc = clear_color.zw;\n"
-"  float3 n = tx0.SampleLevel(sm0, uv + float2(0, -rc.y), 0).rgb, s = tx0.SampleLevel(sm0, uv + float2(0, rc.y), 0).rgb;\n"
-"  float3 w = tx0.SampleLevel(sm0, uv + float2(-rc.x, 0), 0).rgb, e = tx0.SampleLevel(sm0, uv + float2(rc.x, 0), 0).rgb;\n"
+"  float3 n = tx_p(uv + float2(0, -rc.y)), s = tx_p(uv + float2(0, rc.y));\n"
+"  float3 w = tx_p(uv + float2(-rc.x, 0)), e = tx_p(uv + float2(rc.x, 0));\n"
 "  return sharp_apply(c, n, s, w, e);\n"
 "}\n"
 /* (1.9) A picture drawn larger than the window (a high internal
@@ -290,11 +307,11 @@ static const char s_hlsl_src[] =
  * f: texels per window pixel, across and down. */
 "float2 ds_foot(float2 uv) { return float2(abs(ddx(uv.x)), abs(ddy(uv.y))) / clear_color.zw; }\n"
 "float3 ds_fetch(float2 uv, float2 f) {\n"
-"  if (max(f.x, f.y) <= 1.5) return tx0.SampleLevel(sm0, uv, 0).rgb;\n"
+"  if (max(f.x, f.y) <= 1.5) return tx_p(uv);\n"
 "  int nx = clamp((int)ceil(f.x * 0.5), 1, 8), ny = clamp((int)ceil(f.y * 0.5), 1, 8);\n"
 "  float3 a = 0;\n"
 "  [loop] for (int y = 0; y < ny; y++) [loop] for (int x = 0; x < nx; x++)\n"
-"    a += tx0.SampleLevel(sm0, uv + (float2((x + 0.5) / nx, (y + 0.5) / ny) - 0.5) * f * clear_color.zw, 0).rgb;\n"
+"    a += tx_p(uv + (float2((x + 0.5) / nx, (y + 0.5) / ny) - 0.5) * f * clear_color.zw);\n"
 "  return a / (nx * ny);\n"
 "}\n"
 "float3 ds_present(float2 uv, float2 f) {\n"
@@ -335,20 +352,6 @@ static const char s_hlsl_src[] =
 "  c = pow(c, 1.0 / post.x);\n"
 "  float l = dot(c, float3(0.299, 0.587, 0.114));\n"
 "  return post_hdr(post_look(saturate(lerp(l.xxx, c, post.z))));\n"
-"}\n"
-/* (Claude completo-9, 2026-12-12, issue #9) The title's full-screen quads
- * start and end on pixel centres (0.5 after the 1/16 snap): on the Xbox that
- * covers the whole first column and row, but at a higher internal resolution
- * the edge falls in the middle of the first pixel's block and the outer half
- * of it is never painted. It kept black or stale colour, a thin line down the
- * left of the picture (on the LucasArts logo, a grey one at 4K) and along the
- * top. The picture is read no nearer its edges than one of the title's
- * pixels: the outermost pixel repeats its neighbour's inner half.
- * post.w = 0 (RECOMP_FIX_PRESENT_EDGE=0): as before. */
-"float2 present_uv(float2 uv) {\n"
-"  if (post.w <= 0) return uv;\n"
-"  float2 g = clear_color.xy / float2(640, 480);\n"
-"  return clamp(uv, g, clear_color.xy - g);\n"
 "}\n"
 "float4 ps_present(PV i) : SV_Target {\n"
 "  float2 f = ds_foot(i.uv), uv = present_uv(i.uv);\n"
@@ -483,11 +486,11 @@ static const char s_hlsl_src[] =
 "  float2 rc = clear_color.zw, uv = present_uv(i.uv);\n"
 "  float2 f = ds_foot(i.uv);\n"
 "  if (max(f.x, f.y) > 1.5) return float4(post_grade(ds_present(uv, f)), 1);\n"   /* (drawn larger: smoothed already) */
-"  float3 nw = tx0.SampleLevel(sm0, uv + float2(-1, -1) * rc, 0).rgb;\n"
-"  float3 ne = tx0.SampleLevel(sm0, uv + float2( 1, -1) * rc, 0).rgb;\n"
-"  float3 sw = tx0.SampleLevel(sm0, uv + float2(-1,  1) * rc, 0).rgb;\n"
-"  float3 se = tx0.SampleLevel(sm0, uv + float2( 1,  1) * rc, 0).rgb;\n"
-"  float3 m  = tx0.SampleLevel(sm0, uv, 0).rgb;\n"
+"  float3 nw = tx_p(uv + float2(-1, -1) * rc);\n"
+"  float3 ne = tx_p(uv + float2( 1, -1) * rc);\n"
+"  float3 sw = tx_p(uv + float2(-1,  1) * rc);\n"
+"  float3 se = tx_p(uv + float2( 1,  1) * rc);\n"
+"  float3 m  = tx_p(uv);\n"
 "  [branch] if (all(nw == m) && all(ne == m) && all(sw == m) && all(se == m)) return float4(post_grade(m), 1);\n"
 "  float lnw = fx_luma(nw), lne = fx_luma(ne), lsw = fx_luma(sw), lse = fx_luma(se), lm = fx_luma(m);\n"
 "  float lmin = min(lm, min(min(lnw, lne), min(lsw, lse)));\n"
@@ -496,8 +499,8 @@ static const char s_hlsl_src[] =
 "  float red = max((lnw + lne + lsw + lse) * (0.25 / 8.0), 1.0 / 128.0);\n"
 "  float rmin = 1.0 / (min(abs(dir.x), abs(dir.y)) + red);\n"
 "  dir = clamp(dir * rmin, -8.0, 8.0) * rc;\n"
-"  float3 a = 0.5 * (tx0.SampleLevel(sm0, uv + dir * (1.0 / 3.0 - 0.5), 0).rgb + tx0.SampleLevel(sm0, uv + dir * (2.0 / 3.0 - 0.5), 0).rgb);\n"
-"  float3 b = a * 0.5 + 0.25 * (tx0.SampleLevel(sm0, uv - dir * 0.5, 0).rgb + tx0.SampleLevel(sm0, uv + dir * 0.5, 0).rgb);\n"
+"  float3 a = 0.5 * (tx_p(uv + dir * (1.0 / 3.0 - 0.5)) + tx_p(uv + dir * (2.0 / 3.0 - 0.5)));\n"
+"  float3 b = a * 0.5 + 0.25 * (tx_p(uv - dir * 0.5) + tx_p(uv + dir * 0.5));\n"
 "  float lb = fx_luma(b);\n"
 "  float3 r = (lb < lmin || lb > lmax) ? a : b;\n"
 "  if (post.y > 0) r = clamp(r + post.y * 0.3 * (r - 0.25 * (nw + ne + sw + se)), min(m, min(min(nw, ne), min(sw, se))), max(m, max(max(nw, ne), max(sw, se))));\n"

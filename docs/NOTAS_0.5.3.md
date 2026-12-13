@@ -38,8 +38,10 @@ played the mix dry. 0.5.3 emulates it, using the DSP56300 core from [xemu](https
 the instructions this game needs that xemu's core did not have.
 
 - Measured in game: the speakers keep the level of the dry mix, the reverb is added on top, and no sample clips.
-- Cost: about half of one CPU core (0.41–0.60 ms of each 0.67 ms of audio). If your PC can't keep up for 20 seconds in
-  a row, the game turns the effects off by itself and keeps playing the dry mix, with no stutter.
+- Cost: on the test PC, with nothing else running, 0.41–0.60 ms of CPU for each 0.67 ms of audio (60–90% of one core).
+  The game checks every 10 seconds: if the sound work (voices plus effects) averages over 0.60 ms per block twice in a
+  row, it turns the effects off by itself and keeps playing the dry mix. Until then a busy PC can stutter for those
+  20 seconds. With the CPU at 90% on other programs the test PC got there, and the effects went off.
 - New option in the settings tool: **Audio → Sound effects (reverb)**. *No* gives you the 0.5.2 sound
   (`RECOMP_FIX_APU_DSP=0`).
 - The sound chip's last stage (the encoder used for Dolby Digital output) stays off: the PC plays the mix directly.
@@ -95,8 +97,11 @@ saltaba ese procesador y sonaba la mezcla en seco. La 0.5.3 lo emula, con el nú
 
 - Medido jugando: los altavoces mantienen el nivel de la mezcla en seco, la reverb se suma encima y no se recorta
   ninguna muestra.
-- Coste: más o menos medio núcleo de CPU (0,41–0,60 ms de cada 0,67 ms de audio). Si tu PC no llega durante 20
-  segundos seguidos, el juego quita los efectos solo y sigue con la mezcla en seco, sin cortes.
+- Coste: en el PC de pruebas, sin nada más abierto, 0,41–0,60 ms de CPU por cada 0,67 ms de audio (60–90 % de un
+  núcleo). El juego lo mide cada 10 segundos: si el sonido (voces y efectos) pasa de 0,60 ms por bloque de media dos
+  veces seguidas, quita los efectos solo y sigue con la mezcla en seco. Hasta entonces, en un PC ocupado puede haber
+  cortes durante esos 20 segundos. Con la CPU al 90 % por otros programas, el PC de pruebas llegó a ese punto y los
+  efectos se apagaron.
 - Opción nueva en el configurador: **Audio → Efectos de sonido (reverb)**. *No* deja el sonido de la 0.5.2
   (`RECOMP_FIX_APU_DSP=0`).
 - La última etapa del chip (el codificador para salida Dolby Digital) sigue apagada: el PC reproduce la mezcla

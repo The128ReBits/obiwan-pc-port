@@ -4858,7 +4858,10 @@ static NTSTATUS bridge_create_file_impl(
          * LECLogo_domestic.swf; the first other Flash movie the title opens
          * (start.swf, the title screen) ends it (xbox_boot_logo, set by the
          * port on a first boot; RunFrontEndFlow has run and returned by then,
-         * so it cannot mark the end). */
+         * so it cannot mark the end). xbox_boot_logo lives in the Windows
+         * renderer's nv2a_gpu_tt_shims.c, so POSIX builds of the bridge skip
+         * this. */
+#ifdef _WIN32
         {
             extern volatile int xbox_boot_logo;
             size_t gl = strlen(gpath);
@@ -4866,6 +4869,7 @@ static NTSTATUS bridge_create_file_impl(
                 !strstr(gpath, "LECLogo"))
                 xbox_boot_logo = 0;
         }
+#endif
     }
     fflush(stderr);
     return st;

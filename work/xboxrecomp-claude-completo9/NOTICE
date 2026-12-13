@@ -18,6 +18,11 @@ LGPL-2.1-or-later — extracted from xemu
                           2019-2025 Matt Borgerson
     src/apu/apu_dsp.c     MCPX APU DSP (GP/EP)
                           (c) 2012 espes; 2019-2025 Matt Borgerson
+    src/apu/dsp/dsp_dma.c MCPX DSP DMA controller
+                          (c) 2015 espes; 2020-2021 Matt Borgerson
+    src/apu/dsp/dsp_dma.h (c) 2015 espes
+    src/apu/dsp/dsp_dma_regs.h
+                          (c) 2015 espes; 2020-2025 Matt Borgerson
     src/apu/apu_vp.c      MCPX APU voice processor
                           (c) 2012 espes; 2018-2019 Jannik Vogel;
                           2019-2025 Matt Borgerson
@@ -59,9 +64,10 @@ GPL-2.0-or-later — MCPX DSP56300 cores, from xemu (via Hatari / ARAnyM)
 
   https://github.com/xemu-project/xemu  (hw/xbox/mcpx/apu/dsp)
 
-  Files: src/apu/dsp/dsp.c, dsp.h, dsp_c.c, dsp_dma.c, dsp_dma.h,
-  dsp_dma_regs.h, dsp_internal.h, debug.h, interp/dsp_cpu.c, dsp_cpu.h,
-  dsp_cpu_regs.h, dsp_emu.c.inc, dsp_dis.c.inc
+  Files: src/apu/dsp/dsp.c, dsp.h, dsp_c.c, dsp_internal.h, debug.h,
+  interp/dsp_cpu.c, dsp_cpu.h, dsp_cpu_regs.h, dsp_emu.c.inc,
+  dsp_dis.c.inc (the DMA files beside them are LGPL, listed above), and
+  interp/dsp_emu_ext.c.inc, this project's addition under the same licence
                           (c) 2015 espes; 2020-2025 Matt Borgerson;
                           2001-2008 ARAnyM developer team;
                           2008 Thomas Huth (Hatari)

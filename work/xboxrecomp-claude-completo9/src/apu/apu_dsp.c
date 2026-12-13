@@ -144,8 +144,8 @@ static uint32_t *dsp_ack_auto_slot(MCPXAPUState *d)
 {
     uint32_t sge = qatomic_read(&d->regs[NV_PAPU_GPSADDR]), page;
 
-    if (!sge || s_gp_in_reset)
-        return NULL;
+    if (!sge || (sge & 3) || s_gp_in_reset)
+        return NULL;                       /* unset, or unaligned */
     page = *(const uint32_t *)mcpx_apu_phys(sge);
     if (!page || (page & 0xFFF))
         return NULL;                       /* table not filled in yet */
@@ -159,6 +159,24 @@ static uint32_t *dsp_ack_auto_slot(MCPXAPUState *d)
     return (uint32_t *)(mcpx_apu_phys(page) + GP_DOORBELL_OFFSET);
 }
 
+/* The doorbell command being timed for the stuck check: which slot, which
+ * command word, and since when. A new word or a new slot is a new command
+ * and starts its own quarter second. */
+static int64_t s_pending_since_ms;
+static uint32_t s_pending_cmd;
+static const uint32_t *s_pending_slot;
+/* Bumped each time the GP's own DMA writes the doorbell dword (its
+ * acknowledgement). The same command word posted again between two polls
+ * looks unchanged; the bump tells the poll that it is a new submission. */
+static uint32_t s_doorbell_gp_writes, s_pending_gp_writes;
+
+#ifdef _MSC_VER
+#define apu_cmpxchg32(ptr, old, new_) \
+    ((uint32_t)_InterlockedCompareExchange((long volatile *)(ptr), (long)(new_), (long)(old)))
+#else
+#define apu_cmpxchg32(ptr, old, new_) __sync_val_compare_and_swap((ptr), (old), (new_))
+#endif
+
 void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
 {
     int i;
@@ -168,23 +186,29 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
     if (!d->ram_ptr)
         return;
     if (s_dsp_ack_auto) {
-        static int64_t pending_since_ms;
         uint32_t *slot = dsp_ack_auto_slot(d);
         if (slot && *slot && dsp_live()) {
             /* The emulated GP clears the doorbell itself. Step in only for
              * one it has left standing for a quarter of a second, which
              * no live GP program does: DirectSound would wait on it. */
             int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
-            if (!pending_since_ms) {
-                pending_since_ms = now;
-            } else if (now - pending_since_ms >= DOORBELL_STUCK_MS) {
+            if (!s_pending_since_ms || *slot != s_pending_cmd ||
+                slot != s_pending_slot ||
+                s_doorbell_gp_writes != s_pending_gp_writes) {
+                s_pending_since_ms = now;
+                s_pending_cmd = *slot;
+                s_pending_slot = slot;
+                s_pending_gp_writes = s_doorbell_gp_writes;
+            } else if (now - s_pending_since_ms >= DOORBELL_STUCK_MS) {
                 static int shown;
                 if (shown++ < 5)
                     fprintf(stderr, "[APU] DSP doorbell: command 0x%08X not"
                                     " taken by the GP in %d ms; acknowledged"
-                                    " for it\n", *slot, DOORBELL_STUCK_MS);
-                *slot = 0;
-                pending_since_ms = 0;
+                                    " for it\n", s_pending_cmd, DOORBELL_STUCK_MS);
+                /* Only the word that was timed: a command the title posts
+                 * in the meantime stays for the GP. */
+                apu_cmpxchg32(slot, s_pending_cmd, 0);
+                s_pending_since_ms = 0;
             }
         } else if (slot && *slot) {
             static int shown;
@@ -192,9 +216,9 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
                 fprintf(stderr, "[APU] DSP doorbell (auto): command 0x%08X"
                                 " acknowledged\n", *slot);
             *slot = 0;
-            pending_since_ms = 0;
+            s_pending_since_ms = 0;
         } else {
-            pending_since_ms = 0;
+            s_pending_since_ms = 0;
         }
     }
     for (i = 0; i < s_dsp_ack_count; i++) {
@@ -243,6 +267,7 @@ extern int xbox_RecompFix(const char *name);   /* kernel_bridge.c */
 static int s_dsp_emulate = -1;       /* RECOMP_FIX_APU_DSP, read at init */
 static int s_dsp_failed;             /* the GP wedged: passthrough for good */
 static int s_gp_over_cap;            /* consecutive frames the GP hit the cap */
+static int s_gp_resume;              /* the last frame hit the cap mid-program */
 static int s_gp_booted;              /* the GP has been released from reset */
 /* RECOMP_APU_EP=1 runs the EP too. Off by default: the host plays the GP's
  * output and the EP's FIFO0 is sunk anyway, and Obi-Wan's EP image (the
@@ -264,6 +289,22 @@ static void dsp_fail(const char *why)
     s_dsp_failed = 1;
     fprintf(stderr, "[APU] DSP emulation off: %s; back to the passthrough"
                     " mix (no effects)\n", why);
+}
+
+/* A guest dword that may straddle a physical page (an unaligned SGE table):
+ * read byte by byte across the boundary instead of past the page. */
+static uint32_t apu_phys_ldl(uint32_t phys)
+{
+    uint32_t v = 0;
+    int i;
+
+    if ((phys & (TARGET_PAGE_SIZE - 1)) <= TARGET_PAGE_SIZE - 4) {
+        memcpy(&v, mcpx_apu_phys(phys), 4);
+        return v;
+    }
+    for (i = 0; i < 4; i++)
+        v |= (uint32_t)*mcpx_apu_phys(phys + i) << (8 * i);
+    return v;
 }
 
 /* Guest scatter-gather: an SGE table of 8-byte entries, the physical page
@@ -294,14 +335,31 @@ static void scatter_gather_rw(const char *who, uint32_t sge_base,
                 memset(ptr, 0, len);
             return;
         }
-        prd = *(const uint32_t *)mcpx_apu_phys(sge_base + page_entry * 8);
+        prd = apu_phys_ldl(sge_base + page_entry * 8);
         if (bytes_to_copy > len)
             bytes_to_copy = len;
-        host = mcpx_apu_phys(prd + offset_in_page);
-        if (dir)
-            memcpy(host, ptr, bytes_to_copy);
-        else
-            memcpy(ptr, host, bytes_to_copy);
+        /* port: mcpx_apu_phys resolves one 4 KB page; a guest entry that is
+         * not page-aligned made one memcpy run on into whatever the host has
+         * after that page (past the RAM mapping at its end). Copy in pieces
+         * that never cross a physical page. */
+        {
+            uint32_t phys = prd + offset_in_page;
+            size_t left = bytes_to_copy;
+            uint8_t *p = ptr;
+            while (left > 0) {
+                size_t piece = TARGET_PAGE_SIZE - (phys & (TARGET_PAGE_SIZE - 1));
+                if (piece > left)
+                    piece = left;
+                host = mcpx_apu_phys(phys);
+                if (dir)
+                    memcpy(host, p, piece);
+                else
+                    memcpy(p, host, piece);
+                p += piece;
+                phys += (uint32_t)piece;
+                left -= piece;
+            }
+        }
 
         ptr += bytes_to_copy;
         len -= bytes_to_copy;
@@ -317,6 +375,8 @@ static void gp_scratch_rw(void *opaque, uint8_t *ptr, uint32_t addr,
     MCPXAPUState *d = opaque;
     scatter_gather_rw("GP scratch", d->regs[NV_PAPU_GPSADDR], d->regs[NV_PAPU_GPSMAXSGE],
                       ptr, addr, len, dir);
+    if (dir && addr < GP_DOORBELL_OFFSET + 4 && addr + len > GP_DOORBELL_OFFSET)
+        s_doorbell_gp_writes++;            /* the GP wrote its doorbell */
 }
 
 static void ep_scratch_rw(void *opaque, uint8_t *ptr, uint32_t addr,
@@ -420,11 +480,14 @@ static int proc_running(uint32_t rst)
     return (rst & NV_PAPU_GPRST_GPRST) && (rst & NV_PAPU_GPRST_GPDSPRST);
 }
 
+/* With the emulation off (RECOMP_FIX_APU_DSP=0, or after a failure) the
+ * release is not bootstrapped: that copies the title's scratch into PRAM
+ * through its SGE table, work and guest reads for a core that never runs. */
 static void proc_rst_write(DSPState *dsp, uint32_t oldval, uint32_t val)
 {
     if (!proc_running(val))
         dsp_reset(dsp);
-    else if (!proc_running(oldval))
+    else if (!proc_running(oldval) && dsp_live())
         dsp_bootstrap(dsp);
 }
 
@@ -437,9 +500,14 @@ void mcpx_apu_dsp_init(MCPXAPUState *d)
     s_dsp_ack_count = -1;                  /* re-read on the first poll */
     s_dsp_ack_auto = 0;
     s_dsp_ack_auto_page = 0;
+    s_pending_since_ms = 0;
+    s_pending_cmd = 0;
+    s_doorbell_gp_writes = s_pending_gp_writes = 0;
+    s_pending_slot = NULL;
     s_gp_in_reset = 0;
     s_dsp_failed = 0;
     s_gp_over_cap = 0;
+    s_gp_resume = 0;
     s_gp_booted = 0;
     s_dsp_emulate = xbox_RecompFix("APU_DSP") ? 1 : 0;
     {
@@ -559,6 +627,8 @@ void mcpx_apu_dsp_mmio_write(MCPXAPUState *d, int ep, uint32_t addr,
         dsp_write_memory(dsp, 'P', (addr - NV_PAPU_EPPMEM) / 4, val & 0xFFFFFF);
     else if (!ep && addr == NV_PAPU_GPRST) {
         proc_rst_write(dsp, d->gp.regs[NV_PAPU_GPRST], val);
+        if (proc_running(val) != proc_running(d->gp.regs[NV_PAPU_GPRST]))
+            s_gp_resume = 0;               /* reset or rebooted: no frame to finish */
         d->gp.regs[NV_PAPU_GPRST] = val;
         if (proc_running(val) && !s_gp_booted) {
             s_gp_booted = 1;
@@ -625,7 +695,7 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
                          float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
 {
     static int64_t stat_t0;
-    static uint64_t stat_gp_cycles, stat_ep_cycles, stat_us;
+    static uint64_t stat_gp_cycles, stat_ep_cycles, stat_us, stat_frame_us;
     static unsigned stat_frames, stat_reports, stat_slow;
     static double lvl_in[NUM_MIXBINS], lvl_out[6];
     int off = (d->ep_frame_div % 8) * NUM_SAMPLES_PER_FRAME;
@@ -637,8 +707,14 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
     if (dsp_live() && d->gp.dsp && proc_running(d->gp.regs[NV_PAPU_GPRST])) {
         int64_t t0 = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
         uint32_t cyc;
+        /* A frame cut off at the cap left the GP mid-program. Its PC
+         * survives, so it is let run to its idle first, on the old input:
+         * fresh mixbins and cleared output bins under it would make a
+         * half-old, half-new result that the next idle then published. That
+         * frame plays dry too; the one after starts clean. */
+        const int resuming = s_gp_resume;
 
-        for (int bin = 0; bin < NUM_MIXBINS; bin++) {
+        for (int bin = 0; bin < NUM_MIXBINS && !resuming; bin++) {
             uint32_t base = GP_DSP_MIXBUF_BASE + bin * NUM_SAMPLES_PER_FRAME;
             for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
                 dsp_write_memory(d->gp.dsp, 'X', base + i,
@@ -651,12 +727,15 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
         /* dsstdfx sums every effect return into its output bins at
          * X:0xC00 (bin b at 0xC00 + 32 b), partly in scale-up mode, and
          * never clears them: they start each frame empty. */
-        for (uint32_t a = 0; a < GP_FX_OUT_WORDS; a++)
+        for (uint32_t a = 0; a < GP_FX_OUT_WORDS && !resuming; a++)
             dsp_write_memory(d->gp.dsp, 'X', GP_FX_OUT_BASE + a, 0);
 
         cyc = dsp_run_frame(d->gp.dsp, GP_FRAME_CYCLE_CAP);
         g_dbg.gp.cycles = cyc;
         stat_gp_cycles += cyc;
+        if (dsp_get_fault(d->gp.dsp))
+            dsp_fail("the GP program did something the emulation cannot"
+                     " follow (see the fault above)");
         if (cyc >= GP_FRAME_CYCLE_CAP) {
             if (++s_gp_over_cap >= GP_WEDGED_FRAMES)
                 dsp_fail("the GP program stopped idling at the end of"
@@ -664,8 +743,11 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
         } else {
             s_gp_over_cap = 0;
         }
+        s_gp_resume = cyc >= GP_FRAME_CYCLE_CAP;
 
-        if (!s_dsp_failed) {
+        /* A frame the GP did not finish has half-summed effect bins: that
+         * frame plays dry (the passthrough below), not those. */
+        if (!s_dsp_failed && !resuming && cyc < GP_FRAME_CYCLE_CAP) {
             gp_ran = 1;
             for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
                 int16_t *dst = d->monitor.frame_buf[off + i];
@@ -685,23 +767,35 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
             uint32_t ec = dsp_run_frame(d->ep.dsp, EP_FRAME_CYCLE_CAP);
             g_dbg.ep.cycles = ec;
             stat_ep_cycles += ec;
+            if (dsp_get_fault(d->ep.dsp)) {
+                s_ep_run = 0;
+                fprintf(stderr, "[APU] DSP: EP stopped after a fault; the GP"
+                                " carries on\n");
+            }
         }
 
-        stat_us += (uint64_t)(qemu_clock_get_us(QEMU_CLOCK_REALTIME) - t0);
+        {
+            int64_t t1 = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
+            int64_t f0 = d->frame_t0_us && d->frame_t0_us <= t0
+                         ? d->frame_t0_us : t0;
+            stat_us += (uint64_t)(t1 - t0);
+            stat_frame_us += (uint64_t)(t1 - f0);
+        }
         stat_frames++;
         if (!stat_t0)
             stat_t0 = t0;
         if (t0 - stat_t0 >= 10000000) {
             double us = (double)stat_us / stat_frames;
+            double frame_us = (double)stat_frame_us / stat_frames;
             if (stat_reports < 30) {
                 stat_reports++;
                 fprintf(stderr, "[APU] DSP: %u frames in %.1f s, GP %llu cycles"
                                 "/frame, EP %llu cycles/period, host %.1f us/frame"
-                                " (budget 667)\n",
+                                " DSP, %.1f with the VP (budget 667)\n",
                         stat_frames, (t0 - stat_t0) / 1e6,
                         (unsigned long long)(stat_gp_cycles / stat_frames),
                         (unsigned long long)(stat_ep_cycles * 8 / stat_frames),
-                        us);
+                        us, frame_us);
                 /* RMS per mixbin in and per speaker out, full scale 1. */
                 if (s_dsp_levels) {
                     double n = (double)stat_frames * NUM_SAMPLES_PER_FRAME;
@@ -720,17 +814,18 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
             }
             memset(lvl_in, 0, sizeof(lvl_in));
             memset(lvl_out, 0, sizeof(lvl_out));
-            /* A frame is 667 us of audio. Past 600 on average the device
-             * starves (the frame thread also runs the VP), so a CPU too
-             * slow for the interpreter gets the passthrough instead. Two
-             * windows in a row: one busy spell elsewhere on the machine
-             * should not take the effects away for the whole session. */
-            stat_slow = us > 600.0 ? stat_slow + 1 : 0;
+            /* A frame is 667 us of audio, and the frame thread runs the VP
+             * and the GP in it. Past 600 on average for the two together
+             * the device starves, so a CPU too slow for the interpreter
+             * gets the passthrough instead. Two windows in a row: one busy
+             * spell elsewhere on the machine should not take the effects
+             * away for the whole session. */
+            stat_slow = frame_us > 600.0 ? stat_slow + 1 : 0;
             if (stat_slow >= 2)
-                dsp_fail("too slow for real time on this CPU (over 600 us"
-                         " a frame for 20 s)");
+                dsp_fail("too slow for real time on this CPU (the VP and the"
+                         " GP over 600 us a frame for 20 s)");
             stat_t0 = t0;
-            stat_gp_cycles = stat_ep_cycles = stat_us = 0;
+            stat_gp_cycles = stat_ep_cycles = stat_us = stat_frame_us = 0;
             stat_frames = 0;
         }
     }

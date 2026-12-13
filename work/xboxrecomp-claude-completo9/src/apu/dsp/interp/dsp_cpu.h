@@ -50,6 +50,13 @@ struct dsp_core_s {
     bool is_idle;
     uint32_t cycle_count;
 
+    /* port: set when the program does something the emulation cannot follow
+     * (an address outside the DSP memories, an undecodable opcode, a stack
+     * overrun). xemu asserts there; release builds drop asserts, so the
+     * access is masked into range, this is set, and the APU glue stops
+     * emulating (dsp_get_fault). Cleared by a reset. */
+    uint32_t fault;
+
     /* DSP instruction Cycle counter */
     uint16_t instr_cycle;
 
@@ -143,6 +150,7 @@ void dsp56k_reset_cpu(dsp_core_t* dsp);		/* Set dsp_core to use */
 void dsp56k_execute_instruction(dsp_core_t* dsp);	/* Execute 1 instruction */
 
 uint32_t dsp56k_read_memory(dsp_core_t* dsp, int space, uint32_t address);
+void dsp56k_fault(dsp_core_t* dsp, const char *what, uint32_t value);
 void dsp56k_write_memory(dsp_core_t* dsp, int space, uint32_t address, uint32_t value);
 
 /* Interrupt relative functions */

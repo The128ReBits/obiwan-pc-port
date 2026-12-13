@@ -64,7 +64,7 @@ the game and generate that code locally from your own legally obtained copy.
 | Path | What it is | License |
 |---|---|---|
 | `work/obiwan-claude-completo/` | Title project: launcher `main.c`, title fixes, generator tools | GPL-3.0-only (based on [soltros/obiwan-recomp](https://github.com/soltros/obiwan-recomp)) |
-| `work/xboxrecomp-claude-completo9/` | Runtime: Xbox kernel, NV2A → D3D11, APU, input | MIT ([xboxrecomp](work/xboxrecomp-claude-completo9/README.md) by sp00nz); xemu-derived APU/NV2A files are LGPL-2.1+, see its `NOTICE` |
+| `work/xboxrecomp-claude-completo9/` | Runtime: Xbox kernel, NV2A → D3D11, APU, input | MIT ([xboxrecomp](work/xboxrecomp-claude-completo9/README.md) by sp00nz); xemu-derived APU/NV2A files are LGPL-2.1+ and its DSP56300 interpreter (`src/apu/dsp`) is GPL-2.0+, see its `NOTICE` |
 | `tools/` | Windows build scripts and `Obi-Wan.exe` (settings and game in one window) | GPL-3.0-only |
 | `docs/` | Investigation notes (Spanish) | — |
 

@@ -59,6 +59,14 @@ static void dsp_c_reset(DSPState *dsp)
 {
     dsp56k_reset_cpu(c_core(dsp));
     dsp->save_cycles = 0;
+    dsp->dma.fault = 0;
+}
+
+/* port: nonzero once the core or its DMA met something it cannot follow
+ * (see dsp_core_s.fault). */
+uint32_t dsp_get_fault(DSPState *dsp)
+{
+    return c_core(dsp)->fault | dsp->dma.fault;
 }
 
 static void dsp_c_step(DSPState *dsp)
@@ -80,7 +88,17 @@ static void dsp_c_run(DSPState *dsp, int cycles)
         dsp->save_cycles -= core->instr_cycle;
         core->cycle_count += core->instr_cycle;
 
+        if (core->fault) {
+            /* port: a faulted program is not run on; the caller sees
+             * dsp_get_fault() and plays the passthrough mix. */
+            dsp->save_cycles = 0;
+            break;
+        }
         if (core->is_idle) {
+            /* port: the budget left when the program idles is not carried
+             * into the next frame. xemu kept it, and over idle frames it
+             * grew until one run executed far more than its share. */
+            dsp->save_cycles = 0;
             break;
         }
     }

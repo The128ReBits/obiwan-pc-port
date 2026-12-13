@@ -100,32 +100,63 @@ static void scratch_circular_copy(
     }
 }
 
+/* port: dsstdfx chains a handful of blocks per transfer. A list that has
+ * not reached EOL after this many is looping (a block pointing back into
+ * the chain), and this runs with the APU lock held. */
+#define DSP_DMA_MAX_BLOCKS 1024
+
+static void dma_fault(DSPDMAState *s, const char *what, uint32_t value)
+{
+    static const char *shown[8];
+    int i;
+
+    s->fault = 1;
+    s->next_block |= NODE_POINTER_EOL;      /* stop the list here */
+    for (i = 0; i < 8 && shown[i] && shown[i] != what; i++) {}
+    if (i < 8 && !shown[i]) {
+        shown[i] = what;
+        fprintf(stderr, "[APU] DSP DMA fault: %s (0x%06x)\n", what, value);
+    }
+}
+
 static void dsp_dma_run(DSPDMAState *s)
 {
+    unsigned blocks = 0;
+
     if (!(s->control & DMA_CONTROL_RUNNING)
         || (s->control & DMA_CONTROL_FROZEN)) {
         return;
     }
 
     while (!(s->next_block & NODE_POINTER_EOL)) {
+        if (++blocks > DSP_DMA_MAX_BLOCKS) {
+            dma_fault(s, "descriptor list does not end", s->next_block);
+            break;
+        }
         uint32_t addr = s->next_block & NODE_POINTER_VAL;
         uint32_t block_addr = 0;
         int block_space = DSP_SPACE_X;
 
+        /* port: a descriptor is 7 words; one that straddles the end of a
+         * region was an assert, now a fault. */
+        if ((addr < 0x1800 && addr + 6 >= 0x1800) ||
+            (addr >= 0x1800 && addr < 0x2000 && addr + 6 >= 0x2000) ||
+            (addr >= 0x2800 && addr < 0x3800 && addr + 6 >= 0x3800)) {
+            dma_fault(s, "descriptor straddles a memory region", addr);
+            break;
+        }
         if (addr < 0x1800) {
-            assert(addr+6 < 0x1800);
             block_space = DSP_SPACE_X;
             block_addr = addr;
         } else if (addr >= 0x1800 && addr < 0x2000) { //?
-            assert(addr+6 < 0x2000);
             block_space = DSP_SPACE_Y;
             block_addr = addr - 0x1800;
         } else if (addr >= 0x2800 && addr < 0x3800) { //?
-            assert(addr+6 < 0x3800);
             block_space = DSP_SPACE_P;
             block_addr = addr - 0x2800;
         } else {
-            assert(!"Dsp dma space address out of range");
+            dma_fault(s, "descriptor address out of range", addr);
+            break;
         }
 
         uint32_t next_block = s->mem_read(s->mem_opaque, block_space, block_addr);
@@ -153,9 +184,10 @@ static void dsp_dma_run(DSPDMAState *s)
         bool     unk13                   = (control >> 13) & 1;
         // uint32_t dsp_step                = (control >> 14) & 0x3FF; // FIXME
 
-        /* Check for unhandled control settings */
-        assert(unk2 == 0x0);
-        assert(unk13 == false);
+        /* port: unk2/unk13 were asserts (xemu has never seen them set);
+         * ignored here instead of aborting. */
+        (void)unk2;
+        (void)unk13;
 
         /* Decode count for interleaved mode */
         uint32_t channel_count = (count & 0xF) + 1;
@@ -180,33 +212,47 @@ static void dsp_dma_run(DSPDMAState *s)
             item_mask = 0x00ffffff;
             break;
         default:
-            fprintf(stderr, "Unknown dsp dma format: 0x%x\n", format);
-            assert(!"Unknown dsp dma format");
-            break;
+            dma_fault(s, "unknown format", format);
+            continue;                      /* the list was ended above */
         }
 
         size_t scratch_addr = scratch_base + scratch_offset;
         uint32_t mem_address = 0;
         int mem_space = DSP_SPACE_X;
 
+        /* port: the words this block touches in DSP memory (interleaved
+         * blocks use block_count * channel_count of them). xemu bounded the
+         * span with asserts only; a guest count of up to 2^24 then ran the
+         * loops below for millions of words under the APU lock. */
+        uint32_t words = dsp_interleave ? block_count * channel_count : count;
+        uint32_t region_end;
+
         if (dsp_offset < 0x1800) {
-            assert(dsp_offset+count < 0x1800);
+            region_end = 0x1800;
             mem_space = DSP_SPACE_X;
             mem_address = dsp_offset;
         } else if (dsp_offset >= 0x1800 && dsp_offset < 0x2000) { //?
-            assert(dsp_offset+count < 0x2000);
+            region_end = 0x2000;
             mem_space = DSP_SPACE_Y;
             mem_address = dsp_offset - 0x1800;
         } else if (dsp_offset >= 0x2800 && dsp_offset < 0x3800) { //?
-            assert(dsp_offset+count < 0x3800);
+            region_end = 0x3800;
             mem_space = DSP_SPACE_P;
             mem_address = dsp_offset - 0x2800;
         } else {
-            fprintf(stderr, "Attempt to access %08x\n", dsp_offset);
-            assert(!"Dsp dma offset out of range");
+            dma_fault(s, "DSP memory offset out of range", dsp_offset);
+            continue;
+        }
+        if (words > region_end - dsp_offset) {
+            dma_fault(s, "transfer runs past DSP memory", count);
+            continue;
+        }
+        if (!direction && dsp_interleave) {
+            dma_fault(s, "interleaved transfer into DSP memory", control);
+            continue;
         }
 
-        size_t transfer_size = count * item_size;
+        size_t transfer_size = (size_t)count * item_size;
 
         // FIXME: Remove this intermediate buffer
         /* recomp: size_t and free the old buffer (MSVC has no ssize_t). */
@@ -216,6 +262,11 @@ static void dsp_dma_run(DSPDMAState *s)
             free(scratch_buf);
             scratch_buf_size = transfer_size;
             scratch_buf = malloc(scratch_buf_size);
+            if (!scratch_buf) {
+                scratch_buf_size = 0;
+                dma_fault(s, "transfer too large", count);
+                continue;
+            }
         }
 
         if (direction) {
@@ -230,6 +281,9 @@ static void dsp_dma_run(DSPDMAState *s)
                         uint32_t v = s->mem_read(s->mem_opaque,
                             mem_space, mem_address+ch*block_count+i);
                         switch(item_size) {
+                        case 1: /* port: 8-bit, top byte of the 24-bit word */
+                            scratch_buf[i*channel_count + ch] = (uint8_t)(v >> 16);
+                            break;
                         case 2:
                             *(uint16_t*)(scratch_buf + i*2*channel_count + ch*2) = v >> 8;
                             break;
@@ -237,7 +291,6 @@ static void dsp_dma_run(DSPDMAState *s)
                             *(uint32_t*)(scratch_buf + i*4*channel_count + ch*4) = v;
                             break;
                         default:
-                            assert(!"Invalid dsp dma item size for interleaved samples");
                             break;
                         }
                     }
@@ -246,6 +299,9 @@ static void dsp_dma_run(DSPDMAState *s)
                 for (int i = 0; i < count; i++) {
                     uint32_t v = s->mem_read(s->mem_opaque, mem_space, mem_address+i);
                     switch(item_size) {
+                    case 1: /* port: 8-bit (xemu asserted and sent stale bytes) */
+                        scratch_buf[i] = (uint8_t)(v >> 16);
+                        break;
                     case 2:
                         *(uint16_t*)(scratch_buf + i*2) = v >> 8;
                         break;
@@ -253,7 +309,6 @@ static void dsp_dma_run(DSPDMAState *s)
                         *(uint32_t*)(scratch_buf + i*4) = v;
                         break;
                     default:
-                        assert(!"Invalid dsp dma item size");
                         break;
                     }
                 }
@@ -275,25 +330,25 @@ static void dsp_dma_run(DSPDMAState *s)
                 s->scratch_rw(s->rw_opaque, scratch_buf, scratch_addr, transfer_size, 1);
                 break;
             default:
-                fprintf(stderr, "Unknown DSP DMA buffer: 0x%x\n", buf_id);
-                assert(!"Unknown dsp dma buffer");
+                dma_fault(s, "unknown buffer", buf_id);
                 break;
             }
         } else {
-            assert(!dsp_interleave);
-
             if (buf_id == 0xe) {
                 scratch_circular_copy(s, scratch_base, &scratch_offset, scratch_size, transfer_size, scratch_buf, 0);
             } else if (buf_id == 0xf) {
                 s->scratch_rw(s->rw_opaque, scratch_buf, scratch_addr, transfer_size, 0);
             } else {
-                fprintf(stderr, "Unhandled DSP DMA buffer: 0x%x\n", buf_id);
-                assert(!"Unhandled dsp dma buffer");
+                dma_fault(s, "unhandled buffer", buf_id);
+                continue;
             }
 
             for (int i = 0; i < count; i++) {
                 uint32_t v;
                 switch(item_size) {
+                case 1:
+                    v = (uint32_t)scratch_buf[i] << 16;
+                    break;
                 case 2:
                     v = *(uint16_t*)(scratch_buf + i*2) << 8;
                     break;
@@ -302,7 +357,6 @@ static void dsp_dma_run(DSPDMAState *s)
                     break;
                 default:
                     v = 0;
-                    assert(!"Invalid dsp dma item size");
                     break;
                 }
 
@@ -337,7 +391,7 @@ uint32_t dsp_dma_read(DSPDMAState *s, DSPDMARegister reg)
     case DMA_NEXT_BLOCK:
         return s->next_block;
     default:
-        assert(!"Invalid register for dsp_dma_read");
+        break;                  /* port: was an assert */
     }
     return 0;
 }
@@ -366,8 +420,7 @@ void dsp_dma_write(DSPDMAState *s, DSPDMARegister reg, uint32_t v)
             s->control &= ~DMA_CONTROL_FROZEN;
             break;
         default:
-            assert(!"Invalid DMA_CONTROL action");
-            break;
+            break;              /* port: was an assert */
         }
         dsp_dma_run(s);
 
@@ -381,7 +434,7 @@ void dsp_dma_write(DSPDMAState *s, DSPDMARegister reg, uint32_t v)
         s->next_block = v;
         break;
     default:
-        assert(!"Invalid dma write register");
+        break;                  /* port: was an assert */
     }
 }
 

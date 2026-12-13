@@ -1,5 +1,6 @@
 /*
- * MCPX APU DSP (GP/EP) - Stub implementation
+ * MCPX APU DSP (GP/EP): DSP56300 emulation, with the old passthrough
+ * as the fallback (see the block before mcpx_apu_dsp_init).
  *
  * The DSP Global Processor (GP) and Encode Processor (EP) handle effects
  * processing (reverb, chorus, etc.) and final output encoding. The full
@@ -24,7 +25,10 @@
 
 #include "apu_state.h"
 #include "fpconv.h"
+#include "dsp/dsp.h"
 
+#include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -60,6 +64,10 @@
  * the title reads back will still be wrong. The real fix is DSP56300 emulation
  * in the GP/EP; this exists so audio init stops blocking everything behind it.
  */
+/* GP/EP emulation state, defined with the emulation further down. */
+#define DOORBELL_STUCK_MS 250
+static int dsp_live(void);
+
 #define APU_DSP_ACK_MAX 8
 #define GP_DOORBELL_OFFSET 0x810u
 static uint32_t s_dsp_ack[APU_DSP_ACK_MAX];
@@ -160,13 +168,33 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
     if (!d->ram_ptr)
         return;
     if (s_dsp_ack_auto) {
+        static int64_t pending_since_ms;
         uint32_t *slot = dsp_ack_auto_slot(d);
-        if (slot && *slot) {
+        if (slot && *slot && dsp_live()) {
+            /* The emulated GP clears the doorbell itself. Step in only for
+             * one it has left standing for a quarter of a second, which
+             * no live GP program does: DirectSound would wait on it. */
+            int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+            if (!pending_since_ms) {
+                pending_since_ms = now;
+            } else if (now - pending_since_ms >= DOORBELL_STUCK_MS) {
+                static int shown;
+                if (shown++ < 5)
+                    fprintf(stderr, "[APU] DSP doorbell: command 0x%08X not"
+                                    " taken by the GP in %d ms; acknowledged"
+                                    " for it\n", *slot, DOORBELL_STUCK_MS);
+                *slot = 0;
+                pending_since_ms = 0;
+            }
+        } else if (slot && *slot) {
             static int shown;
             if (shown++ < 3)
                 fprintf(stderr, "[APU] DSP doorbell (auto): command 0x%08X"
                                 " acknowledged\n", *slot);
             *slot = 0;
+            pending_since_ms = 0;
+        } else {
+            pending_since_ms = 0;
         }
     }
     for (i = 0; i < s_dsp_ack_count; i++) {
@@ -181,6 +209,225 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
     }
 }
 
+/* ── GP/EP DSP56300 emulation ─────────────────────────────────────────────
+ *
+ * The cores are xemu's (src/apu/dsp, from Hatari, GPL-2.0-or-later); the
+ * glue below follows xemu's dsp/gp_ep.c. The title's DirectSound uploads a
+ * bootstrap into the GP scratch pages and releases GPRST; the DSP's boot ROM
+ * copies the first 0x800 words of scratch into PRAM and runs it, and that
+ * program loads dsstdfx.bin (reverb, I3DL2, chorus...) the same way. Each
+ * 32-sample frame the VP's 32 mixbins go into the GP mix buffer at
+ * X:0x1400 and the GP runs until it idles. dsstdfx reads the mixbins and sums
+ * its effect returns (reverb, I3DL2, crosstalk) into output bins at X:0xC00;
+ * the speaker output is the dry speaker bins 0..5 plus those returns, at six
+ * channels so 5.1 output still works. (xemu aliases 0xC00 onto the mix
+ * buffer and reads 0x1400 back: there the scale-up filter stage doubled the
+ * dry front pair, 6 dB hot and clipping.)
+ * The EP runs once per 8 frames as on hardware; its output FIFO is sunk.
+ *
+ * RECOMP_FIX_APU_DSP=0 goes back to the passthrough below (no effects).
+ * A GP that never idles within the cycle cap for a run of frames is taken
+ * to be wedged, and the frame falls back to the passthrough for good. */
+
+extern int xbox_RecompFix(const char *name);   /* kernel_bridge.c */
+
+#define GP_FRAME_CYCLE_CAP   400000   /* ~4x what a 160 MHz GP has per frame */
+#define EP_FRAME_CYCLE_CAP   1600000  /* the EP runs one 256-sample period */
+#define GP_WEDGED_FRAMES     256
+
+/* The speaker bins of dsstdfx's effect output (reverb, I3DL2, crosstalk),
+ * plus the temporaries after them (bins 6..9) that it also sums into. */
+#define GP_FX_OUT_BASE       0xC00
+#define GP_FX_OUT_WORDS      (10 * NUM_SAMPLES_PER_FRAME)
+
+static int s_dsp_emulate = -1;       /* RECOMP_FIX_APU_DSP, read at init */
+static int s_dsp_failed;             /* the GP wedged: passthrough for good */
+static int s_gp_over_cap;            /* consecutive frames the GP hit the cap */
+static int s_gp_booted;              /* the GP has been released from reset */
+/* RECOMP_APU_EP=1 runs the EP too. Off by default: the host plays the GP's
+ * output and the EP's FIFO0 is sunk anyway, and Obi-Wan's EP image (the
+ * AC3 encoder) never idles here - it reads tables past the EP scratch SGE
+ * table (offset 0x30000, 20 pages mapped) and spins to the cycle cap every
+ * period, which doubled the frame time past the 667 us budget. */
+static int s_ep_run;
+static int s_dsp_levels;              /* RECOMP_APU_DSP_LEVELS=1 */
+
+static int dsp_live(void)
+{
+    return s_dsp_emulate > 0 && !s_dsp_failed;
+}
+
+static void dsp_fail(const char *why)
+{
+    if (s_dsp_failed)
+        return;
+    s_dsp_failed = 1;
+    fprintf(stderr, "[APU] DSP emulation off: %s; back to the passthrough"
+                    " mix (no effects)\n", why);
+}
+
+/* Guest scatter-gather: an SGE table of 8-byte entries, the physical page
+ * in the first dword (xemu's scatter_gather_rw). Pages are translated one
+ * at a time through mcpx_apu_phys, so a list that mixes heap and window
+ * pages reads each from where it really lives. */
+static void scatter_gather_rw(const char *who, uint32_t sge_base,
+                              uint32_t max_sge, uint8_t *ptr, uint32_t addr,
+                              size_t len, bool dir)
+{
+    uint32_t page_entry = addr / TARGET_PAGE_SIZE;
+    uint32_t offset_in_page = addr % TARGET_PAGE_SIZE;
+    size_t bytes_to_copy = TARGET_PAGE_SIZE - offset_in_page;
+
+    while (len > 0) {
+        uint32_t prd;
+        uint8_t *host;
+
+        if (!sge_base || page_entry > max_sge) {
+            static int shown;
+            if (shown++ < 4)
+                fprintf(stderr, "[APU] DSP %s DMA %s past its SGE table"
+                                " (entry %u, max %u, table 0x%08X, addr 0x%X"
+                                " len %u): dropped\n", who,
+                        dir ? "write" : "read", page_entry, max_sge,
+                        sge_base, addr, (unsigned)len);
+            if (!dir)
+                memset(ptr, 0, len);
+            return;
+        }
+        prd = *(const uint32_t *)mcpx_apu_phys(sge_base + page_entry * 8);
+        if (bytes_to_copy > len)
+            bytes_to_copy = len;
+        host = mcpx_apu_phys(prd + offset_in_page);
+        if (dir)
+            memcpy(host, ptr, bytes_to_copy);
+        else
+            memcpy(ptr, host, bytes_to_copy);
+
+        ptr += bytes_to_copy;
+        len -= bytes_to_copy;
+        page_entry++;
+        bytes_to_copy = TARGET_PAGE_SIZE;
+        offset_in_page = 0;
+    }
+}
+
+static void gp_scratch_rw(void *opaque, uint8_t *ptr, uint32_t addr,
+                          size_t len, bool dir)
+{
+    MCPXAPUState *d = opaque;
+    scatter_gather_rw("GP scratch", d->regs[NV_PAPU_GPSADDR], d->regs[NV_PAPU_GPSMAXSGE],
+                      ptr, addr, len, dir);
+}
+
+static void ep_scratch_rw(void *opaque, uint8_t *ptr, uint32_t addr,
+                          size_t len, bool dir)
+{
+    MCPXAPUState *d = opaque;
+    scatter_gather_rw("EP scratch", d->regs[NV_PAPU_EPSADDR], d->regs[NV_PAPU_EPSMAXSGE],
+                      ptr, addr, len, dir);
+}
+
+static uint32_t circular_rw(const char *who, uint32_t sge_base, uint32_t max_sge,
+                            uint8_t *ptr, uint32_t base, uint32_t end,
+                            uint32_t cur, size_t len, bool dir)
+{
+    while (len > 0) {
+        size_t bytes_to_copy = end - cur;
+        if (bytes_to_copy > len)
+            bytes_to_copy = len;
+        scatter_gather_rw(who, sge_base, max_sge, ptr, cur, bytes_to_copy, dir);
+        ptr += bytes_to_copy;
+        len -= bytes_to_copy;
+        cur += (uint32_t)bytes_to_copy;
+        if (cur >= end)
+            cur = base;
+    }
+    return cur;
+}
+
+/* One FIFO transfer. A FIFO the title has not set up (end <= base) is
+ * skipped rather than spun on: xemu asserts there. */
+static void fifo_rw(MCPXAPUState *d, uint32_t sge, uint32_t maxsge,
+                    uint32_t base_reg, uint32_t end_reg, uint32_t cur_reg,
+                    uint8_t *ptr, size_t len, bool dir, int wrap_cur)
+{
+    uint32_t base = GET_MASK(d->regs[base_reg], NV_PAPU_GPOFBASE0_VALUE);
+    uint32_t end = GET_MASK(d->regs[end_reg], NV_PAPU_GPOFEND0_VALUE);
+    uint32_t cur = GET_MASK(d->regs[cur_reg], NV_PAPU_GPOFCUR0_VALUE);
+
+    if (end <= base) {
+        if (!dir)
+            memset(ptr, 0, len);
+        return;
+    }
+    if (cur >= end)
+        cur = wrap_cur ? base + (cur - base) % (end - base) : base;
+    if (cur < base)
+        cur = base;
+    cur = circular_rw("FIFO", sge, maxsge, ptr, base, end, cur, len, dir);
+    SET_MASK(d->regs[cur_reg], NV_PAPU_GPOFCUR0_VALUE, cur);
+}
+
+static void gp_fifo_rw(void *opaque, uint8_t *ptr, unsigned int index,
+                       size_t len, bool dir)
+{
+    MCPXAPUState *d = opaque;
+    if (dir) {
+        if (index >= GP_OUTPUT_FIFO_COUNT)
+            return;
+        fifo_rw(d, d->regs[NV_PAPU_GPFADDR], d->regs[NV_PAPU_GPFMAXSGE],
+                NV_PAPU_GPOFBASE0 + 0x10 * index, NV_PAPU_GPOFEND0 + 0x10 * index,
+                NV_PAPU_GPOFCUR0 + 0x10 * index, ptr, len, dir, 0);
+    } else {
+        if (index >= GP_INPUT_FIFO_COUNT) {
+            memset(ptr, 0, len);
+            return;
+        }
+        fifo_rw(d, d->regs[NV_PAPU_GPFADDR], d->regs[NV_PAPU_GPFMAXSGE],
+                NV_PAPU_GPIFBASE0 + 0x10 * index, NV_PAPU_GPIFEND0 + 0x10 * index,
+                NV_PAPU_GPIFCUR0 + 0x10 * index, ptr, len, dir, 0);
+    }
+}
+
+static void ep_fifo_rw(void *opaque, uint8_t *ptr, unsigned int index,
+                       size_t len, bool dir)
+{
+    static const uint8_t silence[256 * 2 * 2];
+    MCPXAPUState *d = opaque;
+    if (dir) {
+        if (index >= EP_OUTPUT_FIFO_COUNT)
+            return;
+        /* FIFO 0 is the AC97 PCM stream. The host plays the GP's output,
+         * so the EP's is sunk and silence goes to the guest, as in xemu. */
+        if (index == 0 && len <= sizeof silence)
+            ptr = (uint8_t *)silence;
+        fifo_rw(d, d->regs[NV_PAPU_EPFADDR], d->regs[NV_PAPU_EPFMAXSGE],
+                NV_PAPU_EPOFBASE0 + 0x10 * index, NV_PAPU_EPOFEND0 + 0x10 * index,
+                NV_PAPU_EPOFCUR0 + 0x10 * index, ptr, len, dir, 1);
+    } else {
+        if (index >= EP_INPUT_FIFO_COUNT) {
+            memset(ptr, 0, len);
+            return;
+        }
+        fifo_rw(d, d->regs[NV_PAPU_EPFADDR], d->regs[NV_PAPU_EPFMAXSGE],
+                NV_PAPU_EPIFBASE0 + 0x10 * index, NV_PAPU_EPIFEND0 + 0x10 * index,
+                NV_PAPU_EPIFCUR0 + 0x10 * index, ptr, len, dir, 1);
+    }
+}
+
+static int proc_running(uint32_t rst)
+{
+    return (rst & NV_PAPU_GPRST_GPRST) && (rst & NV_PAPU_GPRST_GPDSPRST);
+}
+
+static void proc_rst_write(DSPState *dsp, uint32_t oldval, uint32_t val)
+{
+    if (!proc_running(val))
+        dsp_reset(dsp);
+    else if (!proc_running(oldval))
+        dsp_bootstrap(dsp);
+}
+
 void mcpx_apu_dsp_init(MCPXAPUState *d)
 {
     /* The doorbell ack's state is file-static, so it outlives an instance:
@@ -191,38 +438,142 @@ void mcpx_apu_dsp_init(MCPXAPUState *d)
     s_dsp_ack_auto = 0;
     s_dsp_ack_auto_page = 0;
     s_gp_in_reset = 0;
+    s_dsp_failed = 0;
+    s_gp_over_cap = 0;
+    s_gp_booted = 0;
+    s_dsp_emulate = xbox_RecompFix("APU_DSP") ? 1 : 0;
+    {
+        const char *ep = getenv("RECOMP_APU_EP");
+        s_ep_run = ep && ep[0] == '1';
+        s_dsp_levels = getenv("RECOMP_APU_DSP_LEVELS") != NULL;
+    }
 
-    /* Allocate minimal DSP state for GP and EP.
-     * We need these to exist so reset doesn't crash,
-     * but they won't actually run DSP programs. */
-    d->gp.dsp = (DSPState *)calloc(1, sizeof(DSPState));
-    d->ep.dsp = (DSPState *)calloc(1, sizeof(DSPState));
+    d->gp.dsp = dsp_init(d, gp_scratch_rw, gp_fifo_rw, true);
+    d->ep.dsp = dsp_init(d, ep_scratch_rw, ep_fifo_rw, false);
+    if (d->gp.dsp) {
+        dsp_set_halt_requested(d->gp.dsp, false);
+        dsp_set_cycle_count(d->gp.dsp, 0);
+    }
+    if (d->ep.dsp) {
+        dsp_set_halt_requested(d->ep.dsp, false);
+        dsp_set_cycle_count(d->ep.dsp, 0);
+    }
+    d->gp.realtime = s_dsp_emulate > 0;
+    d->ep.realtime = s_dsp_emulate > 0;
 
-    if (d->gp.dsp) d->gp.dsp->is_gp = true;
-    if (d->ep.dsp) d->ep.dsp->is_gp = false;
-
-    d->gp.realtime = false;
-    d->ep.realtime = false;
-
-    fprintf(stderr, "[APU] DSP GP/EP initialized (STUBBED - passthrough mode)\n");
+    fprintf(stderr, "[APU] DSP GP/EP: %s\n", s_dsp_emulate > 0
+            ? (s_ep_run ? "DSP56300 emulation, GP and EP (RECOMP_FIX_APU_DSP=0"
+                          " for the passthrough)"
+                        : "DSP56300 emulation, GP (effects on; EP held,"
+                          " RECOMP_APU_EP=1 runs it; RECOMP_FIX_APU_DSP=0 for"
+                          " the passthrough)")
+            : "passthrough (RECOMP_FIX_APU_DSP=0)");
 }
 
-/* Called after the frame thread is joined. Only mcpx_apu_reset_locked
- * (currently uncalled) reads this state, and it would run on that thread.
- * Safe to call twice. */
+/* Called after the frame thread is joined. Safe to call twice. */
 void mcpx_apu_dsp_finalize(MCPXAPUState *d)
 {
-    free(d->gp.dsp);
-    free(d->ep.dsp);
+    if (d->gp.dsp)
+        dsp_destroy(d->gp.dsp);
+    if (d->ep.dsp)
+        dsp_destroy(d->ep.dsp);
     d->gp.dsp = NULL;
     d->ep.dsp = NULL;
 }
 
+/* For the lifecycle test's leak bound: DSPState is opaque outside this file. */
+size_t mcpx_apu_dsp_state_size(void)
+{
+    return sizeof(DSPState);
+}
+
+void mcpx_apu_dsp_invalidate(MCPXAPUState *d)
+{
+    if (d->gp.dsp)
+        dsp_invalidate_opcache(d->gp.dsp);
+    if (d->ep.dsp)
+        dsp_invalidate_opcache(d->ep.dsp);
+}
+
 void mcpx_apu_update_dsp_preference(MCPXAPUState *d)
 {
-    /* In the real xemu, this reads settings to decide whether
-     * GP/EP should run in realtime or cached mode. We ignore it. */
     (void)d;
+}
+
+/* GP (0x30000) and EP (0x50000) MMIO windows: the DSP memories, GPRST and
+ * EPRST, and plain registers for the rest (xemu's gp_read/gp_write). */
+uint32_t mcpx_apu_dsp_mmio_read(MCPXAPUState *d, int ep, uint32_t addr)
+{
+    uint32_t r;
+    DSPState *dsp = ep ? d->ep.dsp : d->gp.dsp;
+
+    addr &= 0xFFFC;
+    if (!dsp)
+        return 0;
+    qemu_mutex_lock(&d->lock);
+    if (!ep && addr < NV_PAPU_GPXMEM + 0x1000 * 4)
+        r = dsp_read_memory(dsp, 'X', (addr - NV_PAPU_GPXMEM) / 4);
+    else if (!ep && addr >= NV_PAPU_GPMIXBUF && addr < NV_PAPU_GPMIXBUF + 0x400 * 4)
+        r = dsp_read_memory(dsp, 'X', GP_DSP_MIXBUF_BASE + (addr - NV_PAPU_GPMIXBUF) / 4);
+    else if (!ep && addr >= NV_PAPU_GPYMEM && addr < NV_PAPU_GPYMEM + 0x800 * 4)
+        r = dsp_read_memory(dsp, 'Y', (addr - NV_PAPU_GPYMEM) / 4);
+    else if (!ep && addr >= NV_PAPU_GPPMEM && addr < NV_PAPU_GPPMEM + 0x1000 * 4)
+        r = dsp_read_memory(dsp, 'P', (addr - NV_PAPU_GPPMEM) / 4);
+    else if (ep && addr < NV_PAPU_EPXMEM + 0xC00 * 4)
+        r = dsp_read_memory(dsp, 'X', (addr - NV_PAPU_EPXMEM) / 4);
+    else if (ep && addr >= NV_PAPU_EPYMEM && addr < NV_PAPU_EPYMEM + 0x100 * 4)
+        r = dsp_read_memory(dsp, 'Y', (addr - NV_PAPU_EPYMEM) / 4);
+    else if (ep && addr >= NV_PAPU_EPPMEM && addr < NV_PAPU_EPPMEM + 0x1000 * 4)
+        r = dsp_read_memory(dsp, 'P', (addr - NV_PAPU_EPPMEM) / 4);
+    else
+        r = ep ? d->ep.regs[addr] : d->gp.regs[addr];
+    qemu_mutex_unlock(&d->lock);
+    return r;
+}
+
+void mcpx_apu_dsp_mmio_write(MCPXAPUState *d, int ep, uint32_t addr,
+                             uint32_t val)
+{
+    DSPState *dsp = ep ? d->ep.dsp : d->gp.dsp;
+
+    addr &= 0xFFFC;
+    if (!ep && addr == NV_PAPU_GPRST)
+        mcpx_apu_dsp_gprst_write(val);     /* the ack's view of the GP */
+    if (!dsp)
+        return;
+    qemu_mutex_lock(&d->lock);
+    if (!ep && addr < NV_PAPU_GPXMEM + 0x1000 * 4)
+        dsp_write_memory(dsp, 'X', (addr - NV_PAPU_GPXMEM) / 4, val & 0xFFFFFF);
+    else if (!ep && addr >= NV_PAPU_GPMIXBUF && addr < NV_PAPU_GPMIXBUF + 0x400 * 4)
+        dsp_write_memory(dsp, 'X', GP_DSP_MIXBUF_BASE + (addr - NV_PAPU_GPMIXBUF) / 4,
+                         val & 0xFFFFFF);
+    else if (!ep && addr >= NV_PAPU_GPYMEM && addr < NV_PAPU_GPYMEM + 0x800 * 4)
+        dsp_write_memory(dsp, 'Y', (addr - NV_PAPU_GPYMEM) / 4, val & 0xFFFFFF);
+    else if (!ep && addr >= NV_PAPU_GPPMEM && addr < NV_PAPU_GPPMEM + 0x1000 * 4)
+        dsp_write_memory(dsp, 'P', (addr - NV_PAPU_GPPMEM) / 4, val & 0xFFFFFF);
+    else if (ep && addr < NV_PAPU_EPXMEM + 0xC00 * 4)
+        dsp_write_memory(dsp, 'X', (addr - NV_PAPU_EPXMEM) / 4, val & 0xFFFFFF);
+    else if (ep && addr >= NV_PAPU_EPYMEM && addr < NV_PAPU_EPYMEM + 0x100 * 4)
+        dsp_write_memory(dsp, 'Y', (addr - NV_PAPU_EPYMEM) / 4, val & 0xFFFFFF);
+    else if (ep && addr >= NV_PAPU_EPPMEM && addr < NV_PAPU_EPPMEM + 0x1000 * 4)
+        dsp_write_memory(dsp, 'P', (addr - NV_PAPU_EPPMEM) / 4, val & 0xFFFFFF);
+    else if (!ep && addr == NV_PAPU_GPRST) {
+        proc_rst_write(dsp, d->gp.regs[NV_PAPU_GPRST], val);
+        d->gp.regs[NV_PAPU_GPRST] = val;
+        if (proc_running(val) && !s_gp_booted) {
+            s_gp_booted = 1;
+            fprintf(stderr, "[APU] GP bootstrapped from scratch (GPSADDR"
+                            " 0x%08X)\n", d->regs[NV_PAPU_GPSADDR]);
+        }
+    } else if (ep && addr == NV_PAPU_EPRST) {
+        proc_rst_write(dsp, d->ep.regs[NV_PAPU_EPRST], val);
+        d->ep.regs[NV_PAPU_EPRST] = val;
+        d->ep_frame_div = 0;
+    } else if (ep)
+        d->ep.regs[addr] = val;
+    else
+        d->gp.regs[addr] = val;
+    qemu_mutex_unlock(&d->lock);
 }
 
 static int16_t pcm16(float sample)
@@ -232,33 +583,158 @@ static int16_t pcm16(float sample)
     return (int16_t)(sample * 32767.0f);
 }
 
+/* The VP mix straight to the device, no GP: the speaker bins, the XTLK
+ * pairs folded into front/back, and the effect sends quietly. */
+static void dsp_passthrough(MCPXAPUState *d,
+                            float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME],
+                            int off)
+{
+    int all = mcpx_apu_mixdown_all();
+
+    for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
+        int16_t *dst = d->monitor.frame_buf[off + i];
+        float effects = 0.0f;
+        if (all) {
+            for (int b = 10; b < NUM_MIXBINS; ++b)
+                effects += mixbins[b][i];
+            effects *= 0.25f;
+        }
+        dst[0] = pcm16(mixbins[0][i] + (all ? mixbins[6][i] + effects : 0));
+        dst[1] = pcm16(mixbins[1][i] + (all ? mixbins[7][i] + effects : 0));
+        dst[2] = all ? pcm16(mixbins[2][i]) : 0;
+        dst[3] = all ? pcm16(mixbins[3][i]) : 0;
+        dst[4] = all ? pcm16(mixbins[4][i] + mixbins[8][i]) : 0;
+        dst[5] = all ? pcm16(mixbins[5][i] + mixbins[9][i]) : 0;
+    }
+}
+
+/* Run a core until its program idles (writes the halt request), bounded.
+ * Returns the cycles it took, or cap when it did not idle. */
+static uint32_t dsp_run_frame(DSPState *dsp, uint32_t cap)
+{
+    dsp_start_frame(dsp);
+    dsp_set_halt_requested(dsp, false);
+    dsp_set_cycle_count(dsp, 0);
+    do {
+        dsp_run(dsp, 1000);
+    } while (!dsp_get_halt_requested(dsp) && dsp_get_cycle_count(dsp) < cap);
+    return dsp_get_halt_requested(dsp) ? dsp_get_cycle_count(dsp) : cap;
+}
+
 void mcpx_apu_dsp_frame(MCPXAPUState *d,
                          float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
 {
+    static int64_t stat_t0;
+    static uint64_t stat_gp_cycles, stat_ep_cycles, stat_us;
+    static unsigned stat_frames, stat_reports, stat_slow;
+    static double lvl_in[NUM_MIXBINS], lvl_out[6];
     int off = (d->ep_frame_div % 8) * NUM_SAMPLES_PER_FRAME;
-    int all = mcpx_apu_mixdown_all();
-
-    if (d->monitor.point != MCPX_APU_DEBUG_MON_VP) {
-        for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-            int16_t *dst = d->monitor.frame_buf[off + i];
-            /* Xbox speaker bins and WAVEFORMATEXTENSIBLE use FL, FR, FC,
-             * LFE, BL, BR. Route the XTLK pairs into front/back and retain
-             * effect sends quietly while the GP remains a stub. */
-            float effects = 0.0f;
-            if (all) {
-                for (int b = 10; b < NUM_MIXBINS; ++b)
-                    effects += mixbins[b][i];
-                effects *= 0.25f;
-            }
-            dst[0] = pcm16(mixbins[0][i] + (all ? mixbins[6][i] + effects : 0));
-            dst[1] = pcm16(mixbins[1][i] + (all ? mixbins[7][i] + effects : 0));
-            dst[2] = all ? pcm16(mixbins[2][i]) : 0;
-            dst[3] = all ? pcm16(mixbins[3][i]) : 0;
-            dst[4] = all ? pcm16(mixbins[4][i] + mixbins[8][i]) : 0;
-            dst[5] = all ? pcm16(mixbins[5][i] + mixbins[9][i]) : 0;
-        }
-    }
+    int gp_ran = 0;
 
     g_dbg.gp.cycles = 0;
     g_dbg.ep.cycles = 0;
+
+    if (dsp_live() && d->gp.dsp && proc_running(d->gp.regs[NV_PAPU_GPRST])) {
+        int64_t t0 = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
+        uint32_t cyc;
+
+        for (int bin = 0; bin < NUM_MIXBINS; bin++) {
+            uint32_t base = GP_DSP_MIXBUF_BASE + bin * NUM_SAMPLES_PER_FRAME;
+            for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
+                dsp_write_memory(d->gp.dsp, 'X', base + i,
+                                 float_to_24b(mixbins[bin][i]));
+                if (s_dsp_levels)
+                    lvl_in[bin] += (double)mixbins[bin][i] * mixbins[bin][i];
+            }
+        }
+
+        /* dsstdfx sums every effect return into its output bins at
+         * X:0xC00 (bin b at 0xC00 + 32 b), partly in scale-up mode, and
+         * never clears them: they start each frame empty. */
+        for (uint32_t a = 0; a < GP_FX_OUT_WORDS; a++)
+            dsp_write_memory(d->gp.dsp, 'X', GP_FX_OUT_BASE + a, 0);
+
+        cyc = dsp_run_frame(d->gp.dsp, GP_FRAME_CYCLE_CAP);
+        g_dbg.gp.cycles = cyc;
+        stat_gp_cycles += cyc;
+        if (cyc >= GP_FRAME_CYCLE_CAP) {
+            if (++s_gp_over_cap >= GP_WEDGED_FRAMES)
+                dsp_fail("the GP program stopped idling at the end of"
+                         " its frame");
+        } else {
+            s_gp_over_cap = 0;
+        }
+
+        if (!s_dsp_failed) {
+            gp_ran = 1;
+            for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
+                int16_t *dst = d->monitor.frame_buf[off + i];
+                for (int c = 0; c < 6; c++) {
+                    uint32_t v = dsp_read_memory(d->gp.dsp, 'X',
+                        GP_FX_OUT_BASE + c * NUM_SAMPLES_PER_FRAME + i);
+                    int32_t wet = (int32_t)(v << 8) >> 8;
+                    dst[c] = pcm16(mixbins[c][i] + int24_to_float(wet));
+                    if (s_dsp_levels)
+                        lvl_out[c] += ((double)dst[c] / 32768.0) * (dst[c] / 32768.0);
+                }
+            }
+        }
+
+        if (s_ep_run && d->ep.dsp && proc_running(d->ep.regs[NV_PAPU_EPRST]) &&
+            d->ep_frame_div % 8 == 0) {
+            uint32_t ec = dsp_run_frame(d->ep.dsp, EP_FRAME_CYCLE_CAP);
+            g_dbg.ep.cycles = ec;
+            stat_ep_cycles += ec;
+        }
+
+        stat_us += (uint64_t)(qemu_clock_get_us(QEMU_CLOCK_REALTIME) - t0);
+        stat_frames++;
+        if (!stat_t0)
+            stat_t0 = t0;
+        if (t0 - stat_t0 >= 10000000) {
+            double us = (double)stat_us / stat_frames;
+            if (stat_reports < 30) {
+                stat_reports++;
+                fprintf(stderr, "[APU] DSP: %u frames in %.1f s, GP %llu cycles"
+                                "/frame, EP %llu cycles/period, host %.1f us/frame"
+                                " (budget 667)\n",
+                        stat_frames, (t0 - stat_t0) / 1e6,
+                        (unsigned long long)(stat_gp_cycles / stat_frames),
+                        (unsigned long long)(stat_ep_cycles * 8 / stat_frames),
+                        us);
+                /* RMS per mixbin in and per speaker out, full scale 1. */
+                if (s_dsp_levels) {
+                    double n = (double)stat_frames * NUM_SAMPLES_PER_FRAME;
+                    char line[1024];
+                    int len = 0;
+                    for (int b = 0; b < NUM_MIXBINS; b++)
+                        len += snprintf(line + len, sizeof(line) - len,
+                                        " %d:%.4f", b, sqrt(lvl_in[b] / n));
+                    fprintf(stderr, "[APU] DSP levels in:%s\n", line);
+                    len = 0;
+                    for (int c = 0; c < 6; c++)
+                        len += snprintf(line + len, sizeof(line) - len,
+                                        " %d:%.4f", c, sqrt(lvl_out[c] / n));
+                    fprintf(stderr, "[APU] DSP levels out:%s\n", line);
+                }
+            }
+            memset(lvl_in, 0, sizeof(lvl_in));
+            memset(lvl_out, 0, sizeof(lvl_out));
+            /* A frame is 667 us of audio. Past 600 on average the device
+             * starves (the frame thread also runs the VP), so a CPU too
+             * slow for the interpreter gets the passthrough instead. Two
+             * windows in a row: one busy spell elsewhere on the machine
+             * should not take the effects away for the whole session. */
+            stat_slow = us > 600.0 ? stat_slow + 1 : 0;
+            if (stat_slow >= 2)
+                dsp_fail("too slow for real time on this CPU (over 600 us"
+                         " a frame for 20 s)");
+            stat_t0 = t0;
+            stat_gp_cycles = stat_ep_cycles = stat_us = 0;
+            stat_frames = 0;
+        }
+    }
+
+    if (!gp_ran && d->monitor.point != MCPX_APU_DEBUG_MON_VP)
+        dsp_passthrough(d, mixbins, off);
 }

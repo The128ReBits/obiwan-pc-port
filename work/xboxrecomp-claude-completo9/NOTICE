@@ -54,6 +54,31 @@ LGPL-2.1-or-later — extracted from xemu
   satisfies that.
 
 
+GPL-2.0-or-later — MCPX DSP56300 cores, from xemu (via Hatari / ARAnyM)
+------------------------------------------------------------------------
+
+  https://github.com/xemu-project/xemu  (hw/xbox/mcpx/apu/dsp)
+
+  Files: src/apu/dsp/dsp.c, dsp.h, dsp_c.c, dsp_dma.c, dsp_dma.h,
+  dsp_dma_regs.h, dsp_internal.h, debug.h, interp/dsp_cpu.c, dsp_cpu.h,
+  dsp_cpu_regs.h, dsp_emu.c.inc, dsp_dis.c.inc
+                          (c) 2015 espes; 2020-2025 Matt Borgerson;
+                          2001-2008 ARAnyM developer team;
+                          2008 Thomas Huth (Hatari)
+
+  Changes for this project: the JIT backend and QEMU tracing are left out
+  (dsp.c builds the C interpreter only); src/apu/dsp/shim holds the small
+  QEMU stand-ins those files include. src/apu/apu_dsp.c's GP/EP glue
+  follows xemu's dsp/gp_ep.c (LGPL-2.1-or-later, listed above).
+
+  Licensed under the GNU General Public License, version 2 or (at your
+  option) any later version: https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
+  Unlike the LGPL files above, the GPL covers a binary that links these
+  files as a whole, so a build that includes the APU (every obiwan_recomp
+  build) is distributed under the GPL, with its source. The Obi-Wan port
+  that ships this engine is GPL-3.0, which GPL-2.0-or-later allows.
+
+
 Derived algorithms — credited, independently implemented
 --------------------------------------------------------
 

@@ -2,8 +2,28 @@
 # Extracted from xemu (https://github.com/xemu-project/xemu)
 #
 # Voice Processor (VP): ADPCM/PCM decode, sample mixing, envelopes, filters
-# Global Processor (GP): Stub - effects bypass
-# Encode Processor (EP): Stub - direct mixbin passthrough
+# Global Processor (GP) / Encode Processor (EP): xemu's DSP56300 interpreter
+#   (dsp/, from Hatari, GPL-2.0-or-later), with the old passthrough as fallback
+
+# xemu's MCPX DSP56300 cores. Built apart so only these sources see the
+# small QEMU stand-ins under dsp/shim.
+add_library(xbox_apu_dsp STATIC
+    dsp/dsp.c
+    dsp/dsp_c.c
+    dsp/dsp_dma.c
+    dsp/interp/dsp_cpu.c
+)
+target_include_directories(xbox_apu_dsp PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/dsp/shim
+    ${CMAKE_CURRENT_SOURCE_DIR}/dsp
+)
+if(MSVC)
+    # /Ob2: the interpreter lives on small helpers; RelWithDebInfo's /Ob1
+    # leaves them as calls.
+    target_compile_options(xbox_apu_dsp PRIVATE /W3 /wd4244 /wd4146 /wd4267
+        /wd4018 /wd4996 $<$<CONFIG:RelWithDebInfo>:/Ob2>)
+    target_compile_definitions(xbox_apu_dsp PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
 
 add_library(xbox_apu STATIC
     apu_core.c
@@ -41,10 +61,10 @@ if(WIN32)
     # target, so the archive was built and never pulled in, and the first
     # target to actually call into the APU failed at link with an undefined
     # XAudio2Create rather than at build time here.
-    target_link_libraries(xbox_apu PRIVATE platform kernel32 winmm xaudio2_8 ole32)
+    target_link_libraries(xbox_apu PRIVATE xbox_apu_dsp platform kernel32 winmm xaudio2_8 ole32)
 else()
     # POSIX (macOS, Linux): platform layer (Win32 primitives on POSIX),
     # SDL2 for the audio device (apu_sdl2.c) and libm
     find_package(SDL2 REQUIRED)
-    target_link_libraries(xbox_apu PRIVATE platform SDL2::SDL2 m)
+    target_link_libraries(xbox_apu PRIVATE xbox_apu_dsp platform SDL2::SDL2 m)
 endif()

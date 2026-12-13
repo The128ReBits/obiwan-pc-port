@@ -1438,14 +1438,7 @@ static void mcpx_apu_reset_locked(MCPXAPUState *d)
     memset(d->regs, 0, sizeof(d->regs));
     mcpx_apu_vp_reset(d);
 
-    if (d->gp.dsp) {
-        memset((void *)d->gp.dsp->core.pram_opcache, 0,
-               sizeof(d->gp.dsp->core.pram_opcache));
-    }
-    if (d->ep.dsp) {
-        memset((void *)d->ep.dsp->core.pram_opcache, 0,
-               sizeof(d->ep.dsp->core.pram_opcache));
-    }
+    mcpx_apu_dsp_invalidate(d);
     d->set_irq = false;
 }
 
@@ -1595,11 +1588,15 @@ void mcpx_apu_dispatch_mmio(MCPXAPUState *d, hwaddr addr, uint64_t val,
         if (is_write) {
             mcpx_apu_write(d, addr, val, size);
         }
-    } else if (addr == 0x30000 + NV_PAPU_GPRST) {
-        if (is_write)
-            mcpx_apu_dsp_gprst_write((uint32_t)val);
+    } else if (addr >= 0x30000 && addr < 0x40000) {
+        if (is_write)                       /* GP: DSP memories, GPRST */
+            mcpx_apu_dsp_mmio_write(d, 0, (uint32_t)(addr - 0x30000),
+                                    (uint32_t)val);
+    } else if (addr >= 0x50000 && addr < 0x60000) {
+        if (is_write)                       /* EP: DSP memories, EPRST */
+            mcpx_apu_dsp_mmio_write(d, 1, (uint32_t)(addr - 0x50000),
+                                    (uint32_t)val);
     }
-    /* The rest of the GP (0x30000) and EP (0x50000) regions is ignored */
 }
 
 /* ============================================================
@@ -1614,6 +1611,10 @@ uint64_t mcpx_apu_mmio_read(MCPXAPUState *d, uint64_t addr, unsigned int size)
         return mcpx_apu_vp_read(d, addr - 0x20000, size);
     } else if (addr < 0x20000) {
         return mcpx_apu_read(d, (hwaddr)addr, size);
+    } else if (addr >= 0x30000 && addr < 0x40000) {
+        return mcpx_apu_dsp_mmio_read(d, 0, (uint32_t)(addr - 0x30000));
+    } else if (addr >= 0x50000 && addr < 0x60000) {
+        return mcpx_apu_dsp_mmio_read(d, 1, (uint32_t)(addr - 0x50000));
     }
     return 0;
 }

@@ -10,7 +10,12 @@
  * no image and no contiguous allocation above page 0, mcpx_apu_phys resolves
  * a low physical address to the buffer + address. The frame thread idles
  * after init (pause_requested) until something resumes it, so the test polls
- * the doorbell itself. */
+ * the doorbell itself.
+ *
+ * The gate and config cases run with the DSP emulation off
+ * (RECOMP_FIX_APU_DSP=0), where the ack clears the doorbell on the first
+ * poll. With it on, the emulated GP takes the doorbell itself and the ack
+ * only steps in for one left standing (live_case). */
 #include "apu_state.h"
 #include "apu.h"
 #include "apu_xaudio2.h"
@@ -19,6 +24,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#  include <windows.h>
+#  define sleep_ms(ms) Sleep(ms)
+#else
+#  include <unistd.h>
+#  define sleep_ms(ms) usleep((ms) * 1000)
+#endif
 
 #if defined(__APPLE__)
 #  include <malloc/malloc.h>
@@ -67,6 +79,15 @@ static void set_ack_env(const char *v)
     _putenv_s("RECOMP_APU_DSP_ACK", v);
 #else
     setenv("RECOMP_APU_DSP_ACK", v, 1);
+#endif
+}
+
+static void set_dsp_env(const char *v)
+{
+#ifdef _WIN32
+    _putenv_s("RECOMP_FIX_APU_DSP", v);
+#else
+    setenv("RECOMP_FIX_APU_DSP", v, 1);
 #endif
 }
 
@@ -136,6 +157,27 @@ static void gate_case(uint8_t *ram)
     mcpx_apu_shutdown(d);
 }
 
+/* DSP emulation on: the GP is running but its program never takes this
+ * doorbell. The first poll leaves it to the GP; once it has stood longer
+ * than the stuck limit (250 ms), the ack clears it. */
+static void live_case(uint8_t *ram)
+{
+    MCPXAPUState *d;
+
+    set_dsp_env("1");
+    set_ack_env("auto");
+    d = bring_up(ram);
+    if (!d) { failures++; return; }
+    *dword(ram, DOORBELL) = 0x44;
+    mcpx_apu_dsp_ack_poll(d);
+    check(*dword(ram, DOORBELL) == 0x44, "DSP on: first poll leaves it to the GP");
+    sleep_ms(400);
+    mcpx_apu_dsp_ack_poll(d);
+    check(*dword(ram, DOORBELL) == 0, "DSP on: left standing 400 ms, poll clears it");
+    mcpx_apu_shutdown(d);
+    set_dsp_env("0");
+}
+
 /* The ack setting is read again by each instance. */
 static void config_case(uint8_t *ram)
 {
@@ -184,8 +226,8 @@ static void cycle_case(uint8_t *ram)
         return;
     }
     snprintf(what, sizeof what, "heap growth over %d cycles: %lld bytes (DSPState %zu)",
-             cycles - 1, now - base, sizeof(DSPState));
-    check(now - base < (long long)sizeof(DSPState), what);
+             cycles - 1, now - base, mcpx_apu_dsp_state_size());
+    check(now - base < (long long)mcpx_apu_dsp_state_size(), what);
 }
 
 /* mcpx_apu_output_channels: what the host opened, which the game is told as
@@ -217,8 +259,10 @@ int main(void)
 
     if (!ram) { fprintf(stderr, "out of memory\n"); return 2; }
     setvbuf(stdout, NULL, _IONBF, 0);
+    set_dsp_env("0");
     gate_case(ram);
     config_case(ram);
+    live_case(ram);
     cycle_case(ram);
     speakers_case(ram);
     printf("%s: %d failure(s)\n", failures ? "FAIL" : "PASS", failures);

@@ -70,6 +70,34 @@ static ULONGLONG g_xa2_underrun_logged;
 static int                     g_xa2_initialized = 0;
 static int                     g_xa2_frames_written = 0;
 
+/* (0.5.5) Output device loss: unplugging the headset, a Bluetooth device
+ * dropping or switching the default output invalidated the engine, the
+ * voice stopped consuming and the game went silent for the rest of the
+ * session. XAudio2 reports it through OnCriticalError; the frame thread
+ * rebuilds the engine on the (new) default device at its next poll. */
+static volatile LONG g_xa2_lost;
+static ULONGLONG     g_xa2_retry_at;
+static uint64_t      g_xa2_played_base;   /* SamplesPlayed of engines before */
+
+static void STDMETHODCALLTYPE xa2_cb_pass_start(IXAudio2EngineCallback *This)
+{ (void)This; }
+static void STDMETHODCALLTYPE xa2_cb_pass_end(IXAudio2EngineCallback *This)
+{ (void)This; }
+static void STDMETHODCALLTYPE xa2_cb_critical(IXAudio2EngineCallback *This,
+                                              HRESULT err)
+{
+    (void)This;
+    fprintf(stderr, "[XA2] critical error 0x%08lX (output device lost?)\n",
+            (unsigned long)err);
+    InterlockedExchange(&g_xa2_lost, 1);
+}
+static IXAudio2EngineCallbackVtbl g_xa2_cb_vtbl = {
+    xa2_cb_pass_start, xa2_cb_pass_end, xa2_cb_critical
+};
+static IXAudio2EngineCallback g_xa2_cb = { &g_xa2_cb_vtbl };
+
+static void xa2_recover_if_lost(void);
+
 int xa2_init(void)
 {
     HRESULT hr;
@@ -100,6 +128,10 @@ int xa2_init(void)
         fprintf(stderr, "[XA2] XAudio2Create failed: 0x%08lX\n", hr);
         goto fail;
     }
+    InterlockedExchange(&g_xa2_lost, 0);
+    if (FAILED(IXAudio2_RegisterForCallbacks(g_xa2, &g_xa2_cb)))
+        fprintf(stderr, "[XA2] RegisterForCallbacks failed; device loss "
+                        "will not be recovered\n");
 
     {
         /* (Claude completo-4, option) RECOMP_AUDIO_DEVICE=<endpoint id>: play
@@ -212,6 +244,7 @@ void xa2_shutdown(void)
         g_xa2_master = NULL;
     }
     if (g_xa2) {
+        IXAudio2_UnregisterForCallbacks(g_xa2, &g_xa2_cb);
         IXAudio2_Release(g_xa2);
         g_xa2 = NULL;
     }
@@ -228,6 +261,39 @@ void xa2_pause_output(int paused)
     if (!g_xa2_initialized || !g_xa2_source) return;
     if (paused) IXAudio2SourceVoice_Stop(g_xa2_source, 0, XAUDIO2_COMMIT_NOW);
     else IXAudio2SourceVoice_Start(g_xa2_source, 0, XAUDIO2_COMMIT_NOW);
+}
+
+/* Frame thread only. Rebuild a lost engine, at most every 2 s. While no
+ * device can be opened the backend reports itself inactive, so the APU
+ * paces on its timer as it does without XAudio2, and keeps retrying here. */
+static void xa2_recover_if_lost(void)
+{
+    ULONGLONG now;
+
+    if (!g_xa2_lost)
+        return;
+    now = GetTickCount64();
+    if (now < g_xa2_retry_at)
+        return;
+    g_xa2_retry_at = now + 2000;
+    if (g_xa2_initialized && g_xa2_source) {
+        XAUDIO2_VOICE_STATE state;
+        IXAudio2SourceVoice_GetState(g_xa2_source, &state, 0);
+        g_xa2_played_base += state.SamplesPlayed;
+    }
+    xa2_shutdown();
+    if (xa2_init()) {
+        fprintf(stderr, "[XA2] output rebuilt after device loss\n");
+    } else {
+        InterlockedExchange(&g_xa2_lost, 1);   /* try again later */
+        fprintf(stderr, "[XA2] no output device yet; retrying\n");
+    }
+    fflush(stderr);
+}
+
+void xa2_poll_recovery(void)
+{
+    xa2_recover_if_lost();
 }
 
 int xa2_is_active(void)
@@ -303,6 +369,7 @@ int xa2_queued_samples(void)
 {
     XAUDIO2_VOICE_STATE state;
 
+    xa2_recover_if_lost();   /* the pacer polls here even while stalled */
     if (!g_xa2_initialized || !g_xa2_source) return 0;
     IXAudio2SourceVoice_GetState(g_xa2_source, &state,
                                  XAUDIO2_VOICE_NOSAMPLESPLAYED);
@@ -338,9 +405,9 @@ uint64_t xa2_samples_played(void)
 {
     XAUDIO2_VOICE_STATE state;
 
-    if (!g_xa2_initialized || !g_xa2_source) return 0;
+    if (!g_xa2_initialized || !g_xa2_source) return g_xa2_played_base;
     IXAudio2SourceVoice_GetState(g_xa2_source, &state, 0);
-    return state.SamplesPlayed;
+    return g_xa2_played_base + state.SamplesPlayed;
 }
 
 #else /* !_WIN32: apu_sdl2.c implements the same contract over SDL2 */

@@ -72,6 +72,7 @@ static HWND g_sc_hwnd;
 static UINT g_sc_w, g_sc_h;
 static ID3D11VertexShader *g_vs, *g_vs_quad, *g_vs_present, *g_vs_blit;
 static ID3D11PixelShader *g_ps_sh_one, *g_ps_sh_dil, *g_ps_sh_ero, *g_ps_sh_fill, *g_ps_sh_down;   /* (1.9.3) shadow repair */
+static ID3D11PixelShader *g_ps_flat;   /* (0.5.5 A2) ps_main, FLATQ = nointerpolation */
 static ID3D11PixelShader *g_ps, *g_ps_clear, *g_ps_present, *g_ps_copy, *g_ps_fxaa, *g_ps_zres, *g_ps_zprobe, *g_ps_menu;
 static ID3D11PixelShader *g_ps_sres, *g_ps_sres_bit;
 static ID3D11PixelShader *g_ps_menu_left, *g_ps_menu_right;
@@ -1548,7 +1549,7 @@ static struct {
     ID3D11RasterizerState *rs;
     ID3D11ShaderResourceView *srv[4]; ID3D11SamplerState *smp[4]; int tex_ok;
     float cbvs[4]; int cbvs_ok;
-    unsigned char cbps[1168]; int cbps_ok;     /* the PS constants: 8 stages x 7 + 17 float4 */
+    unsigned char cbps[1264]; int cbps_ok;     /* the PS constants: 8 stages x 7 + 23 float4 (0.5.5 A3: +6 bump) */
     int pipe;                                  /* 1: the draw pipeline below is valid */
     ID3D11InputLayout *il; ID3D11Buffer *vb; UINT vbs, vboff;
     ID3D11VertexShader *vs; ID3D11PixelShader *ps; ID3D11Buffer *ib;
@@ -1814,6 +1815,10 @@ static D3D11_FILTER gpu_texture_filter(uint32_t reg)
  * most, 0x4003FFC0 with bias 0, gives the same sampler as before.
  * RECOMP_FIX_TEX_LOD=0: ignore both, as before. */
 static uint32_t g_smp_ctl0, g_smp_filt;
+/* (Claude, 0.5.5 report A4, 2026-12-13) RECOMP_FIX_TEX_ADDRESS_P: a volume stage's
+ * third address mode (TEX_ADDRESS bits 16-19, P / r) for the sampler's AddressW.
+ * 0 = not a volume (CLAMP, as before). Set by gpu_stages around gpu_sampler_ex. */
+static uint32_t g_smp_addrw;
 
 static ID3D11SamplerState *gpu_sampler_ex(uint32_t au, uint32_t av, D3D11_FILTER filter, int mip, uint32_t border)
 {
@@ -1840,22 +1845,23 @@ static ID3D11SamplerState *gpu_sampler_ex(uint32_t au, uint32_t av, D3D11_FILTER
             }
         }
     }
-    k[0] = ((uint64_t)au << 16) | ((uint64_t)av << 8) | (uint64_t)filter | ((uint64_t)mip << 32);
-    k[1] = au == 4 || av == 4 ? border : 0;
+    k[0] = ((uint64_t)au << 16) | ((uint64_t)av << 8) | (uint64_t)filter | ((uint64_t)mip << 32)
+         | ((uint64_t)(g_smp_addrw & 0xF) << 40);
+    k[1] = au == 4 || av == 4 || g_smp_addrw == 4 ? border : 0;
     k[2] = ((uint64_t)minl << 32) | ((uint64_t)maxl << 16) | (uint64_t)(bias & 0x1FFF);
     s = (ID3D11SamplerState *)gstate_find(&g_smp_c, k);
     if (!s) {
         D3D11_SAMPLER_DESC d;
-        D3D11_TEXTURE_ADDRESS_MODE m[2];
-        uint32_t a[2] = { au, av };
+        D3D11_TEXTURE_ADDRESS_MODE m[3];
+        uint32_t a[3] = { au, av, g_smp_addrw };
         int i;
-        for (i = 0; i < 2; i++)
+        for (i = 0; i < 3; i++)
             m[i] = a[i] == 1 ? D3D11_TEXTURE_ADDRESS_WRAP : a[i] == 2 ? D3D11_TEXTURE_ADDRESS_MIRROR
                  : a[i] == 4 ? D3D11_TEXTURE_ADDRESS_BORDER : D3D11_TEXTURE_ADDRESS_CLAMP;
         memset(&d, 0, sizeof d);
         d.Filter = filter;
         if (filter == D3D11_FILTER_MIN_MAG_MIP_LINEAR && mip && g_aniso > 1) { d.Filter = D3D11_FILTER_ANISOTROPIC; d.MaxAnisotropy = g_aniso; }
-        d.AddressU = m[0]; d.AddressV = m[1]; d.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        d.AddressU = m[0]; d.AddressV = m[1]; d.AddressW = g_smp_addrw ? m[2] : D3D11_TEXTURE_ADDRESS_CLAMP;
         gpu_sampler_border(d.BorderColor, (uint32_t)k[1]);
         d.MaxLOD = mip ? D3D11_FLOAT32_MAX : 0.0f;
         if (mip) d.MipLODBias = g_lod_bias;   /* (1.9.7) texture sharpness */
@@ -1885,10 +1891,10 @@ static void gpu_update_present_sampler(void)
 
 /* ---------------- init ---------------- */
 
-static ID3DBlob *gpu_compile(const char *entry, const char *target)
+static ID3DBlob *gpu_compile_def(const char *entry, const char *target, const D3D_SHADER_MACRO *defs)
 {
     ID3DBlob *b = NULL, *err = NULL;
-    HRESULT hr = D3DCompile(s_hlsl_src, sizeof s_hlsl_src - 1, "nv2a", NULL, NULL, entry, target,
+    HRESULT hr = D3DCompile(s_hlsl_src, sizeof s_hlsl_src - 1, "nv2a", defs, NULL, entry, target,
                             D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &err);
     if (FAILED(hr)) {
         fprintf(stderr, "  [D3D11] shader %s failed: %s\n", entry,
@@ -1899,6 +1905,7 @@ static ID3DBlob *gpu_compile(const char *entry, const char *target)
     if (err) ID3D10Blob_Release(err);
     return b;
 }
+static ID3DBlob *gpu_compile(const char *entry, const char *target) { return gpu_compile_def(entry, target, NULL); }
 
 static ID3D11Buffer *gpu_cbuf(UINT size)
 {
@@ -1965,6 +1972,14 @@ static int gpu_init(void)
     if (!(b = gpu_compile("ps_main", "ps_5_0"))) return 0;
     ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &g_ps);
     ID3D10Blob_Release(b);
+    {   /* (0.5.5 A2) RECOMP_FIX_FLAT_SHADE: ps_main with flat colours (FLATQ in
+         * struct VO); without it a flat draw falls back to g_ps (smooth). */
+        static const D3D_SHADER_MACRO flat_def[] = { { "FLATQ", "nointerpolation" }, { NULL, NULL } };
+        if (xbox_RecompFix("FLAT_SHADE") && (b = gpu_compile_def("ps_main", "ps_5_0", flat_def))) {
+            ID3D11Device_CreatePixelShader(g_dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &g_ps_flat);
+            ID3D10Blob_Release(b);
+        }
+    }
     if (!(b = gpu_compile("vs_quad", "vs_5_0"))) return 0;
     ID3D11Device_CreateVertexShader(g_dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &g_vs_quad);
     ID3D10Blob_Release(b);
@@ -2562,6 +2577,20 @@ static void gpu_apply_draw_targets(void)
     }
     sc.left = (LONG)SX(g_cur_rt, s_gpu.clip_x); sc.top = (LONG)SY(g_cur_rt, s_gpu.clip_y);
     sc.right = (LONG)SX(g_cur_rt, s_gpu.clip_x + s_gpu.clip_w); sc.bottom = (LONG)SY(g_cur_rt, s_gpu.clip_y + s_gpu.clip_h);
+    {   /* (0.5.5 A1) RECOMP_FIX_WINDOW_CLIP: the NV2A window rectangles too
+         * (nv2a_window_clip, in surface pixels like the surface clip) */
+        int wx0, wy0, wx1, wy1;
+        if (nv2a_window_clip(&wx0, &wy0, &wx1, &wy1)) {
+            LONG l = (LONG)SX(g_cur_rt, wx0), t = (LONG)SY(g_cur_rt, wy0);
+            LONG r = (LONG)SX(g_cur_rt, wx1), b = (LONG)SY(g_cur_rt, wy1);
+            if (sc.left < l) sc.left = l;
+            if (sc.top < t) sc.top = t;
+            if (sc.right > r) sc.right = r;
+            if (sc.bottom > b) sc.bottom = b;
+            if (sc.right < sc.left) sc.right = sc.left;
+            if (sc.bottom < sc.top) sc.bottom = sc.top;
+        }
+    }
     if (!g_sh.sc_ok || memcmp(&g_sh.sc, &sc, sizeof sc)) {
         ID3D11DeviceContext_RSSetScissorRects(g_ctx, 1, &sc);
         g_sh.sc = sc; g_sh.sc_ok = 1;
@@ -2755,6 +2784,7 @@ typedef struct {
     int smode[4], sflags[4], depth_format[4];
     int at_en, at_func, at_s0;
     int sdot[4], sinp[4];
+    int flat, flat_pad[3];   /* (0.5.5 A2) RECOMP_FIX_FLAT_SHADE: colours not interpolated */
 } PsKey;
 static PsKey g_pskey;
 /* (g_ps_bound: now g_sh.ps) */
@@ -3017,8 +3047,11 @@ static void gpu_bind_stages(void)
         int sdot[4];      /* per stage: dot-product normal mapping (SET_DOT_RGBMAPPING) */
         int sinp[4];      /* per stage: which earlier stage supplies the normal */
         float reflect_eye[4];
+        float bumpm[4][4];   /* (0.5.5 A3) BUMPENVMAP matrix m00 m01 m10 m11 per stage */
+        float bumps[4], bumpo[4];   /* its luminance scale and offset */
     } tail;
     char cb[sizeof st + sizeof tail];
+    _Static_assert(sizeof st + sizeof tail == sizeof g_sh.cbps, "PS cbuffer shadow size (0.5.5 A3)");
     ID3D11ShaderResourceView *srv[4] = { 0 };
     ID3D11SamplerState *smp[4] = { 0 };
     ID3D11ShaderResourceView *feedback[2] = { 0 };   /* this draw's feedback copies (FEEDBACK_REUSE) */
@@ -3065,6 +3098,13 @@ static void gpu_bind_stages(void)
     memcpy(tail.fogc, s_fogc, 16);
     tail.fogp[0] = s_3d.fog_params[0]; tail.fogp[1] = s_3d.fog_params[1];
     tail.fogp[2] = (float)s_3d.fog_mode; tail.fogp[3] = s_3d.fog_enable ? 1.0f : 0.0f;
+    {   /* (Claude, 0.5.5 report A6, 2026-12-13) RECOMP_FIX_FOG_INF_GENERIC: fogp.w = 2
+         * tells the generic ps_main to treat an infinite fog distance as the
+         * specialised PS does (#343): 0 for 0x801-0x803, 1 for the others. */
+        static int finf = -1;
+        if (finf < 0) finf = xbox_RecompFix("FOG_INF_GENERIC");
+        if (finf && s_3d.fog_enable) tail.fogp[3] = 2.0f;
+    }
     tail.atest[0] = s_3d.alpha_test; tail.atest[1] = (int)s_3d.alpha_func; tail.atest[2] = (int)s_3d.alpha_ref;
     tail.atest[3] = s_stage[0].enabled;
     g_stg_feedback = 0;
@@ -3242,9 +3282,56 @@ static void gpu_bind_stages(void)
                 }
             }
             g_smp_ctl0 = ultra ? 0 : reg[3]; g_smp_filt = reg[5];   /* (Claude completo-4) TEX_LOD */
+            if (fl & 16) {   /* (Claude, 0.5.5 report A4) RECOMP_FIX_TEX_ADDRESS_P */
+                static int fixp = -1;
+                if (fixp < 0) fixp = xbox_RecompFix("TEX_ADDRESS_P");
+                if (fixp) {
+                    static int toldp;
+                    g_smp_addrw = (reg[2] >> 16) & 0xF;
+                    if (g_smp_addrw > 5) g_smp_addrw = 3;
+                    if (toldp < 4) { toldp++; fprintf(stderr, "  [TEXADDR] volume stage %d address %08X: P mode %u\n", k, reg[2], g_smp_addrw); }
+                }
+            }
             smp[k] = gpu_sampler_ex(S->t.addr_u, S->t.addr_v, filter,
                                     !gs && ((S->mip && levels > 1) || ultra), border);
-            g_smp_ctl0 = g_smp_filt = 0;
+            g_smp_ctl0 = g_smp_filt = 0; g_smp_addrw = 0;
+        }
+        /* (Claude, 0.5.5 report A3, 2026-12-13) RECOMP_FIX_TEX_CLIPPLANE: a mode-5
+         * stage gets its four compare bits from SHADER_CLIP_PLANE_MODE (0x17F8,
+         * bits 4k..4k+3, s t r q) and the shader discards per component.
+         * RECOMP_FIX_TEX_BUMPENV: a mode 6/7 stage (1-3) on a plain 2D texture
+         * gets its matrix TEX+28/2C/30/34 (00 01 11 10, as the method orders
+         * them) and luminance scale/offset TEX+38/3C. Before, mode 5 sampled
+         * the stage and 6/7 sampled without the offset or the luminance. */
+        {
+            static int fclip = -1, fbump = -1;
+            if (fclip < 0) { fclip = xbox_RecompFix("TEX_CLIPPLANE"); fbump = xbox_RecompFix("TEX_BUMPENV"); }
+            if (fclip && S->mode == 5)
+                fl |= 0x100000 | (int)(((s_ffr[0x17F8 / 4] >> (4 * k)) & 15u) << 16);
+            if (fbump && k && (S->mode == 6 || S->mode == 7) && !(fl & (8 | 16 | 32 | 8192))) {
+                const uint32_t *b = &s_ffr[(0x1B28 + 0x40 * k) / 4];
+                memcpy(&tail.bumpm[k][0], &b[0], 4); memcpy(&tail.bumpm[k][1], &b[1], 4);
+                memcpy(&tail.bumpm[k][2], &b[3], 4); memcpy(&tail.bumpm[k][3], &b[2], 4);
+                memcpy(&tail.bumps[k], &b[4], 4); memcpy(&tail.bumpo[k], &b[5], 4);
+                fl |= 0x200000;
+            }
+            /* the stage-program inventory the report asks for: each (stage, mode,
+             * dot map, other input, format) tuple of the less common programs, once */
+            if (S->mode >= 3 && S->mode != 4) {
+                static uint32_t seen[64]; static int ns; int q;
+                uint32_t key = (S->mode << 24) | ((uint32_t)k << 20) | ((s_tex_reg[k * 0x10 + 1] >> 8) & 0xFF) << 8
+                             | (tail.sdot[k] << 4) | (uint32_t)tail.sinp[k];
+                for (q = 0; q < ns && seen[q] != key; q++) {}
+                if (q == ns && ns < 64) {
+                    seen[ns++] = key;
+                    fprintf(stderr, "  [TEXMODE] stage %d mode %u fmt %08X dot %d in %d clip %X bump %08X %08X %08X %08X l %08X %08X fl %X\n",
+                            k, S->mode, s_tex_reg[k * 0x10 + 1], tail.sdot[k], tail.sinp[k],
+                            (unsigned)((s_ffr[0x17F8 / 4] >> (4 * k)) & 15u),
+                            s_ffr[(0x1B28 + 0x40 * k) / 4], s_ffr[(0x1B2C + 0x40 * k) / 4],
+                            s_ffr[(0x1B30 + 0x40 * k) / 4], s_ffr[(0x1B34 + 0x40 * k) / 4],
+                            s_ffr[(0x1B38 + 0x40 * k) / 4], s_ffr[(0x1B3C + 0x40 * k) / 4], fl);
+                }
+            }
         }
         tail.sflags[k] = fl;
     }
@@ -3270,6 +3357,7 @@ static void gpu_bind_stages(void)
         K->at_en = tail.atest[0] ? 1 : 0;
         K->at_func = K->at_en ? tail.atest[1] : 0;
         memcpy(K->sdot, tail.sdot, 16); memcpy(K->sinp, tail.sinp, 16);
+        K->flat = nv2a_flat_pv() >= 0;   /* (0.5.5 A2) the nointerpolation variant */
         /* Decode the hardware selector fields for the new variants only. */
         if ((diffuse_cube && (K->sflags[2] & 8192)) || (const_cube && (K->sflags[3] & 8192))) {
             K->sinp[2] = reflect_input2;
@@ -3365,6 +3453,7 @@ static void gpu_xform_range(uint32_t lo, uint32_t hi)
         GVert *g = &g_verts[k];
         if (!sw3d_transform(g_vidx[k], &v)) { g_vok[k] = 0; memset(g, 0, sizeof *g); continue; }
         if (v.p[3] == 0.0f) v.p[3] = 1e-30f;
+        else if (isinf(v.p[3]) && v.p[3] > 0.0f) v.p[3] = 1.0f;   /* (0.5.5) RHW 0, PR 343 */
         g_vok[k] = 1;
         memcpy(g->p, v.p, 16);
         memcpy(g->d0, &v.a[SA_D0], 16);
@@ -3568,6 +3657,7 @@ static void gpu_tri(uint32_t a, uint32_t b, uint32_t c, uint32_t *nverts)
     if (g_nidx + 3 > g_idx_cap && !gpu_reserve_indices(g_nidx + 3)) return;
     g_idx[g_nidx++] = sa; g_idx[g_nidx++] = sb; g_idx[g_nidx++] = sc;
 }
+static void gpu_tri_cb(uint32_t a, uint32_t b, uint32_t c, void *ctx) { gpu_tri(a, b, c, (uint32_t *)ctx); }
 
 /* Drop the triangles that use a vertex the transform rejected (non-finite). */
 static uint32_t g_badtri_stat;
@@ -4201,9 +4291,25 @@ static int gpu_expand_indices_simd(uint32_t *d, uint32_t delta)
 
 static void gpu_expand_indices_scalar(uint32_t *d, uint32_t nidx, uint32_t delta);
 
+/* (0.5.5 A2) RECOMP_FIX_FLAT_SHADE: a flat draw's triangles with the
+ * provoking vertex first (nv2a_flat_tris), the vertex Direct3D 11 takes a
+ * nointerpolation colour from. */
+typedef struct { uint32_t *d, k, delta; } GpuFlatOut;
+static void gpu_flat_put(uint32_t a, uint32_t b, uint32_t c, void *ctx)
+{
+    GpuFlatOut *o = (GpuFlatOut *)ctx;
+    o->d[o->k++] = a + o->delta; o->d[o->k++] = b + o->delta; o->d[o->k++] = c + o->delta;
+}
+
 static void gpu_expand_indices(uint32_t *d, uint32_t nidx, uint32_t delta)
 {
     static int simd = -1;
+    int pv = nv2a_flat_pv();
+    if (pv >= 0) {
+        GpuFlatOut o;
+        o.d = d; o.k = 0; o.delta = delta;
+        if (nv2a_flat_tris(s_gpu.idx, s_gpu.idx_count, s_gpu.prim, pv, gpu_flat_put, &o)) return;
+    }
     if (simd < 0) simd = xbox_RecompFix("EXPAND_SIMD");
     if (simd && gpu_expand_indices_simd(d, delta)) return;
     gpu_expand_indices_scalar(d, nidx, delta);
@@ -4759,6 +4865,10 @@ static int gpu_hash_indices(uint32_t *nverts)
         memset(g_slot_gen, 0, SW3D_CACHE * sizeof *g_slot_gen);
         g_gen = 1;
     }
+    {   /* (0.5.5 A2) RECOMP_FIX_FLAT_SHADE: provoking vertex first */
+        int pv = nv2a_flat_pv();
+        if (pv >= 0) return nv2a_flat_tris(s_gpu.idx, n, s_gpu.prim, pv, gpu_tri_cb, nverts);
+    }
     switch (s_gpu.prim) {
     case NV_PRIM_TRIANGLES:
         for (i = 0; i + 2 < n; i += 3) gpu_tri(s_gpu.idx[i], s_gpu.idx[i+1], s_gpu.idx[i+2], nverts);
@@ -4865,6 +4975,9 @@ static int gpu_points(uint32_t *nverts_out)
             f = (q > 0.0f ? 1.0f / sqrtf(q) : 1.0f) + pp[6];
             if (!(f > 0.0f)) f = 0.0f; else if (f > 1.0f) f = 1.0f;
             size = f * pp[3] + pp[7];
+            /* (0.5.5) the hardware's largest point is 63.875 px (9.3 fixed
+             * point; xemu #2529): a raindrop next to the camera stays a drop */
+            if (size > 63.875f) size = 63.875f;
         }
         if (!(size > 0.0f)) continue;
         if (nv != k) g_verts[nv] = g_verts[k];
@@ -5403,6 +5516,21 @@ static void gpu_clear(uint32_t param)
         float col[4] = { ((c >> 16) & 0xFF) / 255.0f, ((c >> 8) & 0xFF) / 255.0f,
                          (c & 0xFF) / 255.0f, (c >> 24) / 255.0f };
         int color_written = 0;
+        /* (0.5.5) The clear value is in the surface's own format: a 16-bit
+         * colour surface gets it packed (xemu pgraph_get_clear_color, upstream
+         * PR 346). Read as A8R8G8B8, white 0xFFFF came out cyan. */
+        {
+            static int packed = -1;
+            uint32_t cf = s_gpu.format & 0xFu;
+            if (packed < 0) packed = xbox_RecompFix("CLEAR16_PACKED");
+            if (packed && cf == 3) {                       /* R5G6B5 */
+                col[0] = ((c >> 11) & 0x1F) / 31.0f; col[1] = ((c >> 5) & 0x3F) / 63.0f;
+                col[2] = (c & 0x1F) / 31.0f;         col[3] = 1.0f;
+            } else if (packed && (cf == 1 || cf == 2)) {   /* X1R5G5B5 */
+                col[0] = ((c >> 10) & 0x1F) / 31.0f; col[1] = ((c >> 5) & 0x1F) / 31.0f;
+                col[2] = (c & 0x1F) / 31.0f;         col[3] = 1.0f;
+            }
+        }
         if (color_flags == 0xF0 && full) {
             ID3D11DeviceContext_ClearRenderTargetView(g_ctx, g_cur_rt->rtv, col);
             color_written = 1;
@@ -6112,6 +6240,17 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
             static int resize_fail_said;
             if (resize_fail_said++ < 8) { fprintf(stderr, "  [D3D11] ResizeBuffers %ux%u failed\n", want_w, want_h); fflush(stderr); }
             g_sc_w = 0; g_sc_h = 0;
+            /* (0.5.5) A removed device fails here before Present ever runs
+             * (a resize or Alt+Enter right after a driver reset), so the
+             * Present path's fallback never came and the window stayed
+             * black for good. Same fallback: the CPU renderer. */
+            if (FAILED(ID3D11Device_GetDeviceRemovedReason(g_dev))) {
+                fprintf(stderr, "  [D3D11] graphics device lost; switching to the software renderer\n");
+                fflush(stderr);
+                s_gpu_mode = 0;
+                xbox_FramebufferSetGpuOwned(0);
+                xbox_GfxMenuSetAvailable(0);
+            }
             return;
         }
         g_sc_w = want_w; g_sc_h = want_h;

@@ -953,6 +953,20 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
         hs_submit(MIXER_FRAME_SAMPLES,
                   xa2_submit_samples(output, MIXER_FRAME_SAMPLES), q);
     } else if (g_waveout.initialized) {
+        /* (0.5.5) RECOMP_AUDIO_VOLUME applies to the waveOut fallback too:
+         * only the XAudio2 mastering voice honoured it, so a PC without
+         * XAudio2 played at full volume whatever the configurator said. */
+        static int vol = -1;
+        if (vol < 0) {
+            const char *e = getenv("RECOMP_AUDIO_VOLUME");
+            vol = (e && *e) ? atoi(e) : 100;
+            if (vol < 0) vol = 0;
+            if (vol > 100) vol = 100;
+        }
+        if (vol < 100)
+            for (int i = 0; i < MIXER_FRAME_SAMPLES; i++)
+                for (int c = 0; c < APU_STEREO_CHANNELS; c++)
+                    stereo[i][c] = (int16_t)(stereo[i][c] * vol / 100);
         waveout_submit(d, (const int16_t (*)[2])stereo);
     }
 }
@@ -1010,6 +1024,9 @@ int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us)
     if (d->ep_frame_div % 8)
         return 0;
 
+#ifdef _WIN32
+    xa2_poll_recovery();   /* (0.5.5) output device lost: rebuild it */
+#endif
     if (xa2_is_active()) {
         int q    = xa2_queued_samples();
         int low  = d->monitor.queued_bytes_low / SAMPLE_BYTES;

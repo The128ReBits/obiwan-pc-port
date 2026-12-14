@@ -254,6 +254,7 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
  * to be wedged, and the frame falls back to the passthrough for good. */
 
 extern int xbox_RecompFix(const char *name);   /* kernel_bridge.c */
+extern unsigned xa2_underruns(void);            /* apu_xaudio2.c / apu_sdl2.c */
 
 #define GP_FRAME_CYCLE_CAP   400000   /* ~4x what a 160 MHz GP has per frame */
 #define EP_FRAME_CYCLE_CAP   1600000  /* the EP runs one 256-sample period */
@@ -697,6 +698,8 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
     static int64_t stat_t0;
     static uint64_t stat_gp_cycles, stat_ep_cycles, stat_us, stat_frame_us;
     static unsigned stat_frames, stat_reports, stat_slow;
+    static unsigned stat_under0, stat_dry;      /* (0.5.5) device dry spells */
+    static int s_dry_check = -1;
     static double lvl_in[NUM_MIXBINS], lvl_out[6];
     int off = (d->ep_frame_div % 8) * NUM_SAMPLES_PER_FRAME;
     int gp_ran = 0;
@@ -764,6 +767,7 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
 
         if (s_ep_run && d->ep.dsp && proc_running(d->ep.regs[NV_PAPU_EPRST]) &&
             d->ep_frame_div % 8 == 0) {
+            static int ep_capped;
             uint32_t ec = dsp_run_frame(d->ep.dsp, EP_FRAME_CYCLE_CAP);
             g_dbg.ep.cycles = ec;
             stat_ep_cycles += ec;
@@ -771,6 +775,17 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
                 s_ep_run = 0;
                 fprintf(stderr, "[APU] DSP: EP stopped after a fault; the GP"
                                 " carries on\n");
+            }
+            /* 0.5.5: an EP that never idles burns the whole cap every
+             * period for output that is sunk anyway, and pushed the frame
+             * past its budget. 16 capped periods in a row stop it; the GP
+             * mix the host plays does not depend on it. */
+            ep_capped = ec >= EP_FRAME_CYCLE_CAP ? ep_capped + 1 : 0;
+            if (s_ep_run && ep_capped >= 16) {
+                s_ep_run = 0;
+                fprintf(stderr, "[APU] DSP: EP stopped, it ran to the cycle cap"
+                                " %d periods in a row; the GP carries on\n",
+                        ep_capped);
             }
         }
 
@@ -782,8 +797,10 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
             stat_frame_us += (uint64_t)(t1 - f0);
         }
         stat_frames++;
-        if (!stat_t0)
+        if (!stat_t0) {
             stat_t0 = t0;
+            stat_under0 = xa2_underruns();
+        }
         if (t0 - stat_t0 >= 10000000) {
             double us = (double)stat_us / stat_frames;
             double frame_us = (double)stat_frame_us / stat_frames;
@@ -824,6 +841,24 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
             if (stat_slow >= 2)
                 dsp_fail("too slow for real time on this CPU (the VP and the"
                          " GP over 600 us a frame for 20 s)");
+            /* (0.5.5) The average can sit well under 600 and the device
+             * still run dry: on a busy machine the frame thread is not
+             * scheduled often enough and the GP's ~450 us a frame is what
+             * leaves no slack (measured: ~60 dry spells in 2 minutes with
+             * the effects, none with the passthrough, same run). 3 or more
+             * dry spells in each of two windows in a row -> passthrough.
+             * RECOMP_FIX_APU_DSP_DRY=0 keeps the effects regardless. */
+            {
+                unsigned u = xa2_underruns();
+                if (s_dry_check < 0)
+                    s_dry_check = xbox_RecompFix("APU_DSP_DRY");
+                stat_dry = (u - stat_under0) >= 3 ? stat_dry + 1 : 0;
+                stat_under0 = u;
+                if (s_dry_check && stat_dry >= 2)
+                    dsp_fail("the sound device ran dry 3+ times in each of"
+                             " two 10 s windows with the effects on"
+                             " (RECOMP_FIX_APU_DSP_DRY=0 keeps them)");
+            }
             stat_t0 = t0;
             stat_gp_cycles = stat_ep_cycles = stat_us = stat_frame_us = 0;
             stat_frames = 0;

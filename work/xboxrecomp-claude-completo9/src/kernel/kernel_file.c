@@ -244,8 +244,22 @@ static int use_buffered_wave_read(const WCHAR *path, DWORD access, ULONG disposi
     const WCHAR *suffix = wcsrchr(path, L'.');
     if (disposition != XBOX_FILE_OPEN ||
         !(access & (GENERIC_READ | FILE_READ_DATA)) ||
-        (access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE)) ||
-        !suffix || _wcsicmp(suffix, L".wav"))
+        (access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE)))
+        return 0;
+
+    /* (Claude 0.5.5, K2 / upstream #366) Every read-only open, not only the
+     * WAV streams: reads here are synchronous, so an unbuffered one waits out
+     * each disk stall on the title's thread (level loads, Jin'ha's streamed
+     * data) and fails on any unaligned buffer, offset or length.  Opens that
+     * can write or delete keep no buffering. RECOMP_FIX_RO_BUFFERED_READ=0
+     * leaves only the WAV case. */
+    static volatile LONG ro_enabled = -1;
+    if (ro_enabled < 0)
+        InterlockedExchange(&ro_enabled, xbox_RecompFix("RO_BUFFERED_READ"));
+    if (ro_enabled)
+        return 1;
+
+    if (!suffix || _wcsicmp(suffix, L".wav"))
         return 0;
 
     static volatile LONG enabled = -1;
@@ -994,7 +1008,18 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
             return STATUS_UNSUCCESSFUL;
         }
         WCHAR* clean_path = dir_path;
-        if (wcsncmp(clean_path, L"\\\\?\\", 4) == 0)
+        /* (Claude 0.5.5) A directory on a network share or a mapped network
+         * drive comes back as \\?\UNC\server\share\...; dropping only
+         * \\?\ left "UNC\server\...", a relative path that finds nothing
+         * (no saves listed). It becomes \\server\share\... instead.
+         * RECOMP_FIX_DIR_UNC=0 goes back to dropping the four characters. */
+        static volatile LONG s_unc_fix = -1;
+        if (s_unc_fix < 0)
+            InterlockedExchange(&s_unc_fix, xbox_RecompFix("DIR_UNC"));
+        if (s_unc_fix && wcsncmp(clean_path, L"\\\\?\\UNC\\", 8) == 0) {
+            clean_path += 6;                 /* "C\server\..." */
+            clean_path[0] = L'\\';          /* "\\server\..." */
+        } else if (wcsncmp(clean_path, L"\\\\?\\", 4) == 0)
             clean_path += 4;
         /* 2026-12-13: a long search pattern used to index past pattern_wide
          * and end in swprintf_s's fatal handler. Refuse what will not fit. */

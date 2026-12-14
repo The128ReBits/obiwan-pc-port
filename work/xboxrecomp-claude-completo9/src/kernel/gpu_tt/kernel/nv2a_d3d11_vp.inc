@@ -242,7 +242,10 @@ static char *hwvp_translate(HwVp *e)
     }
     hwvp_cat(&p, &cap, &len,
         "  VO r;\n"
-        "  float w = o[0].w; if (w == 0) w = 1e-30;\n"
+        /* (0.5.5) +inf is 1/RHW of a pre-transformed vertex sent with RHW 0
+         * (2D quads, movies): drawn at w = 1 as upstream PR 343 and xemu do,
+         * instead of inf*xyz turning into NaN and dropping the triangle. */
+        "  float w = o[0].w; if (w == 0) w = 1e-30; else if (isinf(w) && w > 0) w = 1;\n"
         "  if (vp.w > 0 && w > 0) o[0].xy = floor(o[0].xy * vp.w) / vp.w;\n"   /* NV2A 1/16 px snap (RECOMP_FIX_SUBPIXEL_SNAP) */
         "  float4 P = float4(o[0].xyz * w, w);\n"
         "  r.pos = float4(P.x * vp.x - P.w, P.w - P.y * vp.y, P.z * vp.z, P.w);\n"

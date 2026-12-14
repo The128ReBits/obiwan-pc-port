@@ -107,6 +107,56 @@ static int is_dir(const wchar_t *p)
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+/* Crea la carpeta y las que falten por encima (D:\Juegos\ObiWan\saves sin
+ * D:\Juegos). Devuelve 1 si al final existe. */
+static int crear_carpetas(const wchar_t *p)
+{
+    wchar_t t[MAX_PATH]; size_t i, n;
+    if (!p || !p[0]) return 0;
+    if (is_dir(p)) return 1;
+    if (wcscpy_s(t, MAX_PATH, p)) return 0;
+    n = wcslen(t);
+    while (n > 3 && (t[n - 1] == L'\\' || t[n - 1] == L'/')) t[--n] = 0;
+    for (i = 1; i < n; i++) {
+        if ((t[i] == L'\\' || t[i] == L'/') && t[i - 1] != L':' && t[i - 1] != L'\\' && t[i - 1] != L'/') {
+            wchar_t c = t[i]; t[i] = 0;
+            if (!is_dir(t)) CreateDirectoryW(t, NULL);
+            t[i] = c;
+        }
+    }
+    CreateDirectoryW(t, NULL);
+    return is_dir(t);
+}
+
+/* Pone "s" entre comillas para la linea de orden. Una barra final (C:\ o
+ * carpeta\) se escaparia la comilla de cierre: se dobla, como pide
+ * CommandLineToArgvW. */
+static void citar(wchar_t *o, size_t n, const wchar_t *s)
+{
+    size_t k = 0, len = wcslen(s), j, barras = 0;
+    if (n < 3) { if (n) o[0] = 0; return; }
+    o[k++] = L'"';
+    for (j = len; j > 0 && s[j - 1] == L'\\'; j--) barras++;
+    for (j = 0; j < len && k + 2 < n; j++) o[k++] = s[j];
+    for (j = 0; j < barras && k + 2 < n; j++) o[k++] = L'\\';
+    o[k++] = L'"';
+    o[k] = 0;
+}
+
+/* Un mutex con nombre por carpeta de partidas: dos juegos a la vez sobre
+ * las mismas partidas pueden pisarse el guardado. */
+static HANDLE bloquear_partidas(const wchar_t *saves)
+{
+    wchar_t nombre[64]; unsigned h = 2166136261u; const wchar_t *c;
+    for (c = saves; *c; c++) {
+        wchar_t ch = *c == L'/' ? L'\\' : (wchar_t)towlower(*c);
+        if (ch == L'\\' && (c[1] == 0 || c[1] == L'\\' || c[1] == L'/')) continue;
+        h = (h ^ (unsigned)ch) * 16777619u;
+    }
+    _snwprintf_s(nombre, ARRAYSIZE(nombre), _TRUNCATE, L"Local\\ObiWanPC-saves-%08X", h);
+    return CreateMutexW(NULL, TRUE, nombre);
+}
+
 /* Como v5 (OBIWAN_JUEGO, private\game\usa, primera carpeta), pero con la
  * carpeta de la edicion elegida antes que usa. */
 static int find_game_dir(const wchar_t *base, const wchar_t *ed, wchar_t *out, size_t n)
@@ -433,7 +483,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         CreateDirectoryW(logdir, NULL);
         if (conf.val[ip][0]) {
             a_wide(conf.val[ip], saves, MAX_PATH);
-            if (!is_dir(saves) && !CreateDirectoryW(saves, NULL)) {
+            if (!crear_carpetas(saves)) {
                 aj_aviso(&conf, "[Paths] carpeta_partidas no existe y no se puede crear: uso la de siempre");
                 saves[0] = 0;
             }
@@ -451,9 +501,22 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     GetLocalTime(&st);
     if (!g_seco) {
         const wchar_t *prefix = g_integrado ? L"obiwan-fusion" : L"claude-completo9-normal";
-        _snwprintf_s(log, MAX_PATH, _TRUNCATE, L"%s\\%s-%04u%02u%02u-%02u%02u%02u.log",
-                     logdir, prefix, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-        g_log = CreateFileW(log, GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        /* PID en el nombre y CREATE_NEW: dos lanzamientos en el mismo segundo
+         * ya no se truncan el log el uno al otro. */
+        int intento;
+        g_log = INVALID_HANDLE_VALUE;
+        for (intento = 0; intento < 16 && g_log == INVALID_HANDLE_VALUE; intento++) {
+            if (intento)
+                _snwprintf_s(log, MAX_PATH, _TRUNCATE, L"%s\\%s-%04u%02u%02u-%02u%02u%02u-%lu-%d.log",
+                             logdir, prefix, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+                             GetCurrentProcessId(), intento);
+            else
+                _snwprintf_s(log, MAX_PATH, _TRUNCATE, L"%s\\%s-%04u%02u%02u-%02u%02u%02u-%lu.log",
+                             logdir, prefix, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+                             GetCurrentProcessId());
+            g_log = CreateFileW(log, GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (g_log == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_EXISTS) break;
+        }
         if (g_log == INVALID_HANDLE_VALUE) {
             _snwprintf_s(msg, 2 * MAX_PATH, _TRUNCATE, L"No puedo crear el log:\n%s", log);
             fail(msg);
@@ -496,7 +559,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         }
     }
 
-    _snwprintf_s(cmdline, 4 * MAX_PATH, _TRUNCATE, L"\"%s\" \"%s\" \"%s\"", exe, game, saves);
+    {
+        wchar_t qe[MAX_PATH + 8], qg[MAX_PATH + 8], qs[MAX_PATH + 8];
+        citar(qe, ARRAYSIZE(qe), exe);
+        citar(qg, ARRAYSIZE(qg), game);
+        citar(qs, ARRAYSIZE(qs), saves);
+        _snwprintf_s(cmdline, 4 * MAX_PATH, _TRUNCATE, L"%s %s %s", qe, qg, qs);
+    }
     if (g_seco) {
         a_utf8(cmdline, u8, sizeof u8);
         sal("edicion: %s (firma del XBE: %s)\r\n", ed->id, ed_xbe ? ed_xbe->id : "desconocida");
@@ -508,6 +577,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         if (g_out != INVALID_HANDLE_VALUE) FlushFileBuffers(g_out);
         LocalFree(argv);
         return 0;
+    }
+
+    /* 6b. una sola partida abierta por carpeta de partidas. El mutex se
+     * suelta solo cuando este proceso termina (tras esperar al juego). */
+    {
+        HANDLE mtx = bloquear_partidas(saves);
+        if (mtx && GetLastError() == ERROR_ALREADY_EXISTS) {
+            sal("[LAUNCH] ya hay otro juego abierto con esta carpeta de partidas: no arranco\r\n");
+            CloseHandle(mtx);
+            fail(L"Ya hay un Obi-Wan abierto con esta misma carpeta de partidas.\n"
+                 L"Ciérralo antes de abrir otro: los dos guardarían encima del mismo archivo.");
+            if (g_log != INVALID_HANDLE_VALUE) CloseHandle(g_log);
+            return 1;
+        }
+        if (!mtx) sal("[LAUNCH] no pude crear el bloqueo de partidas (error %lu): sigo\r\n", GetLastError());
     }
 
     /* 7. arrancar dentro de un Job Object y esperar a todos */

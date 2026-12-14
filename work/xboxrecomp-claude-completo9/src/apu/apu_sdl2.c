@@ -231,6 +231,12 @@ unsigned xa2_underruns(void)
     return g_underruns;
 }
 
+/* (0.5.5) The XAudio2 backend rebuilds a lost device here; SDL reopens
+ * its own device, so nothing to do. */
+void xa2_poll_recovery(void)
+{
+}
+
 /* What the device thread has pulled off the queue; it pulls one device
  * buffer per callback, so this leads the speaker by up to one buffer. */
 uint64_t xa2_samples_played(void)

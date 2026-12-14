@@ -1208,9 +1208,11 @@ static void clear_surface(uint32_t param)
                     p[x] = (p[x] & ~m) | (s_gpu.clear_color & m);
         } else if (bpp == 2) {
             if (!(param & 0x70)) continue;     /* alpha only: a 5:6:5 surface has none */
-            /* The clear value is always given as A8R8G8B8; a 16-bit surface
-             * takes the same colour reduced to 5:6:5. */
-            uint16_t v = (uint16_t)(((s_gpu.clear_color >> 8) & 0xF800)
+            /* (0.5.5) The clear value is in the surface's own format: a 16-bit
+             * surface gets it already packed (xemu, upstream PR 346). */
+            uint16_t v = xbox_RecompFix("CLEAR16_PACKED")
+                       ? (uint16_t)s_gpu.clear_color
+                       : (uint16_t)(((s_gpu.clear_color >> 8) & 0xF800)
                                   | ((s_gpu.clear_color >> 5) & 0x07E0)
                                   | ((s_gpu.clear_color >> 3) & 0x001F));
             uint16_t *p = (uint16_t *)row + s_gpu.clip_x;
@@ -1375,7 +1377,12 @@ static uint32_t linear_twin(uint32_t fmt)
     case 0x06: return 0x12;                /* A8R8G8B8  -> LIN_A8R8G8B8  */
     case 0x07: return 0x1E;                /* X8R8G8B8  -> LIN_X8R8G8B8  */
     case 0x19: return 0x1F;                /* A8        -> LIN_A8        */
-    case 0x2A: return 0x2E;                /* D24S8     -> LIN_D24S8     (Obi-Wan port) */
+    case 0x01: return 0x1B;                /* AY8       -> LIN_AY8       (0.5.5) */
+    case 0x1A: return 0x20;                /* A8Y8      -> LIN_A8Y8      (0.5.5) */
+    case 0x3A: return 0x3F;                /* A8B8G8R8  -> LIN_A8B8G8R8  (0.5.5) */
+    case 0x3B: return 0x40;                /* B8G8R8A8  -> LIN_B8G8R8A8  (0.5.5) */
+    case 0x3C: return 0x41;                /* R8G8B8A8  -> LIN_R8G8B8A8  (0.5.5) */
+    case 0x2A: return 0x2E;               /* D24S8     -> LIN_D24S8     (Obi-Wan port) */
     case 0x2B: return 0x2F;                /* F24S8     -> LIN_F24S8     */
     case 0x2C: return 0x30;                /* D16       -> LIN_D16       */
     case 0x2D: return 0x31;                /* F16       -> LIN_F16       */
@@ -1497,6 +1504,16 @@ static int sample_texture(uint32_t u, uint32_t v, uint32_t *argb)
     case 0x1F:                                      /* LIN_A8 */
         *argb = ((uint32_t)p[u] << 24) | 0x00FFFFFFu;
         return 1;
+    case 0x1B: {                                    /* LIN_AY8 (0.5.5): one byte, all four */
+        uint32_t t = p[u];
+        *argb = (t << 24) | (t << 16) | (t << 8) | t;
+        return 1;
+    }
+    case 0x20: {                                    /* LIN_A8Y8 (0.5.5): Y low byte, A high */
+        uint32_t t = ((const uint16_t *)p)[u], y = t & 0xFFu;
+        *argb = ((t >> 8) << 24) | (y << 16) | (y << 8) | y;
+        return 1;
+    }
 
     /* 4:2:2 packed YUV, two texels per four bytes.
      *
@@ -1529,8 +1546,20 @@ static int sample_texture(uint32_t u, uint32_t v, uint32_t *argb)
         return 1;
     }
 
-    default:
+    default: {
+        /* (0.5.5) each format nothing decodes, once: such a texture is drawn
+         * from its vertex colour alone */
+        static uint32_t seen[16];
+        static int ns;
+        int k;
+        for (k = 0; k < ns && seen[k] != s_cur_tex->color; k++) {}
+        if (k == ns && ns < 16) {
+            seen[ns++] = s_cur_tex->color;
+            fprintf(stderr, "  [TEX] format %02X (%ux%u at %08X) not decoded\n",
+                    s_cur_tex->color, s_cur_tex->width, s_cur_tex->height, s_cur_tex->offset);
+        }
         return 0;
+    }
     }
 }
 

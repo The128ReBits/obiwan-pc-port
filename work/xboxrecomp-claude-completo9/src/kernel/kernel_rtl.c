@@ -546,6 +546,23 @@ VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
     }
 }
 
+/* (Claude 0.5.5, K1 / upstream #379) RtlTryEnterCriticalSection takes the
+ * same host lock Enter and Leave use, in either RECOMP_CS_MODE. The bridge
+ * used to keep a table of its own for it, so a lock taken with Try and
+ * released with Leave left the try lock held for good and released a host
+ * lock this thread never took. Never blocks; recursion and the owner
+ * telemetry behave as in Enter. */
+BOOLEAN __stdcall xbox_RtlTryEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
+{
+    CRITICAL_SECTION* cs = xbox_cs_shadow(CriticalSection);
+    if (!cs || !TryEnterCriticalSection(cs))
+        return FALSE;
+    InterlockedIncrement(&g_cs_enters);
+    crt_lock_trace("try", CriticalSection);
+    xbox_cs_note_owner(cs);
+    return TRUE;
+}
+
 VOID __stdcall xbox_RtlLeaveCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
 {
     CRITICAL_SECTION* cs = xbox_cs_shadow(CriticalSection);

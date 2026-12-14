@@ -13,10 +13,14 @@
 #define NV2A_D3D11_SHADERS_H
 
 static const char s_hlsl_src[] =
+/* (0.5.5 A2) RECOMP_FIX_FLAT_SHADE: the flat pixel shaders define FLATQ as
+ * nointerpolation (an input property of the pixel shader alone; the vertex
+ * shaders' outputs are the same either way). */
+"#ifndef FLATQ\n#define FLATQ\n#endif\n"
 "cbuffer VSC : register(b0) { float4 vp; };\n"
 "struct VI { float4 p:POSITION; float4 d0:COLOR0; float4 d1:COLOR1; float4 fog:TEXCOORD4;\n"
 "            float4 t0:TEXCOORD0; float4 t1:TEXCOORD1; float4 t2:TEXCOORD2; float4 t3:TEXCOORD3; };\n"
-"struct VO { float4 pos:SV_Position; float4 d0:COLOR0; float4 d1:COLOR1; float4 fog:TEXCOORD4;\n"
+"struct VO { float4 pos:SV_Position; FLATQ float4 d0:COLOR0; FLATQ float4 d1:COLOR1; float4 fog:TEXCOORD4;\n"
 "            float4 t0:TEXCOORD0; float4 t1:TEXCOORD1; float4 t2:TEXCOORD2; float4 t3:TEXCOORD3; };\n"
 "VO vs_main(VI i) {\n"
 "  VO o;\n"
@@ -41,11 +45,18 @@ static const char s_hlsl_src[] =
 "                  //   2048 that depth texture filtered linearly: compare, then filter (PCF)\n"
 "                  //   4096 (Claude completo-7) that PCF widened to a 3x3 tent (SHADOW_SOFT)\n"
 "                  //   16384 the same soft PCF folded into four gathers (SHADOW_PCF4)\n"
+"                  //   bits 16-19 CLIPPLANE compare per s t r q, 0x100000 CLIPPLANE on, 0x200000 BUMPENVMAP on (0.5.5 A3)\n"
 "  float4 sscale[4]; // 1/w 1/h for unnormalized coordinates\n"
 "  int4 atest;     // enable func ref, stage0-enabled\n"
 "  int4 sdot;      // per stage: dot-product normal mapping\n"
 "  int4 sinp;      // per stage: stage supplying the normal\n"
 "  float4 reflect_eye; // SET_EYE_VECTOR for DOT_RFLCT_SPEC_CONST\n"
+/* (Claude, 0.5.5 report A3, 2026-12-13) BUMPENVMAP: per stage the 2x2 matrix
+ * (m00 m01 m10 m11, methods TEX+28/2C/34/30) and the luminance scale/offset
+ * (TEX+38/3C). sflags bit 21 turns it on (RECOMP_FIX_TEX_BUMPENV). */
+"  float4 bumpm[4]; // m00 m01 m10 m11 per stage\n"
+"  float4 bumps;    // luminance scale per stage\n"
+"  float4 bumpo;    // luminance offset per stage\n"
 "};\n"
 "Texture2D tx0:register(t0); Texture2D tx1:register(t1); Texture2D tx2:register(t2); Texture2D tx3:register(t3);\n"
 "SamplerState sm0:register(s0); SamplerState sm1:register(s1); SamplerState sm2:register(s2); SamplerState sm3:register(s3);\n"
@@ -149,9 +160,39 @@ static const char s_hlsl_src[] =
 "  bool p = fn == 1 ? d < r : fn == 2 ? d == r : fn == 3 ? d <= r : fn == 4 ? d > r : fn == 5 ? d != r : d >= r;\n"
 "  return p ? float4(1, 1, 1, 1) : float4(0, 0, 0, 0);\n"
 "}\n"
+/* (Claude, 0.5.5 report A3) CLIPPLANE (mode 5): texel zero, and the pixel is
+ * discarded when a coordinate fails its test -- per component, bit j of
+ * SHADER_CLIP_PLANE_MODE (0x17F8, 4 bits per stage, in sflags bits 16-19)
+ * set: discard if >= 0, clear: discard if < 0 (xemu psh.c). Bit 20 turns it
+ * on (RECOMP_FIX_TEX_CLIPPLANE); it needs no texture, so it runs before the
+ * enable test. */
+"float4 sclip(float4 tc, int k) {\n"
+"  int cm = (sflags[k] >> 16) & 15;\n"
+"  if ((cm & 1) ? tc.x >= 0.0 : tc.x < 0.0) discard;\n"
+"  if ((cm & 2) ? tc.y >= 0.0 : tc.y < 0.0) discard;\n"
+"  if ((cm & 4) ? tc.z >= 0.0 : tc.z < 0.0) discard;\n"
+"  if ((cm & 8) ? tc.w >= 0.0 : tc.w < 0.0) discard;\n"
+"  return float4(0, 0, 0, 0);\n"
+"}\n"
+/* (Claude, 0.5.5 report A3) BUMPENVMAP (6) / BUMPENVMAP_LUM (7), as xemu:
+ * du dv from the source stage's blue/green as signed bytes (sign3), turned by
+ * the stage matrix and added to the 2D coordinate; mode 7 then scales the
+ * texel by (scale * source red + offset). Textures decode unsigned here, so
+ * xemu's snorm branch does not apply. */
+"float sgn3(float x) { x *= 255.0; return x >= 128.0 ? (x - 256.0) / 127.0 : x / 127.0; }\n"
+"float4 sbump(Texture2D t, SamplerState s, float4 tc, int k, float4 src) {\n"
+"  if (!(sflags[k] & 1)) return float4(0, 0, 0, 1);\n"
+"  float2 d = float2(sgn3(src.b), sgn3(src.g));\n"
+"  float2 uv = tc.xy + float2(bumpm[k].x * d.x + bumpm[k].z * d.y, bumpm[k].y * d.x + bumpm[k].w * d.y);\n"
+"  if (!(sflags[k] & 4)) uv *= sscale[k].xy;\n"
+"  float4 c = t.Sample(s, uv);\n"
+"  if (smode[k] == 7) c *= bumps[k] * src.r + bumpo[k];\n"
+"  return c;\n"
+"}\n"
 "float4 stex(Texture2D t, SamplerState s, float4 tc, int k) {\n"
 "  int mode = smode[k], fl = sflags[k];\n"
 "  if (mode == 0) return float4(0, 0, 0, 0);\n"
+"  if (mode == 5 && (fl & 0x100000)) return sclip(tc, k);\n"
 "  if (mode == 4) return saturate(tc);\n"
 "  if (!(fl & 1)) return float4(0, 0, 0, 1);\n"
 "  if (fl & 32) return sdepth(t, s, tc, k, fl);\n"
@@ -182,20 +223,24 @@ static const char s_hlsl_src[] =
  * next stage; DOT_ST (9) samples its texture at (previous dot, own dot). N is
  * an earlier stage's texel, expanded per SET_DOT_RGBMAPPING. */
 "  if (smode[1] == 17) { dp1 = dot(i.t1.xyz, dnorm(R[8], sdot[1])); R[9] = float4(0, 0, 0, 0); }\n"
+"  else if (sflags[1] & 0x200000) R[9] = sbump(tx1, sm1, i.t1, 1, R[8]);\n"
 "  else if (sflags[1] & 2) R[9] = stex(tx1, sm1, i.t1, 1);\n"
 "  if (smode[2] == 17) { dp2 = dot(i.t2.xyz, dnorm(sinp[2] ? R[9] : R[8], sdot[2])); R[10] = float4(0, 0, 0, 0); }\n"
 "  else if (smode[2] == 9) { float2 uv = float2(dp1, dot(i.t2.xyz, dnorm(sinp[2] ? R[9] : R[8], sdot[2])));\n"
 "    R[10] = (sflags[2] & 1) ? tx2.Sample(sm2, uv) : float4(0, 0, 0, 1); }\n"
+"  else if (sflags[2] & 0x200000) R[10] = sbump(tx2, sm2, i.t2, 2, sinp[2] ? R[9] : R[8]);\n"
 "  else if (sflags[2] & 2) R[10] = stex(tx2, sm2, i.t2, 2);\n"
 "  if (smode[3] == 9) { float4 nn = sinp[3] == 2 ? R[10] : (sinp[3] == 1 ? R[9] : R[8]);\n"
 "    float2 uv = float2(dp2, dot(i.t3.xyz, dnorm(nn, sdot[3])));\n"
 "    R[11] = (sflags[3] & 1) ? tx3.Sample(sm3, uv) : float4(0, 0, 0, 1); }\n"
+"  else if (sflags[3] & 0x200000) R[11] = sbump(tx3, sm3, i.t3, 3, sinp[3] == 2 ? R[10] : (sinp[3] == 1 ? R[9] : R[8]));\n"
 "  else if (sflags[3] & 2) R[11] = stex(tx3, sm3, i.t3, 3);\n"
 "  R[4] = i.d0; R[5] = i.d1;\n"
 "  float4 fc = float4(fogc.rgb, 1.0);\n"
 "  if (fogp.w != 0.0) {\n"
 "    float dd = i.fog.x, f; int fm = (int)fogp.z;\n"
-"    if (fm == 0x800 || fm == 0x802) { if (fm == 0x802) dd = abs(dd); f = fogp.x + exp2(dd * fogp.y * 16.0) - 1.5; }\n"
+"    if (fogp.w > 1.5 && isinf(dd)) f = (fm == 0x801 || fm == 0x802 || fm == 0x803) ? 0.0 : 1.0;\n"
+"    else if (fm == 0x800 || fm == 0x802) { if (fm == 0x802) dd = abs(dd); f = fogp.x + exp2(dd * fogp.y * 16.0) - 1.5; }\n"
 "    else if (fm == 0x801 || fm == 0x803) { if (fm == 0x803) dd = abs(dd); f = fogp.x + exp2(-dd * dd * fogp.y * fogp.y * 32.0) - 1.5; }\n"
 "    else { if (fm == 0x804) dd = abs(dd); f = fogp.x + dd * fogp.y - 1.0; }\n"
 "    fc.a = saturate(f);\n"

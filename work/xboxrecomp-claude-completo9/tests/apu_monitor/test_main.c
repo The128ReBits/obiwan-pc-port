@@ -45,6 +45,7 @@ void xa2_pause_output(int paused) { (void)paused; }
 int  xa2_get_buffer_size(void) { return 512; }
 int  xa2_get_buffer_count(void) { return 4; }
 unsigned xa2_underruns(void) { return 0; }
+void xa2_poll_recovery(void) {}
 uint64_t xa2_samples_played(void) { return dev_head; }
 int  xa2_queued_samples(void) { return (int)(dev_tail - dev_head); }
 void xa2_expect_drain(void)  {}

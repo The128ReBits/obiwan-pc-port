@@ -151,6 +151,27 @@ static int sdl_is_xbox_family(SDL_GameControllerType type)
     return type == SDL_CONTROLLER_TYPE_XBOX360 || type == SDL_CONTROLLER_TYPE_XBOXONE;
 }
 
+/* 0.5.5: a pad is the same one XInput already reads only when SDL reaches
+ * it through its own XInput backend ('x' in byte 14 of the GUID) or through
+ * HIDAPI with an Xbox mapping ('h'). An adapter that SDL reads through
+ * DirectInput with an Xbox-style mapping is a different device and used to
+ * be dropped as soon as any XInput pad was plugged in.
+ * RECOMP_FIX_SDL_DEDUP_BACKEND=0 goes back to dropping the whole family. */
+static int sdl_fix(const char *env)
+{
+    const char *e = getenv(env);
+    return !(e && e[0] == '0');
+}
+
+static int sdl_dup_of_xinput(SDL_JoystickGUID g, SDL_GameControllerType type)
+{
+    static int fix = -1;
+    if (fix < 0) fix = sdl_fix("RECOMP_FIX_SDL_DEDUP_BACKEND");
+    if (!fix)
+        return sdl_is_xbox_family(type);
+    return g.data[14] == 'x' || (g.data[14] == 'h' && sdl_is_xbox_family(type));
+}
+
 static int sdl_is_open(SDL_JoystickID id)
 {
     for (int s = 0; s < XBOX_MAX_CONTROLLERS; s++)
@@ -177,12 +198,16 @@ static void sdl_name_unmapped(int index)
             guid);
 }
 
-/* Drop the pads that went away, keeping the rest in order, then open the
- * new ones. */
+/* Drop the pads that went away, then open the new ones.
+ * 0.5.5: a pad keeps its slot, so unplugging the first of two pads no longer
+ * hands the second one the first player's port; a new pad takes the first
+ * free slot. RECOMP_FIX_SDL_KEEP_SLOT=0 packs them as before. */
 static void sdl_pads_scan(void)
 {
+    static int keep_slot = -1;
     int kept = 0, n;
     g_sdl_native_seen = g_xinput_slots != 0;
+    if (keep_slot < 0) keep_slot = sdl_fix("RECOMP_FIX_SDL_KEEP_SLOT");
 
     for (int s = 0; s < XBOX_MAX_CONTROLLERS; s++) {
         SDL_GameController *c = g_sdl_pads[s];
@@ -190,31 +215,40 @@ static void sdl_pads_scan(void)
         if (!c)
             continue;
         if (SDL_GameControllerGetAttached(c) &&
-            (!g_sdl_native_seen || !sdl_is_xbox_family(SDL_GameControllerGetType(c)))) {
-            g_sdl_pads[kept++] = c;
+            (!g_sdl_native_seen ||
+             !sdl_dup_of_xinput(SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(c)),
+                                SDL_GameControllerGetType(c)))) {
+            g_sdl_pads[keep_slot ? s : kept++] = c;
         } else {
             fprintf(stderr, "[INPUT] mando generico desconectado\n");
+            SDL_GameControllerRumble(c, 0, 0, 0);
             SDL_GameControllerClose(c);
         }
     }
 
     n = SDL_NumJoysticks();
-    for (int i = 0; i < n && kept < XBOX_MAX_CONTROLLERS; i++) {
-        if ((g_sdl_native_seen && sdl_is_xbox_family(SDL_GameControllerTypeForIndex(i))) ||
+    for (int i = 0; i < n; i++) {
+        int slot = 0;
+        while (slot < XBOX_MAX_CONTROLLERS && g_sdl_pads[slot])
+            slot++;
+        if (slot >= XBOX_MAX_CONTROLLERS)
+            break;
+        if ((g_sdl_native_seen &&
+             sdl_dup_of_xinput(SDL_JoystickGetDeviceGUID(i), SDL_GameControllerTypeForIndex(i))) ||
             sdl_is_open(SDL_JoystickGetDeviceInstanceID(i)))
             continue;
         if (!SDL_IsGameController(i)) {
             sdl_name_unmapped(i);
             continue;
         }
-        g_sdl_pads[kept] = SDL_GameControllerOpen(i);
-        if (g_sdl_pads[kept]) {
-            const char *name = SDL_GameControllerName(g_sdl_pads[kept]);
-            fprintf(stderr, "[INPUT] mando generico %d: %s\n", kept,
+        g_sdl_pads[slot] = SDL_GameControllerOpen(i);
+        if (g_sdl_pads[slot]) {
+            const char *name = SDL_GameControllerName(g_sdl_pads[slot]);
+            fprintf(stderr, "[INPUT] mando generico %d: %s\n", slot,
                     name ? name : "?");
-            kept++;
         }
     }
+    (void)kept;
     g_sdl_scanned = GetTickCount();
 }
 
@@ -473,15 +507,40 @@ static void pad_adjust(XBOX_GAMEPAD *g)
  * The pad is only read here, never written. */
 volatile LONG64 g_input_change_qpc;
 
+/* 0.5.5: XInput keeps a motor running until someone sets it again, so a
+ * pad that was shaking when the host menu paused the game shook for as long
+ * as the menu stayed open. The first poll in the pause stops every motor;
+ * xbox_InputSetState keeps them off until the pause ends. */
+static volatile LONG s_rumble_stopped;
+
+static void input_stop_rumble(void)
+{
+    XINPUT_VIBRATION off = { 0, 0 };
+    for (DWORD i = 0; i < XBOX_MAX_CONTROLLERS; i++)
+        XInputSetState(i, &off);
+#if defined(XBOXRECOMP_SDL_PADS)
+    AcquireSRWLockExclusive(&g_sdl_lock);
+    if (g_sdl_state > 0)
+        for (int s = 0; s < XBOX_MAX_CONTROLLERS; s++)
+            if (g_sdl_pads[s])
+                SDL_GameControllerRumble(g_sdl_pads[s], 0, 0, 0);
+    ReleaseSRWLockExclusive(&g_sdl_lock);
+#endif
+}
+
 DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
 {
     static int on = -1;
     static XBOX_GAMEPAD last[XBOX_MAX_CONTROLLERS];
     DWORD r;
     if (dwPort < XBOX_MAX_CONTROLLERS && pState && xbox_HostMenuPaused()) {
+        if (!InterlockedExchange(&s_rumble_stopped, 1))
+            input_stop_rumble();
         memset(pState, 0, sizeof *pState);
         return ERROR_SUCCESS;
     }
+    if (s_rumble_stopped)
+        InterlockedExchange(&s_rumble_stopped, 0);
     r = input_get_state(dwPort, pState);
     if (r == ERROR_SUCCESS) {
         WORD held = xbox_HostMenuHeldButtons();
@@ -606,9 +665,17 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
 
     xi_vib.wLeftMotorSpeed = pVibration->wLeftMotorSpeed;
     xi_vib.wRightMotorSpeed = pVibration->wRightMotorSpeed;
+    if (xbox_HostMenuPaused()) {
+        xi_vib.wLeftMotorSpeed = 0;
+        xi_vib.wRightMotorSpeed = 0;
+    }
 #if defined(XBOXRECOMP_SDL_PADS)
     if (!(g_xinput_slots & (1L << dwPort))) {
-        DWORD rc = sdl_pads_set_state(dwPort, pVibration);
+        XBOX_VIBRATION v = *pVibration;
+        DWORD rc;
+        v.wLeftMotorSpeed = xi_vib.wLeftMotorSpeed;
+        v.wRightMotorSpeed = xi_vib.wRightMotorSpeed;
+        rc = sdl_pads_set_state(dwPort, &v);
         if (rc == ERROR_SUCCESS) return rc;
     }
 #endif

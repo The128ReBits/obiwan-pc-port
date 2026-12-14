@@ -27,6 +27,8 @@ void xa2_shutdown(void);
 int xa2_is_active(void);
 #ifdef _WIN32
 void xa2_pause_output(int paused);
+/* Frame thread: rebuild the engine after an output device loss. */
+void xa2_poll_recovery(void);
 #endif
 
 /* Channels expected by the active backend. SDL2 and waveOut use stereo. */

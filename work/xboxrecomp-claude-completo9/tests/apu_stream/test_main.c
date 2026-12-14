@@ -63,7 +63,11 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
 }
 
 const char *mcpx_apu_phys_class(uint64_t addr) { (void)addr; return "fake"; }
-int apu_env_on(const char *name) { (void)name; return 0; }
+int apu_env_on(const char *name)
+{
+    const char *v = getenv(name);
+    return v && *v && *v != '0';
+}
 ApuIrqStats apu_irq_stats;
 
 /* As kernel_bridge.c: on unless RECOMP_FIX_<name> starts with '0'. */
@@ -337,12 +341,35 @@ static void voice_off_waits_for_the_mix(int expect_wait)
     CHECK(!active(d, V_MUSIC), "voice still active after VOICE_OFF");
 }
 
+/* RECOMP_APU_SSL_ADVANCE=1 (upstream PR #342): SSL A runs out, SSL B is
+ * empty, and the title loads A again instead of B. The processor plays the
+ * new A rather than waiting on the empty B forever. */
+static void empty_list_passes_to_the_loaded_one(void)
+{
+    static MCPXAPUState d;
+    static Log got, want;
+    setup(&d);
+    got.n = want.n = 0;
+    start_voice(&d, V_MUSIC, 12, 2);
+    play(&d, V_MUSIC, 7, &got);                 /* A done, B empty: waits */
+    load_ssl(&d, V_MUSIC, NV1BA0_PIO_SET_VOICE_SSL_A, 20, 2);
+    play(&d, V_MUSIC, 4, &got);
+    add_page(&want, 12, 0, SEG_LEN);
+    add_page(&want, 13, 0, SEG_LEN);
+    add_page(&want, 20, 0, SEG_LEN);
+    add_page(&want, 21, 0, SEG_LEN);
+    check_log("SSL advance: empty B, A loaded again", &got, &want);
+}
+
 int main(int argc, char **argv)
 {
     int old = argc > 1 && !strcmp(argv[1], "--old");
 
     s_ram = (uint8_t *)calloc(1, RAM_SIZE);
     if (!s_ram) return 2;
+    /* Read once (cached) by the VP; the checks above it must hold with it on. */
+    if (!old)
+        _putenv("RECOMP_APU_SSL_ADVANCE=1");
 
     fresh_voice_plays_the_retry();
     if (old) {
@@ -352,6 +379,7 @@ int main(int argc, char **argv)
         restart_plays_only_what_it_was_given(STOP_BY_TITLE);
         restart_plays_only_what_it_was_given(STOP_FRAME_FIRST);
         voice_off_waits_for_the_mix(1);
+        empty_list_passes_to_the_loaded_one();
     }
 
     free(s_ram);

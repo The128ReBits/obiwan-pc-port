@@ -462,6 +462,7 @@ ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)guest - XBOX_CONTIG_BAS
 volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL; }
 int nv2a_pb_dma_walk(void) { return 0; }
 uint32_t nv2a_pb_seg_pend_bytes(uint32_t va) { (void)va; return 0; }
+void nv2a_pk_report(FILE *f, double ms_per_tick) { (void)f; (void)ms_per_tick; }
 size_t xbox_GetMappedSize(void) { return XBOX_CONTIG_SIZE; }
 uint32_t xbox_ContiguousAllocatedBytes(void) { return guest_top; }
 const volatile uint8_t *xbox_ContiguousPageMap(void) { return page_names; }

@@ -1995,18 +1995,44 @@ ULONGLONG __stdcall xbox_KeQueryInterruptTime(void)
  * ========================================================================= */
 #define XBOX_TSC_HZ 733333333ull
 
+/* (Claude 0.5.5, D1) The frequency and the origin are set once, under an
+ * InitOnce: with the old check a second thread could see the frequency
+ * already set while the origin was still zero and return a counter far
+ * ahead, after which the counter went backwards. RECOMP_FIX_TSC_INIT_ONCE=0
+ * goes back to the plain check. */
+int xbox_RecompFix(const char *name);   /* kernel_bridge.c */
+static LARGE_INTEGER s_tsc_freq;
+static LARGE_INTEGER s_tsc_origin;
+static INIT_ONCE s_tsc_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK tsc_init(PINIT_ONCE once, PVOID arg, PVOID *context)
+{
+    (void)once; (void)arg; (void)context;
+    QueryPerformanceFrequency(&s_tsc_freq);
+    s_tsc_origin.QuadPart = title_qpc();
+    if (s_tsc_freq.QuadPart == 0)
+        s_tsc_freq.QuadPart = 1;
+    return TRUE;
+}
+
 uint64_t xbox_ReadTimeStampCounter(void)
 {
-    static LARGE_INTEGER freq;
-    static LARGE_INTEGER origin;
+    static volatile LONG s_once_fix = -1;
+    LARGE_INTEGER freq, origin;
     LARGE_INTEGER now;
 
-    if (freq.QuadPart == 0) {
-        QueryPerformanceFrequency(&freq);
-        origin.QuadPart = title_qpc();
-        if (freq.QuadPart == 0)
-            freq.QuadPart = 1;
+    if (s_once_fix < 0)
+        s_once_fix = xbox_RecompFix("TSC_INIT_ONCE");
+    if (s_once_fix) {
+        InitOnceExecuteOnce(&s_tsc_once, tsc_init, NULL, NULL);
+    } else if (s_tsc_freq.QuadPart == 0) {
+        QueryPerformanceFrequency(&s_tsc_freq);
+        s_tsc_origin.QuadPart = title_qpc();
+        if (s_tsc_freq.QuadPart == 0)
+            s_tsc_freq.QuadPart = 1;
     }
+    freq = s_tsc_freq;
+    origin = s_tsc_origin;
     now.QuadPart = title_qpc();
 
     {

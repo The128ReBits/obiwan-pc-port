@@ -109,7 +109,10 @@ static int carpeta_del_juego(wchar_t *o, size_t n)
 static void ruta_partidas(const AjEdicion *ed, wchar_t *o, size_t n)
 {
     const char *cp = V("Paths", "carpeta_partidas"); wchar_t sub[64];
-    if (cp[0]) { u8w(cp, o, (int)n); return; }
+    /* Igual que el lanzador: la carpeta propia vale si existe o se puede
+     * crear (con las de encima); si no, se usa la de siempre. Así copias,
+     * restaurar y el juego miran la misma carpeta. */
+    if (cp[0]) { u8w(cp, o, (int)n); if (es_dir(o) || crear_dirs(o)) return; }
     u8w(ed->partidas, sub, 64);
     _snwprintf_s(o, n, _TRUNCATE, L"%s\\saves\\%s", g_local, sub);
 }
@@ -849,16 +852,22 @@ static void dir_copias(wchar_t *o, size_t n) { _snwprintf_s(o, n, _TRUNCATE, L"%
 static int cmp_wdesc(const void *a, const void *b) { return -wcscmp((const wchar_t *)a, (const wchar_t *)b); }
 static int listar_nombres(const wchar_t *pat, int dirs, wchar_t (*o)[MAX_PATH], int max, int quitar_ext)
 {
-    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd); int n = 0, k;
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    /* Se recorre todo y se quedan los "max" más nuevos: FindFirstFile no da
+     * orden, y cortar al llenar dejaba fuera copias recientes. */
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd); int n = 0, k, menor;
+    wchar_t nom[MAX_PATH];
+    if (h == INVALID_HANDLE_VALUE || max <= 0) { if (h != INVALID_HANDLE_VALUE) FindClose(h); return 0; }
     do {
         int esd = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         if (fd.cFileName[0] == L'.' || esd != dirs) continue;
-        wcsncpy_s(o[n], MAX_PATH, fd.cFileName, _TRUNCATE);
-        if (quitar_ext) { wchar_t *p = wcsrchr(o[n], L'.'); if (p) *p = 0; }
-        for (k = 0; k < n; k++) if (!_wcsicmp(o[k], o[n])) break;
-        if (k == n) n++;
-    } while (n < max && FindNextFileW(h, &fd));
+        wcsncpy_s(nom, MAX_PATH, fd.cFileName, _TRUNCATE);
+        if (quitar_ext) { wchar_t *p = wcsrchr(nom, L'.'); if (p) *p = 0; }
+        for (k = 0; k < n; k++) if (!_wcsicmp(o[k], nom)) break;
+        if (k < n) continue;
+        if (n < max) { wcscpy_s(o[n++], MAX_PATH, nom); continue; }
+        for (menor = 0, k = 1; k < n; k++) if (wcscmp(o[k], o[menor]) < 0) menor = k;
+        if (wcscmp(nom, o[menor]) > 0) wcscpy_s(o[menor], MAX_PATH, nom);
+    } while (FindNextFileW(h, &fd));
     FindClose(h);
     qsort(o, (size_t)n, sizeof o[0], cmp_wdesc);
     return n;
@@ -1502,19 +1511,29 @@ static void accion_copiar(void)
 {
     wchar_t d[MAX_PATH], dst[MAX_PATH], f[32], wid[32], s[1200], c[MAX_PATH]; DWORD err = 0; int n;
     const AjEdicion *ed = g_est.ed_xbe ? g_est.ed_xbe : ed_actual();
-    wchar_t viejo[MAX_PATH], dst_k[MAX_PATH]; int k, nk;
+    wchar_t viejo[MAX_PATH], dst_k[MAX_PATH], tmp[MAX_PATH]; int k, nk;
     ruta_partidas(ed, g_est.partidas, MAX_PATH);
     if (contar_partidas(g_est.partidas) == 0) { poner_estado(C_AVISO, L"%s", T(T_COPIA_NADA)); return; }
     dir_copias(d, MAX_PATH); fecha_ahora(f, 32); u8w(ed->id, wid, 32);
-    _snwprintf_s(dst, MAX_PATH, _TRUNCATE, L"%s\\partidas-%s-%s", d, wid, f);
-    n = es_dir(g_est.partidas) ? copiar_arbol(g_est.partidas, dst, &err) : 0;
+    /* 2026-12-13: la copia se hace en una carpeta oculta al lado (empieza
+     * por punto: la lista de copias no la ve) y solo entera pasa a llamarse
+     * partidas-*. Antes una copia cortada salía en la lista y se podía
+     * restaurar como si estuviera bien. */
+    if (_snwprintf_s(dst, MAX_PATH, _TRUNCATE, L"%s\\partidas-%s-%s", d, wid, f) < 0 ||
+        _snwprintf_s(tmp, MAX_PATH, _TRUNCATE, L"%s\\.copiando-%s-%s-%lu", d, wid, f, GetCurrentProcessId()) < 0) {
+        fmt(s, 1200, T_COPIA_ERR, (DWORD)ERROR_FILENAME_EXCED_RANGE); poner_estado(C_ERROR, L"%s", s); return;
+    }
+    if (es_dir(dst) || es_arch(dst)) { fmt(s, 1200, T_COPIA_ERR, (DWORD)ERROR_ALREADY_EXISTS); poner_estado(C_ERROR, L"%s", s); return; }
+    n = es_dir(g_est.partidas) ? copiar_arbol(g_est.partidas, tmp, &err) : (crear_dirs(tmp) ? 0 : -1);
+    if (n < 0 && !err) err = GetLastError();
     for (k = 0; n >= 0 && k < 2; k++) {
         if (!partidas_en_juego(g_est.partidas, k, viejo, MAX_PATH)) continue;
-        _snwprintf_s(dst_k, MAX_PATH, _TRUNCATE, L"%s\\%s", dst, k ? L"TDATA" : L"UDATA");
+        _snwprintf_s(dst_k, MAX_PATH, _TRUNCATE, L"%s\\%s", tmp, k ? L"TDATA" : L"UDATA");
         nk = copiar_arbol(viejo, dst_k, &err);
         n = nk < 0 ? -1 : n + nk;
     }
-    if (n < 0) { fmt(s, 1200, T_COPIA_ERR, err); poner_estado(C_ERROR, L"%s", s); return; }
+    if (n >= 0 && !MoveFileExW(tmp, dst, 0)) { err = GetLastError(); n = -1; }
+    if (n < 0) { if (es_dir(tmp)) a_papelera(tmp); fmt(s, 1200, T_COPIA_ERR, err); poner_estado(C_ERROR, L"%s", s); return; }
     ruta_corta(dst, c, MAX_PATH);
     fmt(s, 1200, T_COPIA_OK, c, n); poner_estado(C_OK, L"%s", s);
     g_copia_sel = 0;

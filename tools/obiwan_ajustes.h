@@ -311,7 +311,7 @@ static const AjDef aj_defs[] = {
   "Efectos de sonido (reverb)", "Sound effects (reverb)",
   "Sí: el chip de sonido de la Xbox se emula entero y el juego pone su reverb y sus efectos. Usa más CPU; si el PC no llega, el juego los quita solo. No: el sonido sin efectos de la 0.5.2.",
   "Yes: the Xbox sound chip is emulated in full and the game adds its reverb and effects. Uses more CPU; if the PC can't keep up, the game drops them by itself. No: the sound without effects, as in 0.5.2.",
-  "Sí;No", "Yes;No", "si", "Desde la 0.5.3 los efectos van de serie." },
+  "Sí;No", "Yes;No", "si", "Desde la 0.5.5 los efectos van de serie." },
 { "Audio", "dispositivo", AJ_TEXTO, NULL, "", "RECOMP_AUDIO_DEVICE",
   XA2 ":103", AJP_AUDIO, 0,
   "Salida de sonido", "Sound output",
@@ -956,7 +956,7 @@ static void aj_entorno(const AjConf *c, AjFn fn, void *ctx)
 static DWORD aj_guardar(const wchar_t *ruta, const AjConf *c)
 {
     static char out[96 * 1024];
-    wchar_t tmp[MAX_PATH + 8];
+    wchar_t tmp[MAX_PATH + 32];
     size_t l = 0; int i; const char *sec = ""; HANDLE f; DWORD wr, err;
 #define AJ_W(...) do { int _r = _snprintf_s(out + l, sizeof out - l, _TRUNCATE, __VA_ARGS__); if (_r > 0) l += (size_t)_r; } while (0)
     AJ_W("; obiwan.ini - ajustes de Star Wars: Obi-Wan (port de PC)\r\n");
@@ -992,8 +992,19 @@ static DWORD aj_guardar(const wchar_t *ruta, const AjConf *c)
     }
 #undef AJ_W
     if (l >= sizeof out - 1) return ERROR_INSUFFICIENT_BUFFER;
-    _snwprintf_s(tmp, MAX_PATH + 8, _TRUNCATE, L"%s.tmp", ruta);
-    f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    /* 2026-12-13: temporal propio de este proceso (PID + intento) y
+     * CREATE_NEW: con el configurador y el lanzador guardando a la vez, un
+     * ruta.tmp común se lo pisaban y podía acabar movido un ini a medias. */
+    {
+        int intento;
+        f = INVALID_HANDLE_VALUE;
+        for (intento = 0; intento < 16 && f == INVALID_HANDLE_VALUE; intento++) {
+            if (_snwprintf_s(tmp, ARRAYSIZE(tmp), _TRUNCATE, L"%s.%lu-%d.tmp", ruta, GetCurrentProcessId(), intento) < 0)
+                return ERROR_FILENAME_EXCED_RANGE;
+            f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (f == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_EXISTS) break;
+        }
+    }
     if (f == INVALID_HANDLE_VALUE) return GetLastError();
     if (!WriteFile(f, out, (DWORD)l, &wr, NULL) || wr != (DWORD)l || !FlushFileBuffers(f)) {
         err = GetLastError(); CloseHandle(f); DeleteFileW(tmp); return err ? err : ERROR_WRITE_FAULT;

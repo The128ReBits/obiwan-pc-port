@@ -493,6 +493,9 @@ static RECOMP_TLS int g_is_spawned_thread = 0;
  * ExitThread from PsTerminateSystemThread -- bridge_thread_main's own return
  * path is the rare one. */
 static RECOMP_TLS uint32_t g_thread_stack_top = 0;
+/* This worker's own TIB + TLS block, freed with its stack (0.5.5: they
+ * used to leak, one per thread that ever ran). */
+static RECOMP_TLS uint32_t g_thread_tib = 0;
 
 /* Deferred file I/O APCs; see xbox_SetDeferredIoApc and deliver_one_apc.
  *
@@ -748,6 +751,21 @@ static void bridge_run_thread_inline(recomp_func_t fn, uint32_t ctx1,
 void guest_cpu_join(void);
 void guest_cpu_part(void);
 
+int xbox_RecompFix(const char *name);
+/* Last thing a worker does: no guest code runs after it, and g_fs_base goes
+ * to zero first so an IRQL publish cannot write into the freed block. */
+static void bridge_free_thread_tib(void)
+{
+    uint32_t tib = g_thread_tib;
+
+    g_thread_tib = 0;
+    if (!tib || !xbox_RecompFix("TIB_FREE"))   /* RECOMP_FIX_TIB_FREE=0: keep */
+        return;
+    if (g_fs_base == tib)
+        g_fs_base = 0;
+    xbox_HeapFree(tib);
+}
+
 static DWORD WINAPI bridge_thread_main(LPVOID param)
 {
     struct bridge_thread_start *s = (struct bridge_thread_start *)param;
@@ -766,6 +784,7 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
     g_thread_obj_va = s->obj_va;
     {
         uint32_t tib = xbox_AllocThreadTib();
+        g_thread_tib = tib;
         if (tib)
             g_fs_base = tib;
         else
@@ -809,6 +828,7 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
      * PsTerminateSystemThread(STATUS_SUCCESS). */
     thobj_exit(g_thread_obj_va, 0);
     g_thread_obj_va = 0;
+    bridge_free_thread_tib();
     return 0;
 }
 
@@ -983,16 +1003,30 @@ static void bridge_PsCreateSystemThreadEx(void)
 
                 stack_top = xbox_AllocThreadStack();
 
+                /* (0.5.5) Failing is the kernel's answer when there is no
+                 * stack or no host thread: running the routine inline here
+                 * hung the caller for good on any worker that waits for
+                 * requests, and a failed CreateThread returned SUCCESS with
+                 * a handle to nothing and leaked the stack. */
                 if (!stack_top) {
                     fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: out of "
-                            "thread stacks, running worker 0x%08X inline\n",
-                            start_routine);
+                            "thread stacks for worker 0x%08X\n", start_routine);
                     fflush(stderr);
-                    bridge_run_thread_inline(fn, start_context1, start_context2);
+                    if (xbox_handle_ptr) BRIDGE_MEM32(xbox_handle_ptr) = 0;
+                    g_eax = 0xC000009Au;   /* STATUS_INSUFFICIENT_RESOURCES */
+                    return;
+                } else if (!bridge_spawn_guest_thread(fn, start_context1,
+                                                      start_context2, stack_top,
+                                                      xbox_handle_ptr, tls_size)) {
+                    fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: host "
+                            "thread for worker 0x%08X not created (error %u)\n",
+                            start_routine, GetLastError());
+                    fflush(stderr);
+                    xbox_FreeThreadStack(stack_top);
+                    if (xbox_handle_ptr) BRIDGE_MEM32(xbox_handle_ptr) = 0;
+                    g_eax = 0xC000009Au;   /* STATUS_INSUFFICIENT_RESOURCES */
+                    return;
                 } else {
-                    bridge_spawn_guest_thread(fn, start_context1, start_context2,
-                                              stack_top, xbox_handle_ptr,
-                                              tls_size);
                     fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: spawned "
                             "worker 0x%08X (ctx=0x%08X, stack top 0x%08X)\n",
                             start_routine, start_context1, stack_top);
@@ -1114,6 +1148,35 @@ static void bridge_MmAllocateSystemMemory(void)
  * has to be honoured rather than satisfied from the general heap. */
 #define XBOX_PHYSICAL_MIRROR_BASE 0x80000000u
 
+/* (Claude 0.5.5, K2 / upstream #337) RECOMP_FIX_CONTIG_PROTECT=0: contiguous
+ * blocks ignore the protection asked for and are not made writable again on
+ * free, as before. */
+static int bridge_contig_protect_fix(void)
+{
+    static volatile LONG s_on = -1;
+    if (s_on < 0)
+        s_on = xbox_RecompFix("CONTIG_PROTECT");
+    return (int)s_on;
+}
+
+/* The protection MmAllocateContiguousMemoryEx was asked for. Only a request
+ * that is not plain read/write costs a VirtualProtect (write-combine and
+ * no-cache bits are dropped, as MmSetAddressProtect drops them), and the
+ * first few are logged. */
+static void bridge_contig_apply_protect(uint32_t xbox_va, uint32_t size,
+                                        uint32_t prot)
+{
+    static volatile LONG s_logged;
+    if (!xbox_va || !size || !bridge_contig_protect_fix())
+        return;
+    if ((prot & 0xFF) == 0x04 || (prot & 0xFF) == 0)
+        return;
+    if (InterlockedIncrement(&s_logged) <= 8)
+        fprintf(stderr, "[CONTIG] block 0x%08X size %u protection 0x%X\n",
+                xbox_va, size, prot);
+    xbox_MmSetAddressProtect(XBOX_TO_NATIVE(xbox_va), size, prot);
+}
+
 static void bridge_MmAllocateContiguousMemoryEx(void)
 {
     uint32_t size = STACK_ARG(0);
@@ -1122,8 +1185,6 @@ static void bridge_MmAllocateContiguousMemoryEx(void)
     uint32_t align = STACK_ARG(3);
     uint32_t prot = STACK_ARG(4);
     uint32_t xbox_va;
-
-    (void)prot;
 
     /*
      * A caller that constrains the range to exactly one allocation's worth is
@@ -1136,12 +1197,18 @@ static void bridge_MmAllocateContiguousMemoryEx(void)
      */
     if (low && high >= low && (high - low + 1) <= size + 0x1000) {
         xbox_va = XBOX_PHYSICAL_MIRROR_BASE + low;
+        if (bridge_contig_protect_fix()) {
+            DWORD old;                       /* writable for the zeroing */
+            VirtualProtect((void *)((uintptr_t)xbox_va + g_xbox_mem_offset),
+                           size, PAGE_READWRITE, &old);
+        }
 
         /* The console hands out zeroed pages here, and titles rely on it:
          * pool headers and free-list roots are assumed clear, so whatever the
          * backing view happened to contain shows up later as structures that
          * are "allocated" but full of garbage. */
         memset((void *)((uintptr_t)xbox_va + g_xbox_mem_offset), 0, size);
+        bridge_contig_apply_protect(xbox_va, size, prot);
         /* Keep the arena from handing the same pages to someone else. */
         xbox_ContiguousClaim(xbox_va, size);
 
@@ -1163,6 +1230,7 @@ static void bridge_MmAllocateContiguousMemoryEx(void)
         return;
     }
     xbox_va = xbox_ContiguousAllocEx(size, align, low, high);
+    bridge_contig_apply_protect(xbox_va, size, prot);
 
     /* RECOMP_CONTIG_CALLERS=N (testing): who asks, for the first N blocks --
      * the guest return address and the stack above it. */
@@ -1209,6 +1277,16 @@ static void bridge_MmAllocateContiguousMemoryEx(void)
 static void bridge_MmFreeContiguousMemory(void)
 {
     uint32_t addr = STACK_ARG(0);
+    /* (Claude 0.5.5, K2 / upstream #337) A block goes back to the arena
+     * writable. The title may have made it read-only (MmSetAddressProtect,
+     * ordinal 182, which Obi-Wan imports), and the arena zeroes the same pages
+     * when it hands them out again: on read-only pages that zeroing faulted. */
+    if (bridge_contig_protect_fix()) {
+        uint32_t n = xbox_ContiguousBlockSize(addr);
+        DWORD old;
+        if (n)
+            VirtualProtect(XBOX_TO_NATIVE(addr), n, PAGE_READWRITE, &old);
+    }
     /* Contiguous blocks come from their own arena, not the heap: passing
      * them to xbox_HeapFree found nothing, so none ever came back. */
     if (!xbox_ContiguousFree(addr))
@@ -3056,6 +3134,7 @@ static void bridge_PsTerminateSystemThread(void)
         g_thread_stack_top = 0;
         thobj_exit(g_thread_obj_va, exit_status);
         g_thread_obj_va = 0;
+        bridge_free_thread_tib();
         ExitThread(exit_status);
     }
 }
@@ -4231,6 +4310,17 @@ static int kernel_fire_timers(long long now, long long *next_due_ms)
         } else {
             g_timers[i].timer_va = 0;      /* one-shot, done */
         }
+        /* Signal under the lock (0.5.5), SignalState before the event: done
+         * after the lock, a KeSetTimer re-arming the timer in between had its
+         * reset undone by this stale signal, and a wait that synced the event
+         * from SignalState between SetEvent and the store reset it again. */
+        {
+            HANDLE ev = ke_shadow_lookup(fired_va);
+            if (ev) {
+                BRIDGE_MEM32(fired_va + 4) = 1;   /* SignalState */
+                SetEvent(ev);
+            }
+        }
         LeaveCriticalSection(&g_timer_lock);
         fired++;
 
@@ -4244,16 +4334,6 @@ static int kernel_fire_timers(long long now, long long *next_due_ms)
                 xbox_DispatchGateLeave();
             } else {
                 xbox_DpcQueue(dpc, 0, 0);
-            }
-        }
-
-        /* Wake anyone parked on the timer's shadow event; a timer with no
-         * DPC is just a kernel sleep. */
-        {
-            HANDLE ev = ke_shadow_lookup(fired_va);
-            if (ev) {
-                SetEvent(ev);
-                BRIDGE_MEM32(fired_va + 4) = 1;   /* SignalState */
             }
         }
     }
@@ -4335,6 +4415,7 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
             fprintf(stderr, "  [KERNEL] timer thread has no TIB; "
                             "timer DPCs will not run\n");
             fflush(stderr);
+            xbox_worker_stack_free(slot);
             return 0;
         }
         g_fs_base = tib;
@@ -4382,10 +4463,25 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
     int i, free_slot = -1;
     uint32_t was_set = 0;
 
+    if (!timer_va) { g_eax = 0; return; }
     if (!g_timer_started) {
-        InitializeCriticalSection(&g_timer_lock);
-        g_timer_started = 1;
-        CloseHandle(CreateThread(NULL, 0, kernel_timer_thread, NULL, 0, NULL));
+        /* Two threads arming their first timer at once used to both init
+         * the lock and start two timer threads (0.5.5). */
+        static volatile LONG once;
+        if (InterlockedCompareExchange(&once, 1, 0) == 0) {
+            HANDLE th;
+            InitializeCriticalSection(&g_timer_lock);
+            th = CreateThread(NULL, 0, kernel_timer_thread, NULL, 0, NULL);
+            if (th)
+                CloseHandle(th);
+            else
+                fprintf(stderr, "  [KERNEL] timer thread not created "
+                                "(error %u)\n", GetLastError());
+            InterlockedExchange((volatile LONG *)&g_timer_started, 1);
+        } else {
+            while (!*(volatile int *)&g_timer_started)
+                Sleep(0);
+        }
     }
 
     EnterCriticalSection(&g_timer_lock);
@@ -4394,19 +4490,25 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
         if (!g_timers[i].timer_va && free_slot < 0) free_slot = i;
     }
     if (free_slot >= 0) {
+        /* A freshly set timer starts unsignaled, like the real KeSetTimer.
+         * This happens before the deadline is published (0.5.5): resetting
+         * after it let a due-now timer fire in between and then wiped its
+         * signal, and a KeWaitForSingleObject on that timer slept forever.
+         * Only when it is armed: a dropped timer that also lost its signal
+         * would never wake its waiter. */
+        HANDLE ev = ke_shadow_lookup(timer_va);
+        if (ev)
+            ResetEvent(ev);
+        BRIDGE_MEM32(timer_va + 4) = 0;   /* SignalState */
         g_timers[free_slot].timer_va  = timer_va;
         g_timers[free_slot].dpc_va    = dpc_va;
         g_timers[free_slot].due_ms    = kernel_timer_clock_ms() + delay_ms;
         g_timers[free_slot].period_ms = period_ms;
+    } else {
+        fprintf(stderr, "  [KERNEL] KeSetTimer: all %d timer slots in use; "
+                        "timer %08X dropped\n", XBOX_MAX_TIMERS, timer_va);
     }
     LeaveCriticalSection(&g_timer_lock);
-
-    /* A freshly set timer starts unsignaled, like the real KeSetTimer. */
-    {
-        HANDLE ev = ke_shadow_lookup(timer_va);
-        if (ev)
-            ResetEvent(ev);
-    }
     g_eax = was_set;
 }
 
@@ -4430,7 +4532,7 @@ int xbox_kernel_cancel_timer(uint32_t timer_va)
 {
     int i, was_set = 0;
 
-    if (!g_timer_started)
+    if (!timer_va || !g_timer_started)   /* 0 would match every free slot */
         return 0;
     EnterCriticalSection(&g_timer_lock);
     for (i = 0; i < XBOX_MAX_TIMERS; i++)
@@ -5359,8 +5461,28 @@ static void bridge_NtReadFile(void)
         off.HighPart = (LONG)BRIDGE_MEM32(offset_va + 4);
         poff = &off;
     }
-    g_eax = (uint32_t)xbox_NtReadFile(handle, NULL, NULL, NULL, &ios,
-                XBOX_TO_NATIVE(buffer_va), length, poff);
+    /* (Claude 0.5.5, K2 / upstream #393) The kernel keeps a file's current
+     * byte offset only for a synchronous file object; a read at an explicit
+     * offset on an asynchronous one leaves it where it was. The host read
+     * moves it to the end of the read, so a title that keeps its own cursor
+     * and moves the pointer itself afterwards would skip every other chunk.
+     * Only under RECOMP_ASYNC_IO (off for Obi-Wan); RECOMP_FIX_ASYNC_KEEP_POS=0
+     * lets the host move it as before. */
+    {
+        static int s_keep_fix = -1;
+        int keep_pos = poff && bridge_async_io_enabled() &&
+                       bridge_handle_is_async(STACK_ARG(0));
+        LARGE_INTEGER zero = {0}, pos;
+        if (keep_pos) {
+            if (s_keep_fix < 0) s_keep_fix = xbox_RecompFix("ASYNC_KEEP_POS");
+            keep_pos = s_keep_fix &&
+                       SetFilePointerEx(handle, zero, &pos, FILE_CURRENT);
+        }
+        g_eax = (uint32_t)xbox_NtReadFile(handle, NULL, NULL, NULL, &ios,
+                    XBOX_TO_NATIVE(buffer_va), length, poff);
+        if (keep_pos)
+            SetFilePointerEx(handle, pos, NULL, FILE_BEGIN);
+    }
 
     /* What a read actually delivered. A decoder that rejects its input cannot
      * say whether the bytes were wrong or the read was, and the two look
@@ -6138,11 +6260,12 @@ static void bridge_IoCreateDevice(void)
  * BOOLEAN KeCancelTimer(PKTIMER Timer) -- returns whether it was set. */
 static void bridge_KeCancelTimer(void)
 {
-/* Both halves: the shadow object this runtime keeps, and the firing
-     * table above, or a cancelled timer keeps calling its DPC. */
-    uint32_t timer_va = STACK_ARG(0);
-    int armed = xbox_kernel_cancel_timer(timer_va);
-    g_eax = (uint32_t)xbox_KeCancelTimer(XBOX_TO_NATIVE(timer_va)) || armed;
+/* Only the firing table above: guest timers are armed there and nowhere
+     * else. (0.5.5) This also called the native xbox_KeCancelTimer on the
+     * guest KTIMER, whose layout differs (its Inserted byte and timer handle
+     * land on the guest header and list entry): a non-zero byte there sent
+     * the dispatcher header to DeleteTimerQueueTimer as a handle. */
+    g_eax = (uint32_t)xbox_kernel_cancel_timer(STACK_ARG(0));
 }
 
 /* ── KeDisconnectInterrupt (ordinal 100, 1 arg) */
@@ -8146,6 +8269,15 @@ static void bridge_RtlLeaveCriticalSectionAndRegion(void)
 /* 306: BOOLEAN RtlTryEnterCriticalSection(PRTL_CRITICAL_SECTION) */
 static void bridge_RtlTryEnterCriticalSection(void)
 {
+    /* (Claude 0.5.5, K1) RECOMP_FIX_CS_TRY_UNIFIED=0 goes back to the
+     * separate try table below. */
+    static int s_unified = -1;
+    if (s_unified < 0) s_unified = xbox_RecompFix("CS_TRY_UNIFIED");
+    if (s_unified) {
+        g_eax = xbox_RtlTryEnterCriticalSection(
+            (PRTL_CRITICAL_SECTION)XBOX_TO_NATIVE(STACK_ARG(0))) ? 1 : 0;
+        return;
+    }
     CRITICAL_SECTION *cs = bridge_try_cs_shadow(STACK_ARG(0));
     if (!cs) { g_eax = 0; return; }
     g_eax = TryEnterCriticalSection(cs) ? 1 : 0;
@@ -9966,11 +10098,15 @@ static void bridge_PsCreateSystemThread(void)
                     return;
                 }
                 stack_top = xbox_AllocThreadStack();
-                if (!stack_top) {
-                    bridge_run_thread_inline(fn, start_context1, start_context2);
-                } else {
-                    bridge_spawn_guest_thread(fn, start_context1, start_context2,
-                                              stack_top, xbox_handle_ptr, 0);
+                /* Same as PsCreateSystemThreadEx (0.5.5): fail, never run
+                 * the worker inline on its creator. */
+                if (!stack_top || !bridge_spawn_guest_thread(fn, start_context1,
+                        start_context2, stack_top, xbox_handle_ptr, 0)) {
+                    xbox_FreeThreadStack(stack_top);
+                    if (xbox_handle_ptr)
+                        BRIDGE_MEM32(xbox_handle_ptr) = 0;
+                    g_eax = 0xC000009Au;    /* STATUS_INSUFFICIENT_RESOURCES */
+                    return;
                 }
             }
         } else {

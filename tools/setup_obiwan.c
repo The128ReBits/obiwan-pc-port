@@ -28,7 +28,7 @@
 #include <stdlib.h>
 #include <wchar.h>
 
-#define APP_VERSION   L"0.5.3"
+#define APP_VERSION   L"0.5.5"
 #define APP_NAME      L"Star Wars Obi-Wan (PC)"
 #define FOLDER_NAME   L"Star Wars Obi-Wan PC"
 #define UNINST_KEY    L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ObiWanPCPort"
@@ -564,7 +564,23 @@ static BOOL install_vs(wchar_t *vs, int cap)
 
 /* ---------------------------------------------------------------- payload, shortcuts, uninstall entry */
 
-static BOOL unpack_payload(const wchar_t *dir)
+/* Borra del todo una carpeta temporal que creó esta misma instalación. */
+static void remove_own_tree(const wchar_t *dir)
+{
+    wchar_t dbl[1026]; SHFILEOPSTRUCTW op;
+    memset(dbl, 0, sizeof dbl);
+    wcsncpy_s(dbl, 1024, dir, _TRUNCATE);
+    memset(&op, 0, sizeof op);
+    op.wFunc = FO_DELETE; op.pFrom = dbl;
+    op.fFlags = FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+    SHFileOperationW(&op);
+}
+
+static BOOL unpack_payload_to(const wchar_t *dir, const wchar_t *dest);
+static BOOL unpack_payload(const wchar_t *dir) { return unpack_payload_to(dir, dir); }
+
+/* dir: where the temporary zip goes; dest: where it is unpacked. */
+static BOOL unpack_payload_to(const wchar_t *dir, const wchar_t *dest)
 {
     HRSRC r = FindResourceW(NULL, MAKEINTRESOURCEW(RES_PAYLOAD), RT_RCDATA);
     HGLOBAL g = r ? LoadResource(NULL, r) : NULL;
@@ -577,7 +593,7 @@ static BOOL unpack_payload(const wchar_t *dir)
         return FALSE;
     }
     wchar_t zip[1024], sys[MAX_PATH], cmd[4096];
-    _snwprintf_s(zip, 1024, _TRUNCATE, L"%s\\_instalador.zip", dir);
+    _snwprintf_s(zip, 1024, _TRUNCATE, L"%s\\_instalador-%lu.zip", dir, GetCurrentProcessId());
     HANDLE f = CreateFileW(zip, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) { say(T5("No se puede escribir en %s", "Cannot write to %s",
                                             "Impossible d’écrire dans %s",
@@ -591,7 +607,7 @@ static BOOL unpack_payload(const wchar_t *dir)
                                         "Schreiben nach %s nicht möglich",
                                         "Impossibile scrivere in %s"), dir); return FALSE; }
     GetSystemDirectoryW(sys, MAX_PATH);
-    _snwprintf_s(cmd, 4096, _TRUNCATE, L"\"%s\\tar.exe\" -xf \"%s\" -C \"%s\"", sys, zip, dir);
+    _snwprintf_s(cmd, 4096, _TRUNCATE, L"\"%s\\tar.exe\" -xf \"%s\" -C \"%s\"", sys, zip, dest);
     DWORD code = run(cmd, dir, NULL, 0);
     DeleteFileW(zip);
     if (code != 0) { say(T5("Falló la descompresión (tar.exe, código %ld).", "Unpacking failed (tar.exe, code %ld).",
@@ -787,26 +803,45 @@ static BOOL do_install(void)
         return FALSE;
     }
 
-    status(T5("Copiando los archivos del instalador…", "Copying the installer files…",
-              "Copie des fichiers d’installation…",
-              "Installationsdateien werden kopiert…",
-              "Copia dei file di installazione…"));
-    if (!unpack_payload(dir)) return FALSE;
-    _snwprintf_s(py, 1024, _TRUNCATE, L"%s\\python\\python.exe", dir);
+    /* 2026-12-13: la ISO se comprueba ANTES de tocar la carpeta: los archivos
+     * del instalador se descomprimen primero en una carpeta de prueba
+     * (_comprobando-PID) y la ISO se mira con ese Python. Antes se
+     * descomprimía encima de la instalación y, si la ISO no valía, una
+     * actualización quedaba a medias (archivos nuevos con el juego viejo). */
+    wchar_t stage[1024];
+    _snwprintf_s(stage, 1024, _TRUNCATE, L"%s\\_comprobando-%lu", dir, GetCurrentProcessId());
+    status(T5("Comprobando tu ISO…", "Checking your ISO…",
+              "Vérification de votre ISO…",
+              "Deine ISO wird geprüft…",
+              "Verifica della tua ISO…"));
+    if (make_dirs(stage) || !unpack_payload_to(dir, stage)) { remove_own_tree(stage); return FALSE; }
+    _snwprintf_s(py, 1024, _TRUNCATE, L"%s\\python\\python.exe", stage);
     if (!file_exists(py)) {
+        remove_own_tree(stage);
         say(T5("Falta %s después de descomprimir.", "%s is missing after unpacking.",
                "%s est absent après l’extraction.", "%s fehlt nach dem Entpacken.",
                "%s manca dopo l’estrazione."), L"python\\python.exe");
         return FALSE;
     }
-
-    status(T5("Comprobando tu ISO…", "Checking your ISO…",
-              "Vérification de votre ISO…",
-              "Deine ISO wird geprüft…",
-              "Verifica della tua ISO…"));
     _snwprintf_s(cmd, 4096, _TRUNCATE, L"\"%s\" -X utf8 -B tools\\instalar_obiwan.py --idioma %s --comprobar-iso --iso \"%s\"",
                  py, k_language_codes[g_lang], g_iso_path);
-    if (run(cmd, dir, NULL, 0) != 0) {
+    DWORD iso_rc = run(cmd, stage, NULL, 0);
+    remove_own_tree(stage);
+    if (iso_rc == 0) {
+        status(T5("Copiando los archivos del instalador…", "Copying the installer files…",
+                  "Copie des fichiers d’installation…",
+                  "Installationsdateien werden kopiert…",
+                  "Copia dei file di installazione…"));
+        if (!unpack_payload(dir)) return FALSE;
+        _snwprintf_s(py, 1024, _TRUNCATE, L"%s\\python\\python.exe", dir);
+        if (!file_exists(py)) {
+            say(T5("Falta %s después de descomprimir.", "%s is missing after unpacking.",
+                   "%s est absent après l’extraction.", "%s fehlt nach dem Entpacken.",
+                   "%s manca dopo l’estrazione."), L"python\\python.exe");
+            return FALSE;
+        }
+    }
+    if (iso_rc != 0) {
         say(T5("Esa ISO no sirve. De momento solo funciona Star Wars: Obi-Wan (USA).",
               "That ISO can't be used. For now only Star Wars: Obi-Wan (USA) works.",
                "Cette ISO est incompatible. Pour l’instant, seule l’édition américaine de Star Wars: Obi-Wan fonctionne.",

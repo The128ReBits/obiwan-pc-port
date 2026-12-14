@@ -73,8 +73,9 @@ static uint32_t grp_of(uint32_t m)
 {
     if (m >= 0x1B00 && m < 0x1C00) return GRP_TEX;
     if ((m >= 0x0260 && m < 0x0290) || (m >= 0x0A60 && m < 0x0AE0) || (m >= 0x1E40 && m < 0x1E80) || (m >= 0x09C0 && m < 0x09D0)
-        || m == 0x029C || m == 0x02A4 || m == 0x02A8 || m == 0x0300 || m == 0x033C || m == 0x0340) return GRP_COMB;
+        || m == 0x1E20 || m == 0x1E24 || m == 0x029C || m == 0x02A4 || m == 0x02A8 || m == 0x0300 || m == 0x033C || m == 0x0340) return GRP_COMB;
     if ((m >= 0x1720 && m < 0x17C0) || (m >= 0x0B00 && m < 0x0C00) || (m >= 0x1E90 && m < 0x1EA8)) return 0;   /* vertex arrays, program, constants */
+    if (m == 0x037C) return GRP_OTHER;          /* (0.5.5) SHADE_MODE: FLAT_SHADE picks the pixel shader from it */
     if (m >= 0x0304 && m < 0x0400) return 0;   /* (1.9.5) blend, depth, stencil, cull, clip: nothing the stages read */
     return GRP_OTHER;
 }
@@ -121,6 +122,7 @@ static struct {
     /* register combiners */
     uint32_t c_icw[8], c_ocw[8], a_icw[8], a_ocw[8], factor0[8], factor1[8];
     uint32_t comb_ctl, spec_fog0, spec_fog1, shader_prog, fog_color, fog_enable, fog_mode;
+    uint32_t final_const[2];   /* (0.5.5) SET_SPECULAR_FOG_FACTOR 0x1E20/0x1E24 */
     float    fog_params[3];
     int      comb_seen;            /* the title has programmed the combiners */
     /* stats */
@@ -392,6 +394,8 @@ static int sw3d_method(uint32_t method, uint32_t param)
     case 0x0378: s_3d.st_zpass = param; return 1;
     case 0x0288: s_3d.spec_fog0 = param; return 1;         /* COMBINER_SPECULAR_FOG_CW0 */
     case 0x028C: s_3d.spec_fog1 = param; return 1;         /* COMBINER_SPECULAR_FOG_CW1 */
+    case 0x1E20: s_3d.final_const[0] = param; return 1;    /* SPECULAR_FOG_FACTOR 0: final C0 */
+    case 0x1E24: s_3d.final_const[1] = param; return 1;    /* SPECULAR_FOG_FACTOR 1: final C1 */
     case 0x1E60: s_3d.comb_ctl = param; return 1;          /* COMBINER_CONTROL */
     case 0x1E70: s_3d.shader_prog = param; return 1;       /* SHADER_STAGE_PROGRAM */
     case 0x1E74: s_dot_map = param; return 1;              /* DOT_RGBMAPPING */
@@ -772,6 +776,117 @@ static int fetch_attr_any(uint32_t a, uint32_t index, float out[4])
 extern int xbox_RecompFix(const char *name);   /* kernel_bridge.c */
 static int s_fix_light2 = -1;
 static int sw3d_fix_light2(void) { if (s_fix_light2 < 0) s_fix_light2 = xbox_RecompFix("FF_LIGHT2"); return s_fix_light2; }
+
+/* (Claude, 0.5.5 report A1, 2026-12-13) RECOMP_FIX_WINDOW_CLIP. The NV2A
+ * clips every draw to its eight window rectangles (SET_WINDOW_CLIP_TYPE
+ * 0x02B4, HORIZONTAL 0x02C0 and VERTICAL 0x02E0, xmin | xmax << 16 each, both
+ * inclusive), on top of the surface clip. Only the surface clip was applied;
+ * 0x02B4 was read by a log line alone. In the inclusive mode the title uses
+ * (0x02B4 = 0 in the Jin'ha traces) a pixel draws when it lies in any
+ * window; the bounding box of those windows becomes a scissor, in surface
+ * pixels, max exclusive. A slot still 0 was never written (the hardware
+ * copies a slot's value to the later ones), so it is left out; an empty
+ * window covers nothing. Returns 0 to leave the surface clip alone: the fix
+ * is off, the type is exclusive (not a rectangle; told once), or no window
+ * was ever set. =0: the surface clip only, as before. */
+static int nv2a_window_clip(int *x0, int *y0, int *x1, int *y1)
+{
+    static int fix = -1, told;
+    int i, any = 0, bx0 = 0x7FFFFFFF, by0 = 0x7FFFFFFF, bx1 = -1, by1 = -1;
+    if (fix < 0) fix = xbox_RecompFix("WINDOW_CLIP");
+    if (!fix || (!s_ffr[0x02C0 / 4] && !s_ffr[0x02E0 / 4])) return 0;
+    if (s_ffr[0x02B4 / 4] & 1) {
+        if (!told) { told = 1; fprintf(stderr, "  [WINCLIP] exclusive window clip (0x02B4 = %X) not emulated\n", s_ffr[0x02B4 / 4]); }
+        return 0;
+    }
+    for (i = 0; i < 8; i++) {
+        uint32_t h = s_ffr[0x02C0 / 4 + i], v = s_ffr[0x02E0 / 4 + i];
+        int wx0 = (int)(h & 0xFFF), wx1 = (int)((h >> 16) & 0xFFF) + 1;
+        int wy0 = (int)(v & 0xFFF), wy1 = (int)((v >> 16) & 0xFFF) + 1;
+        if (i && !h && !v) continue;
+        if (wx1 <= wx0 || wy1 <= wy0) continue;
+        if (wx0 < bx0) bx0 = wx0;
+        if (wy0 < by0) by0 = wy0;
+        if (wx1 > bx1) bx1 = wx1;
+        if (wy1 > by1) by1 = wy1;
+        any = 1;
+    }
+    if (!any) return 0;
+    *x0 = bx0; *y0 = by0; *x1 = bx1; *y1 = by1;
+    return 1;
+}
+
+/* (Claude, 0.5.5 report A2, 2026-12-13) RECOMP_FIX_FLAT_SHADE. SET_SHADE_MODE
+ * (0x037C) FLAT = 0x1D00 gives each triangle the colours of one vertex, the
+ * provoking vertex SET_PROVOKING_VERTEX (0x09FC) names: 1 the first, 0 the
+ * last, with OpenGL's rules (a fan's triangle i takes vertex i or i+1, a
+ * polygon vertex 0). Only smooth shading was drawn; the Jin'ha traces switch
+ * to FLAT for some draws with 0x09FC = 1. Returns -1 for smooth (or the fix
+ * off), else the 0x09FC bit. =0: always smooth, as before. */
+static int nv2a_flat_pv(void)
+{
+    static int fix = -1;
+    if (fix < 0) fix = xbox_RecompFix("FLAT_SHADE");
+    if (!fix || s_ffr[0x037C / 4] != 0x1D00) return -1;
+    return (int)(s_ffr[0x09FC / 4] & 1);
+}
+
+/* The triangle a b c, in the winding the list gives it, turned so that the
+ * provoking vertex p comes first (Direct3D 11 and the software triangle take
+ * a flat triangle's colours from its first vertex). A rotation keeps the
+ * winding, so culling and the rasterised pixels stay the same. */
+static void nv2a_pv_rotate(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t p)
+{
+    uint32_t t;
+    if (*a == p) return;
+    if (*b == p) { t = *a; *a = *b; *b = *c; *c = t; }
+    else if (*c == p) { t = *c; *c = *b; *b = *a; *a = t; }
+}
+
+/* A primitive's triangles, each with its provoking vertex first (pv as
+ * nv2a_flat_pv returns it, not -1). The same triangles, count and winding
+ * as the smooth expansions; last-vertex quads split on the other diagonal so
+ * both halves hold vertex 3. Returns 0 for a primitive that has no
+ * triangles. */
+typedef void (*nv2a_tri_fn)(uint32_t a, uint32_t b, uint32_t c, void *ctx);
+static int nv2a_flat_tris(const uint32_t *x, uint32_t n, uint32_t prim, int pv, nv2a_tri_fn fn, void *ctx)
+{
+    uint32_t i, a, b, c;
+#define PVT(A, B, C, P) do { a = (A); b = (B); c = (C); nv2a_pv_rotate(&a, &b, &c, (P)); fn(a, b, c, ctx); } while (0)
+    switch (prim) {
+    case NV_PRIM_TRIANGLES:
+        for (i = 0; i + 2 < n; i += 3) PVT(x[i], x[i+1], x[i+2], pv ? x[i] : x[i+2]);
+        break;
+    case NV_PRIM_TRIANGLE_STRIP:
+        for (i = 0; i + 2 < n; i++) {
+            if (i & 1) PVT(x[i+1], x[i], x[i+2], pv ? x[i] : x[i+2]);
+            else       PVT(x[i], x[i+1], x[i+2], pv ? x[i] : x[i+2]);
+        }
+        break;
+    case NV_PRIM_TRIANGLE_FAN:
+        for (i = 1; i + 1 < n; i++) PVT(x[0], x[i], x[i+1], pv ? x[i] : x[i+1]);
+        break;
+    case NV_PRIM_POLYGON:
+        for (i = 1; i + 1 < n; i++) fn(x[0], x[i], x[i+1], ctx);
+        break;
+    case NV_PRIM_QUADS:
+        for (i = 0; i + 3 < n; i += 4) {
+            if (pv) { fn(x[i], x[i+1], x[i+2], ctx); fn(x[i], x[i+2], x[i+3], ctx); }
+            else    { fn(x[i+3], x[i], x[i+1], ctx); fn(x[i+3], x[i+1], x[i+2], ctx); }
+        }
+        break;
+    case NV_PRIM_QUAD_STRIP:
+        for (i = 0; i + 3 < n; i += 2) {
+            if (pv) { fn(x[i], x[i+1], x[i+3], ctx); fn(x[i], x[i+3], x[i+2], ctx); }
+            else    { PVT(x[i], x[i+1], x[i+3], x[i+3]); PVT(x[i], x[i+3], x[i+2], x[i+3]); }
+        }
+        break;
+    default:
+        return 0;
+    }
+#undef PVT
+    return 1;
+}
 /* (Claude completo-9, 2026-11-29) RECOMP_LUZ_LOG=1 (also RECOMP_MEDIR=1),
  * diagnostic, off by default: each distinct fixed-function lighting state the
  * game draws with is written once as a [LUZ2] line (up to 96), with the
@@ -1013,6 +1128,20 @@ static float sw3d_ff_fog_dist(float in[16][4], const SwVert *v)
     }
 }
 
+/* (Claude, 0.5.5 report A8, 2026-12-13) RECOMP_FIX_FF_RCC (upstream #372): the
+ * fixed-function divide as the XDK's vertex programs do it, RCC of w (the
+ * interpreter's ILU_RCC clamp) and a multiply-add with the viewport offset,
+ * instead of c / w. A floor drawn with the fixed function and its lights with
+ * a program under depth EQUAL then get the same window position to the last
+ * bit (Splinter Cell's speckled lights upstream). =0: c / w, as before. */
+static float sw3d_rcc(float x)
+{
+    float r = 1.0f / x, ar = fabsf(r);
+    if (ar < 5.42101e-20f) ar = 5.42101e-20f;
+    else if (ar > 1.884467e+19f) ar = 1.884467e+19f;
+    return (r < 0 || (r == 0 && signbit(r))) ? -ar : ar;
+}
+
 /* The A/B uses frozen decoded inputs for both processors. */
 static int sw3d_transform_loaded(float in[16][4], SwVert *v)
 {
@@ -1042,7 +1171,16 @@ static int sw3d_transform_loaded(float in[16][4], SwVert *v)
             c[i] = M[4*i+0]*P[0] + M[4*i+1]*P[1] + M[4*i+2]*P[2] + M[4*i+3]*P[3];
         w = c[3];
         if (w == 0.0f) w = 1.0f;
-        sx = c[0] / w + s_3d.vp_off[0]; sy = c[1] / w + s_3d.vp_off[1]; sz = c[2] / w + s_3d.vp_off[2];
+        {
+            static int frcc = -1;
+            if (frcc < 0) frcc = xbox_RecompFix("FF_RCC");
+            if (frcc) {
+                const float r = sw3d_rcc(w);
+                sx = c[0] * r + s_3d.vp_off[0]; sy = c[1] * r + s_3d.vp_off[1]; sz = c[2] * r + s_3d.vp_off[2];
+            } else {
+                sx = c[0] / w + s_3d.vp_off[0]; sy = c[1] / w + s_3d.vp_off[1]; sz = c[2] / w + s_3d.vp_off[2];
+            }
+        }
         int lit = sw3d_lit_color(in, &v->a[SA_D0], &v->a[SA_D1]);
         if (lit) {}
         else if (s_gpu.attr[3].size) memcpy(&v->a[SA_D0], in[3], 4 * sizeof(float));
@@ -1400,6 +1538,8 @@ static inline int texc_conv(uint32_t fmt, const uint8_t *p, uint32_t *o)
     case 0x1D: t = *(const uint16_t *)p; *o = (expand((t >> 12) & 0x0F, 4) << 24) | (expand((t >> 8) & 0x0F, 4) << 16) | (expand((t >> 4) & 0x0F, 4) << 8) | expand(t & 0x0F, 4); return 1;
     case 0x13: t = *p; *o = 0xFF000000u | (t << 16) | (t << 8) | t; return 1;
     case 0x1F: *o = ((uint32_t)*p << 24) | 0x00FFFFFFu; return 1;
+    case 0x1B: t = *p; *o = (t << 24) | (t << 16) | (t << 8) | t; return 1;          /* (0.5.5) LIN_AY8 */
+    case 0x20: t = *(const uint16_t *)p; *o = ((t >> 8) << 24) | ((t & 0xFFu) * 0x010101u); return 1;   /* (0.5.5) LIN_A8Y8 */
     /* (Obi-Wan port) depth formats: the raw depth, not a colour -- 24 bits in
      * R:G:B, 16 bits in R:G -- for the shader's compare (sdepth) to read back */
     case 0x2E: case 0x2F: *o = 0xFF000000u | (*(const uint32_t *)p >> 8); return 1;
@@ -1414,7 +1554,8 @@ static uint32_t texc_bpp(uint32_t fmt)
     case 0x2E: case 0x2F: return 4;                 /* (Obi-Wan port) LIN_D24S8, LIN_F24S8 */
     case 0x30: case 0x31: return 2;                 /* (Obi-Wan port) LIN_D16, LIN_F16 */
     case 0x10: case 0x1C: case 0x11: case 0x1D: return 2;
-    case 0x13: case 0x1F: return 1;
+    case 0x20: return 2;                            /* (0.5.5) LIN_A8Y8 */
+    case 0x13: case 0x1F: case 0x1B: return 1;      /* (0.5.5) + LIN_AY8 */
     default: return 0;
     }
 }
@@ -1777,8 +1918,17 @@ static void sw3d_comb_prepare(void)
         argb_to_f(s_3d.factor0[(ctl >> 12) & 1 ? i : 0], s_cf0[i]);
         argb_to_f(s_3d.factor1[(ctl >> 16) & 1 ? i : 0], s_cf1[i]);
     }
-    argb_to_f(s_3d.factor0[0], s_ff0);
-    argb_to_f(s_3d.factor1[0], s_ff1);
+    /* (Claude 0.5.5) RECOMP_FIX_FINAL_COMB_CONST: the final combiner's C0/C1
+     * are NV_PGRAPH_SPECFOGFACTOR0/1, written by SET_SPECULAR_FOG_FACTOR
+     * (0x1E20/0x1E24; the XDK's PSFinalCombinerConstant0/1), not the general
+     * stages' COMBINEFACTOR0/1[0] -- as xemu reads them (glsl/psh.c, stage 8).
+     * Jin'ha writes them ~4000 times a second. =0: stage 0's factors, as before. */
+    {
+        static int fin = -1;
+        if (fin < 0) fin = xbox_RecompFix("FINAL_COMB_CONST");
+        argb_to_f(fin ? s_3d.final_const[0] : s_3d.factor0[0], s_ff0);
+        argb_to_f(fin ? s_3d.final_const[1] : s_3d.factor1[0], s_ff1);
+    }
     s_fogc[0] = (c & 0xFF) / 255.0f; s_fogc[1] = ((c >> 8) & 0xFF) / 255.0f;
     s_fogc[2] = ((c >> 16) & 0xFF) / 255.0f; s_fogc[3] = 1.0f;
 }
@@ -1919,6 +2069,47 @@ static inline float cin_a(const CIn *c, float R[16][4])
     return cmap(c->alpha ? R[c->reg][3] : R[c->reg][2], c->map);
 }
 
+/* (Claude, 0.5.5 report A3, 2026-12-13) the CPU rasterizer's side of
+ * RECOMP_FIX_TEX_CLIPPLANE / RECOMP_FIX_TEX_BUMPENV, as the D3D11 shaders do
+ * it (nv2a_d3d11_shaders.h sclip / sbump, after xemu psh.c): a mode-5 stage
+ * gives texel 0 and kills the pixel when a coordinate fails its 0x17F8 test;
+ * a mode 6/7 stage offsets its 2D coordinate by the source stage's signed
+ * blue/green through the TEX+28..34 matrix and, for 7, scales the texel by
+ * (TEX+38 * source red + TEX+3C). The kill is taken after shading, where the
+ * alpha test is (stencil and depth were already updated, as for that test). */
+/* RECOMP_FIX_SW_POINTS (sw3d_points): the batch's quads are points, never culled */
+static int s_sw3d_nocull;
+/* per raster thread: sw3d_combine runs on up to SW3D_MAX_RT threads at once */
+#if defined(_MSC_VER)
+static __declspec(thread) int s_sw3d_kill;
+#else
+static __thread int s_sw3d_kill;
+#endif
+static int sw3d_fix_a3(int which)
+{
+    static int f[2] = { -1, -1 };
+    if (f[which] < 0) f[which] = xbox_RecompFix(which ? "TEX_BUMPENV" : "TEX_CLIPPLANE");
+    return f[which];
+}
+static float sw3d_sgn3(float x) { x *= 255.0f; return x >= 128.0f ? (x - 256.0f) / 127.0f : x / 127.0f; }
+static void sw3d_bump(int st, const float *tc, float R[16][4])
+{
+    float m[6], t[4], du, dv, l;
+    int in = st == 1 ? 0 : st == 2 ? (int)((s_other_in >> 20) & 1) : (int)((s_other_in >> 21) & 3);
+    const float *src = R[8 + in];
+    memcpy(m, &s_ffr[(0x1B28 + 0x40 * st) / 4], sizeof m);   /* 00 01 11 10 scale offset */
+    du = sw3d_sgn3(src[2]); dv = sw3d_sgn3(src[1]);
+    t[0] = tc[0] + m[0] * du + m[3] * dv;
+    t[1] = tc[1] + m[1] * du + m[2] * dv;
+    t[2] = tc[2]; t[3] = 1.0f;
+    sw3d_sample(st, t, R[8 + st]);
+    if (s_stage[st].mode == 7) {
+        int i;
+        l = m[4] * src[0] + m[5];
+        for (i = 0; i < 4; i++) R[8 + st][i] *= l;
+    }
+}
+
 static __attribute__((noinline)) void sw3d_combine(const float *att, float out[4])
 {
     float R[16][4];
@@ -1928,11 +2119,21 @@ static __attribute__((noinline)) void sw3d_combine(const float *att, float out[4
     memset(R[0], 0, sizeof R[0]);
     memset(R[6], 0, 2 * sizeof R[0]);
     memset(R[12], 0, 4 * sizeof R[0]);
-    for (st = 0; st < 4; st++)
-        if (s_tex_used[st])
-            sw3d_sample(st, &att[SA_T0 + 4 * st], R[8 + st]);
+    for (st = 0; st < 4; st++) {
+        const float *tc = &att[SA_T0 + 4 * st];
+        uint32_t m = s_stage[st].mode;
+        if (m == 5 && sw3d_fix_a3(0)) {          /* (0.5.5 A3) CLIPPLANE */
+            uint32_t cm = (s_ffr[0x17F8 / 4] >> (4 * st)) & 15u, j;
+            for (j = 0; j < 4; j++)
+                if (((cm >> j) & 1) ? tc[j] >= 0.0f : tc[j] < 0.0f) s_sw3d_kill = 1;
+            memset(R[8 + st], 0, sizeof R[0]);
+        } else if (s_tex_used[st] && st && (m == 6 || m == 7) && s_stage[st].enabled && sw3d_fix_a3(1))
+            sw3d_bump(st, tc, R);                /* (0.5.5 A3) BUMPENVMAP(_LUM) */
+        else if (s_tex_used[st])
+            sw3d_sample(st, tc, R[8 + st]);
         else
             memset(R[8 + st], 0, sizeof R[0]);
+    }
     memcpy(R[4], &att[SA_D0], 4 * sizeof(float));
     memcpy(R[5], &att[SA_D1], 4 * sizeof(float));
     {
@@ -1944,6 +2145,11 @@ static __attribute__((noinline)) void sw3d_combine(const float *att, float out[4
              * exp2 p0 + 2^(-32*(d*p1)^2) - 1.5. The XDK sets p0=p1=1 for a
              * shader that writes the factor itself, which comes out as d. */
             float dd = att[SA_FOG], f;
+            static int finf = -1;   /* (Claude, 0.5.5 report A6) RECOMP_FIX_FOG_INF_GENERIC */
+            if (finf < 0) finf = xbox_RecompFix("FOG_INF_GENERIC");
+            if (finf && isinf(dd)) {   /* as the D3D11 path (#343) */
+                fc[3] = (s_3d.fog_mode == 0x801 || s_3d.fog_mode == 0x802 || s_3d.fog_mode == 0x803) ? 0.0f : 1.0f;
+            } else {
             switch (s_3d.fog_mode) {
             case 0x800: case 0x802:
                 if (s_3d.fog_mode == 0x802) dd = fabsf(dd);
@@ -1957,6 +2163,7 @@ static __attribute__((noinline)) void sw3d_combine(const float *att, float out[4
                 f = s_3d.fog_params[0] + dd * s_3d.fog_params[1] - 1.0f; break;
             }
             fc[3] = fminf(fmaxf(f, 0.0f), 1.0f);
+            }
         }
         memcpy(R[3], fc, sizeof fc);
     }
@@ -2208,7 +2415,7 @@ static void sw3d_tri_raster(const SwVert *A, const SwVert *B, const SwVert *C, i
 
     area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
     if (area == 0.0f || !isfinite(area)) return;
-    if (s_3d.cull_enable) {
+    if (s_3d.cull_enable && !s_sw3d_nocull) {
         /* Window y grows downward, so area > 0 is clockwise on screen. */
         int cw = area > 0.0f;
         int front = (s_3d.front_face == 0x900) ? cw : !cw;
@@ -2231,6 +2438,15 @@ static void sw3d_tri_raster(const SwVert *A, const SwVert *B, const SwVert *C, i
     if (miny < (int)s_gpu.clip_y) miny = (int)s_gpu.clip_y;
     if (maxx > (int)(s_gpu.clip_x + s_gpu.clip_w)) maxx = (int)(s_gpu.clip_x + s_gpu.clip_w);
     if (maxy > (int)(s_gpu.clip_y + s_gpu.clip_h)) maxy = (int)(s_gpu.clip_y + s_gpu.clip_h);
+    {   /* RECOMP_FIX_WINDOW_CLIP (nv2a_window_clip) */
+        int wx0, wy0, wx1, wy1;
+        if (nv2a_window_clip(&wx0, &wy0, &wx1, &wy1)) {
+            if (minx < wx0) minx = wx0;
+            if (miny < wy0) miny = wy0;
+            if (maxx > wx1) maxx = wx1;
+            if (maxy > wy1) maxy = wy1;
+        }
+    }
     if (minx >= maxx || miny >= maxy) { if (s_rt_stats) s_gpu.tris_skipped_offscreen++; return; }
     if (getenv("RECOMP_BIGTRI") && (maxx - minx) * (maxy - miny) > 120000 && s_3d.batches > 20000) {
         static int nbig;
@@ -2269,6 +2485,35 @@ static void sw3d_tri_raster(const SwVert *A, const SwVert *B, const SwVert *C, i
         const float e1x = -(ay - cy) * inv_area, e1y = (ax - cx) * inv_area;
         const float e1c = ((ax - cx) * (-cy) - (ay - cy) * (-cx)) * inv_area;
         const int need_z = s_3d.depth_test || s_3d.stencil_test;
+        /* (Claude, 0.5.5 report A5, 2026-12-13) RECOMP_FIX_SW_ZBIAS: the D3D11
+         * path's polygon offset (upstream #375; SET_POLY_OFFSET_FILL_ENABLE 0x0338,
+         * SCALE 0x0384, BIAS 0x0388) for the CPU rasterizer, glPolygonOffset as
+         * xemu feeds it: factor * max(|dz/dx|, |dz/dy|) + units, in window-z units
+         * of the zeta (what s_zbuf holds, see RECOMP_FIX_ZBIAS_UNITS). The offset
+         * depth is tested and written, as on the GPU. A float zeta takes the
+         * units as whole window-z units (D3D's ZBIAS_FLOAT step is not ported).
+         * =0: no offset in software, as before.
+         * RECOMP_FIX_SW_ZS_ORDER: the alpha test (and a CLIPPLANE kill) drops the
+         * fragment before the stencil/depth unit, so a pixel that fails it must
+         * not run its stencil op. With stencil and alpha test both on, the
+         * stencil result is held until the pixel is shaded; a failing
+         * test whose op is KEEP still skips the shading. =0: as before
+         * (stencil op first). */
+        static int fzb = -1, fzs = -1;
+        float zoff = 0.0f;
+        int defer_st;
+        if (fzb < 0) fzb = xbox_RecompFix("SW_ZBIAS");
+        if (fzs < 0) fzs = xbox_RecompFix("SW_ZS_ORDER");
+        if (fzb && need_z && s_ffr[0x0338 / 4]) {
+            float fac, uni, dzx, dzy;
+            uint32_t fb = s_ffr[0x0384 / 4], ub = s_ffr[0x0388 / 4];
+            memcpy(&fac, &fb, 4); memcpy(&uni, &ub, 4);
+            dzx = e0x * (za - zc) + e1x * (zb - zc);
+            dzy = e0y * (za - zc) + e1y * (zb - zc);
+            zoff = fac * fmaxf(fabsf(dzx), fabsf(dzy)) + uni;
+            if (!isfinite(zoff)) zoff = 0.0f;
+        }
+        defer_st = fzs && s_3d.stencil_test && s_sbuf && s_3d.alpha_test;
         for (y = miny; y < maxy; y++) {
             float py = (float)y + 0.5f;
             float px0;
@@ -2303,10 +2548,19 @@ static void sw3d_tri_raster(const SwVert *A, const SwVert *B, const SwVert *C, i
                 float w2 = 1.0f - w0 - w1;                                            /* weight of C */
                 float z = 0.0f, q;
                 uint32_t a8;
+                uint8_t *dsp = NULL;      /* RECOMP_FIX_SW_ZS_ORDER: held stencil op */
+                uint32_t dop = 0;
+                int dfail = 0;            /* the held op is a fail / zfail one */
                 if (w0 < -1e-6f || w1 < -1e-6f || w2 < -1e-6f) continue;
                 if (s_rt_stats) s_st_inside++;
-                if (need_z) z = w0 * za + w1 * zb + w2 * zc;
-                if (s_3d.stencil_test && s_sbuf) {
+                if (need_z) z = w0 * za + w1 * zb + w2 * zc + zoff;
+                if (defer_st) {
+                    dsp = &s_sbuf[zrow + x];
+                    if (!stencil_pass(*dsp)) { dop = s_3d.st_fail; dfail = 1; }
+                    else if (s_3d.depth_test && s_zbuf && !depth_pass(z, s_zbuf[zrow + x])) { dop = s_3d.st_zfail; dfail = 1; }
+                    else dop = s_3d.st_zpass;
+                    if (dfail && (dop == 0x1E00 || !s_3d.st_wmask)) continue;   /* KEEP: nothing to shade for */
+                } else if (s_3d.stencil_test && s_sbuf) {
                     uint8_t *sp = &s_sbuf[zrow + x];
                     if (!stencil_pass(*sp)) { stencil_op(sp, s_3d.st_fail); continue; }
                     if (s_3d.depth_test && s_zbuf && !depth_pass(z, s_zbuf[zrow + x])) {
@@ -2324,9 +2578,14 @@ static void sw3d_tri_raster(const SwVert *A, const SwVert *B, const SwVert *C, i
                     att[k] = (w0 * aw[k] + w1 * bw[k] + w2 * cw_[k]) * q;
                 }
                 sw3d_combine(att, col);
+                if (s_sw3d_kill) { s_sw3d_kill = 0; continue; }   /* (0.5.5 A3) CLIPPLANE */
                 if (s_rt_stats) s_st_shaded++;
                 a8 = (uint32_t)(col[3] * 255.0f + 0.5f);
                 if (s_3d.alpha_test && !alpha_pass(a8)) continue;
+                if (dsp) {                /* RECOMP_FIX_SW_ZS_ORDER: the fragment survived */
+                    stencil_op(dsp, dop);
+                    if (dfail) continue;
+                }
                 if (s_3d.depth_test && s_3d.depth_mask && s_zbuf)
                     s_zbuf[zrow + x] = z;
                 if (s_3d.color_mask)
@@ -2492,8 +2751,24 @@ static void sw3d_clip_tri(const SwVert *a, const SwVert *b, const SwVert *c)
         int pin = p->p[3] > SW3D_NEAR_W, qin = q->p[3] > SW3D_NEAR_W;
         if (pin) out[n++] = *p;
         if (pin != qin) {
-            float t = (SW3D_NEAR_W - p->p[3]) / (q->p[3] - p->p[3]);
-            sw3d_lerp(&out[n++], p, q, t);
+            /* (Claude, 0.5.5 report A8, 2026-12-13) RECOMP_FIX_SW_NEAR_CLIP
+             * (upstream #394): each end weighted on its own, a*s + b*t. With
+             * a corner ~1e26 behind the eye t rounds to 1 and a + (b - a)
+             * cancels to 0: the new corner landed at the screen origin (Fable's
+             * white wedges upstream). =0: a + (b - a) * t, as before. */
+            static int fnc = -1;
+            const float dp = p->p[3] - SW3D_NEAR_W, dq = q->p[3] - SW3D_NEAR_W;
+            if (fnc < 0) fnc = xbox_RecompFix("SW_NEAR_CLIP");
+            if (fnc) {
+                const float s = dq / (dq - dp), t = dp / (dp - dq);
+                SwVert *o = &out[n++];
+                int c2;
+                for (c2 = 0; c2 < 4; c2++) o->p[c2] = p->p[c2] * s + q->p[c2] * t;
+                for (c2 = 0; c2 < SW_NATTR; c2++) o->a[c2] = p->a[c2] * s + q->a[c2] * t;
+            } else {
+                float t = (SW3D_NEAR_W - p->p[3]) / (q->p[3] - p->p[3]);
+                sw3d_lerp(&out[n++], p, q, t);
+            }
         }
     }
     for (i = 1; i + 1 < n; i++)
@@ -2522,20 +2797,84 @@ static const SwVert *sw3d_vertex(uint32_t index)
         s_3d.verts++;
         s_vok[slot] = (uint8_t)sw3d_transform(index, &s_vcache[slot]);
         if (s_vok[slot] && s_vcache[slot].p[3] == 0.0f) s_vcache[slot].p[3] = 1e-30f;
+        else if (s_vok[slot] && isinf(s_vcache[slot].p[3]) && s_vcache[slot].p[3] > 0.0f)
+            s_vcache[slot].p[3] = 1.0f;                          /* (0.5.5) RHW 0, PR 343 */
     }
     return s_vok[slot] ? &s_vcache[slot] : NULL;
 }
 
+/* RECOMP_FIX_FLAT_SHADE: this batch's nv2a_flat_pv; the triangles then come
+ * with the provoking vertex first, whose colours all three take. */
+static int s_sw3d_flat = -1;
 static void sw3d_emit(uint32_t i0, uint32_t i1, uint32_t i2)
 {
     const SwVert *a, *b, *c;
-    SwVert va, vb;
+    SwVert va, vb, vc;
     if (!(a = sw3d_vertex(i0))) return;
     va = *a;
     if (!(b = sw3d_vertex(i1))) return;
     vb = *b;
     if (!(c = sw3d_vertex(i2))) return;
+    if (s_sw3d_flat >= 0) {
+        vc = *c;
+        memcpy(&vb.a[SA_D0], &va.a[SA_D0], 8 * sizeof(float));
+        memcpy(&vc.a[SA_D0], &va.a[SA_D0], 8 * sizeof(float));
+        sw3d_clip_tri(&va, &vb, &vc);
+        return;
+    }
     sw3d_clip_tri(&va, &vb, c);
+}
+static void sw3d_emit_cb(uint32_t a, uint32_t b, uint32_t c, void *ctx) { (void)ctx; sw3d_emit(a, b, c); }
+
+/* (Claude, 0.5.5 report A7, 2026-12-13) RECOMP_FIX_SW_POINTS: the CPU
+ * rasterizer drew no points, so Jin'ha's rain (10000 fixed-function points,
+ * issue #16) was missing there. The same square sprites as the D3D11 path
+ * (gpu_points, RECOMP_FIX_POINTS): size POINT_SIZE (0x043C) in 1/8 px, or with
+ * POINT_PARAMS_ENABLE (0x0318) the attenuated size from 0x0A30.. and the eye
+ * distance (model-view 0x0480), at most 63.875 px; with POINT_SMOOTH (0x031C)
+ * stage 3 gets the sprite's 0..1 coordinates. Never culled (s_sw3d_nocull).
+ * Vertex-program points (size from oPts) are not drawn, as in D3D11.
+ * =0: no points in software, as before. */
+static void sw3d_points(uint32_t n)
+{
+    const float *mv = (const float *)&s_ffr[0x0480 / 4];
+    const float *pp = (const float *)&s_ffr[0x0A30 / 4];
+    const int scaled = s_ffr[0x0318 / 4] != 0, sprite = s_ffr[0x031C / 4] != 0;
+    const float fixed = (float)(s_ffr[0x043C / 4] & 0x1FF) / 8.0f;
+    uint32_t k;
+    for (k = 0; k < n; k++) {
+        const SwVert *c = sw3d_vertex(s_gpu.idx[k]);
+        SwVert q[4];
+        float size = fixed, h;
+        int i;
+        if (!c || !(c->p[3] > SW3D_NEAR_W)) continue;   /* behind the eye */
+        if (scaled) {
+            float P[4] = { 0.0f, 0.0f, 0.0f, 1.0f }, e[4], d, qq, f;
+            (void)fetch_attr_any(0, s_gpu.idx[k], P);   /* as gpu_points */
+            for (i = 0; i < 4; i++) e[i] = mv[4*i] * P[0] + mv[4*i+1] * P[1] + mv[4*i+2] * P[2] + mv[4*i+3] * P[3];
+            if (e[3] != 0.0f && e[3] != 1.0f) { e[0] /= e[3]; e[1] /= e[3]; e[2] /= e[3]; }
+            d = sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+            qq = pp[0] + pp[1] * d + pp[2] * d * d;
+            f = (qq > 0.0f ? 1.0f / sqrtf(qq) : 1.0f) + pp[6];
+            if (!(f > 0.0f)) f = 0.0f; else if (f > 1.0f) f = 1.0f;
+            size = f * pp[3] + pp[7];
+            if (size > 63.875f) size = 63.875f;
+        }
+        if (!(size > 0.0f) || !isfinite(size)) continue;
+        h = size * 0.5f * c->p[3];
+        for (i = 0; i < 4; i++) {
+            q[i] = *c;
+            q[i].p[0] += (i & 1) ? h : -h;
+            q[i].p[1] += (i & 2) ? h : -h;      /* window y grows downwards: v 0 at the top */
+            if (sprite) {
+                q[i].a[SA_T0 + 12] = (i & 1) ? 1.0f : 0.0f; q[i].a[SA_T0 + 13] = (i & 2) ? 1.0f : 0.0f;
+                q[i].a[SA_T0 + 14] = 0.0f;               q[i].a[SA_T0 + 15] = 1.0f;
+            }
+        }
+        s_3d.tris_in += 2;
+        sw3d_tri(&q[0], &q[1], &q[2]);
+        sw3d_tri(&q[2], &q[1], &q[3]);
+    }
 }
 
 static void sw3d_diag(void)
@@ -2722,6 +3061,15 @@ static void sw3d_batch(void)
     s_rt_collect = s_rt_n > 0;
     s_jobs_n = 0; s_jobs_area = 0;
 
+    s_sw3d_flat = nv2a_flat_pv();
+    if (s_gpu.prim == NV_PRIM_POINTS) {   /* (0.5.5 A7) RECOMP_FIX_SW_POINTS */
+        static int fpts = -1;
+        if (fpts < 0) fpts = xbox_RecompFix("SW_POINTS");
+        if (fpts && s_3d.mode == 0) { s_sw3d_nocull = 1; sw3d_points(n); }
+    } else
+    if (s_sw3d_flat >= 0)
+        nv2a_flat_tris(s_gpu.idx, n, s_gpu.prim, s_sw3d_flat, sw3d_emit_cb, NULL);
+    else
     switch (s_gpu.prim) {
     case NV_PRIM_TRIANGLES:
         for (i = 0; i + 2 < n; i += 3) sw3d_emit(s_gpu.idx[i], s_gpu.idx[i+1], s_gpu.idx[i+2]);
@@ -2753,6 +3101,7 @@ static void sw3d_batch(void)
     }
     s_rt_collect = 0;
     sw3d_flush_jobs();
+    s_sw3d_nocull = 0;
     {
         static int bl = -1;
         if (bl < 0) bl = getenv("RECOMP_BATCHLOG") != NULL;

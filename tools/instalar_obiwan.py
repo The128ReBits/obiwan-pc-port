@@ -600,8 +600,20 @@ def main():
     # prepare_build_dir() below whatever folder this script was started from. The runtime folder is
     # made absolute too, so CMake (which would read it from the build folder) and the stamp agree.
     env['OBIWAN_BUILD_DIR'] = os.path.abspath(ROOT / env['OBIWAN_BUILD_DIR'])
+    # 2026-12-13: Play (lanzador and Obi-Wan.exe) only looks for the game in
+    # build\obiwan-claude-completo-9. An OBIWAN_RUNTIME_DIR left over in the
+    # environment sent the new exe elsewhere: a fresh install had nothing to
+    # launch and an upgrade kept running the old exe. The installer ignores it.
     if env.get('OBIWAN_RUNTIME_DIR'):
-        env['OBIWAN_RUNTIME_DIR'] = os.path.abspath(ROOT / env['OBIWAN_RUNTIME_DIR'])
+        runtime = os.path.abspath(ROOT / env['OBIWAN_RUNTIME_DIR'])
+        default_runtime = os.path.abspath(ROOT / 'build' / 'obiwan-claude-completo-9')
+        if os.path.normcase(runtime) != os.path.normcase(default_runtime):
+            say(f'Se ignora OBIWAN_RUNTIME_DIR={runtime}: el juego se compila en {default_runtime}.',
+                f'Ignoring OBIWAN_RUNTIME_DIR={runtime}: the game is built in {default_runtime}.',
+                f'OBIWAN_RUNTIME_DIR={runtime} est ignoré : le jeu est compilé dans {default_runtime}.',
+                f'OBIWAN_RUNTIME_DIR={runtime} wird ignoriert: Das Spiel wird in {default_runtime} kompiliert.',
+                f'OBIWAN_RUNTIME_DIR={runtime} viene ignorato: il gioco viene compilato in {default_runtime}.')
+        env.pop('OBIWAN_RUNTIME_DIR')
     installer = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')) / \
         'Microsoft Visual Studio' / 'Installer'
     if installer.is_dir():  # vcvars64.bat calls vswhere.exe from PATH

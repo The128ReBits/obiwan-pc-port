@@ -3152,9 +3152,23 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          * POSIX span below depends on releasing part of a reservation, which
          * VirtualFree(MEM_RELEASE) refuses on Windows and on Wine: a non-zero
          * size fails with ERROR_INVALID_PARAMETER. */
-        if (getenv("RECOMP_WIN_PLACEHOLDER"))
-            g_memory_base = win_reserve_guest_window(g_mapping_handle,
-                                                     g_memory_size);
+        /* Upstream PR #416 (sp00nznet/xboxrecomp): switched on automatically
+         * under Wine/Proton, detected by ntdll's wine_get_version export.
+         * RECOMP_WIN_PLACEHOLDER=0 turns it off there; any other value turns
+         * it on for native Windows. If the reservation fails, the fixed base
+         * list below runs as before. */
+        {
+            const char *ph = getenv("RECOMP_WIN_PLACEHOLDER");
+            HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+            int wine = ntdll && GetProcAddress(ntdll, "wine_get_version");
+            if (ph ? ph[0] != '0' : wine) {
+                if (wine)
+                    fprintf(stderr, "[MEM] Wine/Proton detected: reserving the "
+                            "guest window with placeholders\n");
+                g_memory_base = win_reserve_guest_window(g_mapping_handle,
+                                                         g_memory_size);
+            }
+        }
 #else
         /* Reserve base + mirrors as one range, and map the base at its head.
          * VirtualFree releases just the slice about to be used, so each view
@@ -4457,7 +4471,9 @@ uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 #define XBOX_THREAD_STACK_SIZE  (512 * 1024)
 #define XBOX_MAX_THREAD_STACKS  8
 
-static int g_thread_stacks_used = 0;
+/* Atomic (0.5.5): workers give their stack back on their own threads while
+ * another thread may be taking one. */
+static volatile LONG g_thread_stacks_used = 0;
 
 /* A TIB and TLS block for a newly spawned guest thread.
  *
@@ -4502,6 +4518,11 @@ uint32_t xbox_AllocThreadTib(void)
     *(uint32_t *)TIB_VA(tib + 0x00) = 0xFFFFFFFFu;   /* own SEH chain    */
     *(uint32_t *)TIB_VA(block)      = thread_data;   /* slot 0           */
     *(uint32_t *)TIB_VA(tib + 0x04) = block + total; /* fs:[4], see above*/
+    /* KPCR.Irql (0.5.5): a new thread starts at PASSIVE. The copy took the
+     * main thread's level of the moment, and a worker spawned while it was
+     * at DISPATCH read itself as raised until its first IRQL change, so
+     * DirectSound's fs:[0x24] check skipped its lock. */
+    *(uint8_t *)TIB_VA(tib + 0x24) = 0;
 
     return tib;
     #undef TIB_VA
@@ -4511,7 +4532,8 @@ uint32_t xbox_AllocThreadStack(void)
 {
     uint32_t base;
 
-    if (g_thread_stacks_used >= XBOX_MAX_THREAD_STACKS) {
+    if (InterlockedIncrement(&g_thread_stacks_used) > XBOX_MAX_THREAD_STACKS) {
+        InterlockedDecrement(&g_thread_stacks_used);
         return 0;
     }
 
@@ -4530,9 +4552,10 @@ uint32_t xbox_AllocThreadStack(void)
      * for small ones.
      */
     base = xbox_HeapAlloc(XBOX_THREAD_STACK_SIZE, 4096);
-    if (!base)
+    if (!base) {
+        InterlockedDecrement(&g_thread_stacks_used);
         return 0;
-    g_thread_stacks_used++;
+    }
 
     /* Top of the slice, 16-byte aligned, growing down. */
     return base + XBOX_THREAD_STACK_SIZE - 16;
@@ -4557,8 +4580,7 @@ void xbox_FreeThreadStack(uint32_t stack_top)
     if (!stack_top)
         return;
     xbox_HeapFree(stack_top + 16 - XBOX_THREAD_STACK_SIZE);
-    if (g_thread_stacks_used > 0)
-        g_thread_stacks_used--;
+    InterlockedDecrement(&g_thread_stacks_used);
 }
 
 /* Page allocator over the contiguous window mapped at XBOX_CONTIG_BASE.
@@ -4648,20 +4670,25 @@ static void contig_unlock(void)
     InterlockedExchange(&g_contig_lock, 0);
 }
 
-/* Usage over time, at most a line per 2 MB of movement or per 1024 calls --
- * enough to see the arena breathe without a line per texture. Lock held. */
+/* Usage over time: the first 16 calls, then a line when the peak or the
+ * high-water mark has grown by 256 KB, when use moved by 2 MB, or every 64K
+ * calls. 0.5.5: it used to write a line per 1024 calls too, ~230 lines in
+ * four minutes of the game freeing and taking the same few pages. Lock held. */
 static void contig_report(const char *what, uint32_t va, uint32_t pages)
 {
-    static uint32_t last_pages, ops;
+    static uint32_t last_pages, last_peak, last_high, ops;
     uint32_t delta = g_contig_pages_in_use > last_pages
                    ? g_contig_pages_in_use - last_pages
                    : last_pages - g_contig_pages_in_use;
 
     if (!g_contig_t0)
         g_contig_t0 = GetTickCount();
-    if (++ops > 16 && delta < 512 && (ops & 1023) != 0)
+    if (++ops > 16 && delta < 512 && (ops & 0xFFFF) != 0 &&
+        g_contig_peak_pages < last_peak + 64 && g_contig_high < last_high + 256 * 1024)
         return;
     last_pages = g_contig_pages_in_use;
+    last_peak = g_contig_peak_pages;
+    last_high = g_contig_high;
     fprintf(stderr, "  [CONTIG] t=%.1fs %s 0x%08X %u KB: in use %u KB, "
             "peak %u KB, high-water %u KB (allocs=%u frees=%u)\n",
             (GetTickCount() - g_contig_t0) / 1000.0, what, va,

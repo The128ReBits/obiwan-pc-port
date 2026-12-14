@@ -652,6 +652,24 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (!s_menu_paused) PostMessageW(s_fb_host, OBIWAN_HOST_MENU, (WPARAM)h, 0);
         return 0;
     }
+    /* With the keyboard as a pad (RECOMP_MKB, which the launcher always sets,
+     * or RECOMP_KEYBOARD) Alt and F10 are game keys -- the configurator lets
+     * the player bind Left Alt -- and Windows' keyboard menu must not take
+     * them: a bare Alt or F10 puts the window in menu mode, where the keys
+     * after it go to a menu this window does not have, and Alt+Space opens
+     * the system menu. Alt+F4 is SC_CLOSE and Alt+Enter is handled above, so
+     * both still work. From upstream PR #405. RECOMP_FIX_NO_KEYMENU=0 off. */
+    if (m == WM_SYSCOMMAND && (w & 0xFFF0) == SC_KEYMENU) {
+        static int on = -1;
+        if (on < 0) {
+            const char *f = getenv("RECOMP_FIX_NO_KEYMENU");
+            const char *mk = getenv("RECOMP_MKB");
+            const char *kb = getenv("RECOMP_KEYBOARD");
+            on = !(f && f[0] == '0') &&
+                 ((mk && *mk && *mk != '0') || (kb && *kb && *kb != '0'));
+        }
+        if (on) return 0;
+    }
     if (m == WM_SETCURSOR && LOWORD(l) == HTCLIENT && mkb_cursor_captured()) {
         SetCursor(NULL);
         return TRUE;

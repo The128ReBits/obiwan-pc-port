@@ -3,7 +3,7 @@
 Árbol: `work/xboxrecomp-claude-completo9`, sin commit. El juego no se ha ejecutado: todo lo de aquí sale de
 código, harness offline (`tests/perf_offline/perf.exe`, `tests/jinha5h`, `tests/blockres`), análisis de assets
 (`tools/inventario_assets.py`) y los documentos del proyecto (`docs/ESTADO_FALLOS_0.3.0.md`,
-`docs/CLAUDE_rendimiento_y_fallos_2026-11-25.md`, `tests/blockres/resultado.txt`, `codex-tarea-3-registro.md`).
+`docs/CLAUDE_rendimiento_y_fallos_2026-11-25.md`, `tests/blockres/resultado.txt`, `docs/codex-tarea-3-registro.md`).
 
 **Resultado:**
 - **demostrado**: hay repro offline que falla sin el arreglo y pasa con él, en WARP y en hardware (RTX 5070 Ti).

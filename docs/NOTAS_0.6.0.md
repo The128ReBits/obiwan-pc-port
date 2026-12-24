@@ -88,7 +88,7 @@ STOWAWAY is slower with Ultimate because there the new lighting costs more than 
 ### Support and links
 
 - [Patreon](https://www.patreon.com/The128ReBits) · [Ko-fi](https://ko-fi.com/the128rebits)
-- [YouTube](https://www.youtube.com/@The128ReBits) (video of the port: https://youtu.be/vvkBOKREKyI) ·
+- [YouTube](https://www.youtube.com/@The128ReBits) (video of the port: https://youtu.be/vzdbIxdfQ3A) ·
   [Instagram](https://www.instagram.com/the128rebits)
 - [ModDB](https://www.moddb.com/members/the128rebits): this port and my other mods.
 
@@ -177,7 +177,7 @@ Las cifras «en partida» salen de repetir la misma partida grabada con el cambi
 ### Apoyo y enlaces
 
 - [Patreon](https://www.patreon.com/The128ReBits) · [Ko-fi](https://ko-fi.com/the128rebits)
-- [YouTube](https://www.youtube.com/@The128ReBits) (vídeo del port: https://youtu.be/vvkBOKREKyI) ·
+- [YouTube](https://www.youtube.com/@The128ReBits) (vídeo del port: https://youtu.be/vzdbIxdfQ3A) ·
   [Instagram](https://www.instagram.com/the128rebits)
 - [ModDB](https://www.moddb.com/members/the128rebits): este port y mis otros mods.
 

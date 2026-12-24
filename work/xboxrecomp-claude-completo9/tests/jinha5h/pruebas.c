@@ -59,6 +59,9 @@ const char *recomp_cgetenv(const char *name)
     return NULL;
 }
 
+/* The standalone harness has no pushbuffer scanner to report. */
+void nv2a_pk_report(FILE *f, double ms_per_tick) { (void)f; (void)ms_per_tick; }
+
 int xbox_RecompFix(const char *name)
 {
     if (test_index_ranges && !strcmp(name, "VERTEX_FETCH_PLAN")) return 1;

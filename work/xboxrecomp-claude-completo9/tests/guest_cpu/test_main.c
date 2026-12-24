@@ -329,6 +329,13 @@ static void kernel_call(void)
 
 /* ── A short kernel call, and the quantum ─────────────────────────── */
 
+/* A soft release leaves the CPU free until the caller barges back, and a
+ * waiter whose 2 ms poll lands in that gap takes it: allowed, rare, likelier
+ * on a loaded host, and counted in switches. A hand-off is not counted there,
+ * so the checks that no hand-off happened set the scene again only when the
+ * poll got in. */
+#define POLL_TRIES 20
+
 static volatile LONG s_short_ran;
 
 static DWORD WINAPI short_waiter(LPVOID p)
@@ -343,19 +350,30 @@ static DWORD WINAPI short_waiter(LPVOID p)
 static void short_call(void)
 {
     HANDLE t;
-    int held;
+    int held, tries;
     XboxGuestCpuStats st;
 
+    /* A quantum the loaded host cannot use up while the waiter starts: at the
+     * default 4 ms the call below would rightly hand over. */
+    set_env("RECOMP_GUEST_QUANTUM", "10000");
     set_lock("1");
-    s_short_ran = 0;
-    xbox_GuestCpuJoin();
-    t = CreateThread(NULL, 0, short_waiter, NULL, 0, NULL);
-    check(wait_waiting(1, 5000),
-          "short call: a waiter is queued");
-    /* KfRaiseIrql, say: returns at once. The caller barges back; the waiter
-     * is still queued. */
-    held = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL, 161);
-    xbox_GuestCpuAcquire();
+    for (tries = 1; ; tries++) {
+        s_short_ran = 0;
+        xbox_GuestCpuJoin();
+        t = CreateThread(NULL, 0, short_waiter, NULL, 0, NULL);
+        if (!wait_waiting(1, 5000) || tries == 1)
+            check(xbox_GuestCpuWaiting() == 1, "short call: a waiter is queued");
+        xbox_GuestCpuStatsGet(&st, 1);
+        /* KfRaiseIrql, say: returns at once. The caller barges back; the
+         * waiter is still queued. */
+        held = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL, 161);
+        xbox_GuestCpuAcquire();
+        xbox_GuestCpuStatsGet(&st, 0);
+        if (!st.switches || tries == POLL_TRIES)
+            break;
+        xbox_GuestCpuPart();
+        join(t);
+    }
     check(held && xbox_GuestCpuHeld() && !s_short_ran && xbox_GuestCpuWaiting() == 1,
           "short call: a call that returns at once switches nobody");
     /* NtYieldExecution hands over whatever the quantum. */
@@ -607,23 +625,32 @@ static void dispatch_call(void)
 {
     HANDLE t;
     XboxGuestCpuStats st;
-    int saved, held;
+    int saved, held, tries;
 
     set_lock("1");
     set_env("RECOMP_GUEST_QUANTUM", "0");
-    s_dp_ran = 0;
-    xbox_GuestCpuJoin();
-    xbox_GuestCpuStatsGet(&st, 1);
-    t = CreateThread(NULL, 0, dispatch_waiter, NULL, 0, NULL);
-    check(wait_waiting(1, 5000),
-          "dispatch: the other thread waits while this one runs");
-    g_fs_base = 0;
-    saved = xbox_IrqlEnterInterrupt(DISPATCH_LEVEL);
-    preempt_flag_set(1);
-    Sleep(5);                           /* past the 0 ms quantum, flag up */
-    held = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL, 161 /* KfLowerIrql */);
-    xbox_GuestCpuAcquire();
-    xbox_GuestCpuStatsGet(&st, 0);
+    for (tries = 1; ; tries++) {
+        s_dp_ran = 0;
+        xbox_GuestCpuJoin();
+        xbox_GuestCpuStatsGet(&st, 1);
+        t = CreateThread(NULL, 0, dispatch_waiter, NULL, 0, NULL);
+        if (!wait_waiting(1, 5000) || tries == 1)
+            check(xbox_GuestCpuWaiting() == 1,
+                  "dispatch: the other thread waits while this one runs");
+        g_fs_base = 0;
+        saved = xbox_IrqlEnterInterrupt(DISPATCH_LEVEL);
+        preempt_flag_set(1);
+        Sleep(5);                       /* past the 0 ms quantum, flag up */
+        held = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL, 161 /* KfLowerIrql */);
+        xbox_GuestCpuAcquire();
+        xbox_GuestCpuStatsGet(&st, 0);
+        if (!st.switches || tries == POLL_TRIES)
+            break;
+        xbox_IrqlLeaveInterrupt(saved);
+        preempt_flag_set(0);
+        xbox_GuestCpuPart();
+        join(t);
+    }
     check(held && xbox_GuestCpuHeld() && st.turns == 0 && st.releases == 1,
           "dispatch: the call soft-released and barged back, no hand-off");
     xbox_IrqlLeaveInterrupt(saved);

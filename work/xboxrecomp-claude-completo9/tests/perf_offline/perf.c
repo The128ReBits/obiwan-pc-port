@@ -15,11 +15,15 @@
  * timers and merge/flush reason counters are switched on for the run.
  *
  * Usage: perf.exe <warp|hardware> [--frames N] [--warm N] [--draws N]
- *        [--segs N] [--sc WxH] [--label X] [--nowait] [--menu] [--classes]
- *        [--sample] [--walk-ms X] [--digest]
+ *        [--ff N] [--ff-vary] [--segs N] [--sc WxH] [--label X] [--nowait] [--menu] [--classes]
+ *        [--sample] [--walk-ms X] [--digest] [--dump FILE]
+ *        perf.exe same-image A.bmp B.bmp
+ *        perf.exe <warp|hardware> --light   the optional lighting (cases.inc)
  * By default the frame is a gameplay frame: the widescreen camera hook has
  * fired (g_ws_cam_tick), so with RECOMP_ASPECT wider than 4:3 the HUD quads
  * take the widescreen HUD path as in a level. --menu leaves it unset.
+ * --dump FILE writes the last presented image as a BMP (implies --digest):
+ * for changes whose pixels may differ by rounding (compare two of them with same-image).
  * --digest prints, per frame, hashes of the presented image, the draw
  * arguments, the constant-buffer payloads, the decoded state and the
  * Direct3D call counts, and a DIGESTS line over the measured frames: an
@@ -410,6 +414,21 @@ static void dg_backbuffer(IDXGISwapChain *chain)
     bb->lpVtbl->Release(bb);
 }
 
+/* --dump FILE: the last image captured, as a 32-bit top-down BMP. */
+static const char *g_dump;
+static void dump_image(void)
+{
+    BITMAPFILEHEADER fh = {0};
+    BITMAPINFOHEADER ih = {0};
+    size_t bytes = (size_t)g_cap_w * g_cap_h * 4;
+    FILE *f = g_cap ? fopen(g_dump, "wb") : NULL;
+    if (!f) { fprintf(stderr, "--dump: nothing written\n"); return; }
+    fh.bfType = 0x4D42; fh.bfOffBits = sizeof fh + sizeof ih; fh.bfSize = (DWORD)(fh.bfOffBits + bytes);
+    ih.biSize = sizeof ih; ih.biWidth = (LONG)g_cap_w; ih.biHeight = -(LONG)g_cap_h; ih.biPlanes = 1; ih.biBitCount = 32;
+    fwrite(&fh, sizeof fh, 1, f); fwrite(&ih, sizeof ih, 1, f); fwrite(g_cap, 1, bytes, f);
+    fclose(f);
+}
+
 /* --digest: the decoded state the walk leaves behind (statistics included:
  * they count what was transformed and drawn). */
 static void dg_state(void)
@@ -563,13 +582,13 @@ static void ack_tick(void) { if ((++s_ack & 0xFFu) == 0) g_acks++; }
  * adds its own cost, so the walk total of such a run is inflated). */
 enum {
     MC_END, MC_BEGIN, MC_ARRAYS, MC_TEXTURE, MC_CONSTS, MC_PROGRAM, MC_INDEX, MC_INLINE,
-    MC_STATE, MC_KEEP, MC_S_CONSTS, MC_S_INDEX, MC_S_INLINE, MC_N
+    MC_STATE, MC_KEEP, MC_S_CONSTS, MC_S_INDEX, MC_S_INLINE, MC_S_REGS, MC_SAME, MC_N
 };
 static const char *const mc_name[MC_N] = {
     "end 0x17FC=0", "begin 0x17FC", "vertex arrays 0x1720-0x179F", "texture 0x1B00-0x1BFF",
     "const load 0x0B80/0x1EA4", "program 0x0B00/0x1E9C/0x1EA0", "index/draw-arrays 0x1800-0x1813",
     "inline 0x1818 (single)", "other state", "kept: note/scanout/flip+present",
-    "stream: constants", "stream: indices", "stream: inline",
+    "stream: constants", "stream: indices", "stream: inline", "stream: registers", "dropped: same value",
 };
 static int g_classes;
 static unsigned long long mc_ticks[MC_N], mc_calls[MC_N];
@@ -623,7 +642,8 @@ static int outer_stream(uint32_t method, const uint32_t *words, uint32_t count, 
     if (g_classes) {
         unsigned long long t = __rdtsc();
         int ok = tt_pb_exec_stream(method, words, count, noninc);
-        int k = method == 0x1818 ? MC_S_INLINE : method >= 0x1800 ? MC_S_INDEX : MC_S_CONSTS;
+        int k = method == 0x1818 ? MC_S_INLINE : method == 0x1800 || method == 0x1808 ? MC_S_INDEX
+              : method >= 0x0B80 && method < 0x0C00 ? MC_S_CONSTS : MC_S_REGS;
         mc_ticks[k] += __rdtsc() - t;
         mc_calls[k]++;
         if (!ok) return 0;
@@ -633,12 +653,22 @@ static int outer_stream(uint32_t method, const uint32_t *words, uint32_t count, 
     return 1;
 }
 
+/* pb_bulk_regs (nv2a_pb_scan.c) */
+static int bulk_regs(uint32_t method, uint32_t count, int noninc)
+{
+    uint32_t end = noninc ? method + 4u : method + count * 4u;
+    return (method >= 0x0400u && end <= 0x0800u) || (method >= 0x0A00u && end <= 0x0B80u) ||
+           (method >= 0x0260u && end <= 0x0280u) || (method >= 0x1E40u && end <= 0x1E60u) ||
+           (method >= 0x1720u && end <= 0x17A0u);
+}
+
 /* pb_segment_params with RECOMP_FIX_PB_LIVE_BULK / PB_DIRECT_PARAMS on */
 static void segment_params(const uint32_t *data, uint32_t count, uint32_t subch, uint32_t method, int noninc)
 {
-    if (g_bulk && !subch && count >= 4 &&
+    if (g_bulk && !subch && ((count >= 4 &&
         ((method >= 0x0B80u && method < 0x0C00u && (noninc || count <= (0x0C00u - method) / 4)) ||
-         (noninc && (method == 0x1800u || method == 0x1808u || method == 0x1818u)))) {
+         (noninc && (method == 0x1800u || method == 0x1808u || method == 0x1818u)))) ||
+        (count >= 2 && bulk_regs(method, count, noninc)))) {
         while (count) {
             uint32_t before_ack = 255u - (s_ack & 255u);
             uint32_t chunk = before_ack < count ? before_ack : count;
@@ -660,6 +690,10 @@ static void segment_params(const uint32_t *data, uint32_t count, uint32_t subch,
     uint32_t step = noninc ? 0u : 4u;
     for (uint32_t i = 0; i < count; ++i, method += step) {
         ack_tick();
+        if (!subch && tt_same_ok[method >> 2] && tt_mlast[method >> 2] == data[i]) {
+            if (g_classes) mc_calls[MC_SAME]++;
+            continue;
+        }
         outer_method(subch, method, data[i]);
     }
 }
@@ -764,6 +798,49 @@ static void load_programs(void)
 static uint32_t rng_state = 0x12345678u;
 static uint32_t rnd(void) { rng_state = rng_state * 1664525u + 1013904223u; return rng_state >> 8; }
 static float rndf(float lo, float hi) { return lo + (hi - lo) * (float)(rnd() & 0xFFFF) / 65535.0f; }
+
+/* --replay FILE: a frame captured in the game (RECOMP_CAPTURE=<flip>,
+ * RECOMP_CAPTURE_FILE=<prefix>, nv2a_pb_exec.c) instead of the synthetic one:
+ * its state, guest memory and methods, packed again as the title sends them.
+ * The file holds game data: never in the repository. The same source must
+ * have built the game and this program (the state is saved as it is). */
+static const char *g_replay;
+static void replay_load(void)
+{
+    struct { uint32_t va, size; } r;
+    uint32_t magic = 0, rec[3], run[2047], n = 0, subch = 0, method = 0, scanout = 0;
+    uint8_t *base = guest - XBOX_CONTIG_BASE;
+    int nr = 0, step = -1, more = 1;
+    FILE *f = fopen(g_replay, "rb");
+    if (!f) { fprintf(stderr, "--replay: cannot open %s\n", g_replay); exit(2); }
+    CHECK(fread(&magic, 4, 1, f) == 1 && magic == CAP_MAGIC);
+    cap_state(f, 0);
+    CHECK(fread(&nr, 4, 1, f) == 1 && nr == 3);   /* (another build's state ends elsewhere) */
+    for (int i = 0; i < nr; ++i) {
+        uint32_t take;
+        CHECK(fread(&r, sizeof r, 1, f) == 1);
+        take = r.va == 0 || r.va == XBOX_CONTIG_BASE ? (r.size < XBOX_CONTIG_SIZE ? r.size : XBOX_CONTIG_SIZE) : 0;
+        CHECK(!take || fread(base + r.va, 1, take, f) == take);
+        CHECK(!_fseeki64(f, (long long)r.size - take, SEEK_CUR));
+    }
+    pb_n = 0; seg_n = 0;
+    while (more) {
+        more = fread(rec, sizeof rec, 1, f) == 1 && rec[0] < CAP_SHOWN;
+        if (more && n && n < 2047 && rec[0] == subch) {
+            uint32_t last = method + (step > 0 ? 4 * (n - 1) : 0);
+            int s = rec[1] == last + 4 ? 1 : rec[1] == last ? 0 : -1;
+            if (s >= 0 && (step < 0 || s == step)) { step = s; run[n++] = rec[2]; continue; }
+        }
+        if (n) { hdr(subch, method, n, step == 0); for (uint32_t i = 0; i < n; ++i) pw(run[i]); }
+        if (more) { subch = rec[0]; method = rec[1]; run[0] = rec[2]; n = 1; step = -1; }
+    }
+    CHECK(rec[0] == CAP_SHOWN);   /* (cut short: the game was closed during the frame) */
+    scanout = rec[1];
+    fclose(f);
+    if (scanout) { m1(0x1D8C, scanout); m1(0x0100, 0x304); }
+    m1(0x0130, 0);
+    kick();
+}
 
 static void fill_guest(void)
 {
@@ -967,6 +1044,153 @@ static void draw_hud_quad(unsigned k)
     m1(0x17FC, 0);
 }
 
+/* --ff N (Claude, 2026-12-21): N fixed-function draws (SET_TRANSFORM_
+ * EXECUTION_MODE 0), shaped like the ones in the slow levels (Jin'ha's
+ * frame capture, private/analisis/jinha-0.5.2/h3/fdraw.txt): no lights, vertex
+ * colour, planar fog (FOG_GEN_MODE 2), mostly 96-vertex strips, some 4-vertex
+ * quads, and big strips that take the threaded transform. The second half
+ * adds EYE_LINEAR texgen and a texture matrix on stage 1 (the character
+ * shadow pass). These go through the CPU transform (gpu_transform_all ->
+ * sw3d_transform), which the program draws above never touch. Default 0: the
+ * frame is the same as before the option existed. */
+static unsigned g_ff_draws;
+
+static void set_composite(void)
+{
+    uint32_t m[16] = {
+        fbits(320.0f), 0, 0, fbits(0.0f),
+        0, fbits(-240.0f), 0, fbits(0.0f),
+        0, 0, fbits(16777215.0f), 0,
+        0, 0, fbits(0.1f), fbits(1.0f),
+    };
+    hdr(0, 0x0680, 16, 0);
+    CHECK(g_mtx_n < ARRAYSIZE(g_mtx_at));
+    g_mtx_at[g_mtx_n++] = pb_n;
+    for (int i = 0; i < 16; ++i) pw(m[i]);
+}
+
+static void ff_state(int texgen)
+{
+    uint32_t mv[16] = { fbits(1), 0, 0, 0, 0, fbits(1), 0, 0, 0, 0, fbits(1), fbits(2.0f), 0, 0, 0, fbits(1) };
+    uint32_t tm[16] = { fbits(0.5f), 0, 0, fbits(0.5f), 0, fbits(-0.5f), 0, fbits(0.5f), 0, 0, fbits(1), 0, 0, 0, 0, fbits(1) };
+    uint32_t plane[4] = { 0, 0, fbits(0.01f), fbits(0.0f) };
+    uint32_t gen[4], pl[16] = { fbits(1), 0, 0, 0, 0, fbits(1), 0, 0, 0, 0, fbits(1), 0, 0, 0, 0, fbits(1) };
+    if (!texgen) {
+        m1(0x1E94, 0);           /* fixed function */
+        m1(0x0314, 0);           /* lighting off */
+        m1(0x02A4, 1);           /* fog on */
+        m1(0x029C, 0x2601);      /* linear */
+        m1(0x02A0, 2);           /* planar fog distance */
+        mn(0x09D0, plane, 4);
+        mn(0x0480, mv, 16);      /* model-view, rows */
+        return;
+    }
+    for (int k = 0; k < 4; ++k) gen[k] = 0x2400;   /* EYE_LINEAR */
+    mn(0x03D0, gen, 4);
+    mn(0x0880, pl, 16);
+    m1(0x0424, 1);
+    mn(0x0700, tm, 16);
+}
+
+static void ff_state_off(void)
+{
+    uint32_t zero[4] = {0};
+    m1(0x0424, 0);
+    mn(0x03D0, zero, 4);
+    m1(0x02A4, 0);
+    m1(0x1E94, 2);
+}
+
+/* --ff-vary: every fixed-function draw changes fog distance and curve, texgen,
+ * texture matrices and which colours exist, and the pixel shader shows them
+ * (texture 1 added, fog blended in the final combiner). With --dump, for
+ * comparing the fixed function's CPU and GPU transforms. */
+static int g_ff_vary;
+static void ff_vary_begin(void)
+{
+    uint32_t t1[2] = { TEX_BASE + 9 * TEX_STEP, 0 };
+    t1[1] = tex_format(9);
+    mn(0x1B40, t1, 2);
+    m1(0x1B48, 0x00010101u);
+    m1(0x1B4C, 0x40000000u);
+    m1(0x1B54, (2u << 24) | (1u << 16));
+    m1(0x1E70, 1u | (1u << 5));
+    m1(0x0AC0, 0x08040904u);     /* t0*diffuse + t1*diffuse */
+    m1(0x1E40, 0xCu << 8);
+    m1(0x0288, 0x130C0300u);     /* lerp(fog colour, r0, fog factor) */
+    m1(0x02A8, 0xFF80C0FFu);
+}
+static void ff_vary_end(void)
+{
+    m1(0x1E70, 1);
+    m1(0x0AC0, 0x08040000u);
+    m1(0x1E40, 0xCu << 4);
+    m1(0x0288, 0x0C);
+    m1(0x1B4C, 0);
+    m1(0x0420, 0);
+    { uint32_t zero[4] = {0}; mn(0x03C0, zero, 4); }
+    set_formats(0);
+}
+static void ff_vary(unsigned k)
+{
+    static const uint32_t gens[5] = { 0, 1, 2, 3, 6 };
+    static const uint32_t modes[6] = { 0x2601, 0x800, 0x801, 0x802, 0x803, 0x804 };
+    static const uint32_t tg[4] = { 0, 0x2400, 0x2401, 0 };
+    static const float par[6][2] = { {3.6f, -0.9f}, {1.5f, -0.06f}, {1.5f, -0.1f}, {1.5f, -0.06f}, {1.5f, -0.1f}, {3.6f, -0.9f} };
+    unsigned mode = (k / 5) % 6;
+    uint32_t pl[4] = { fbits(0.2f), fbits(-0.1f), fbits(k & 1 ? 1.0f : -1.0f), fbits(0.1f) };
+    uint32_t fp[3] = { fbits(par[mode][0]), fbits(par[mode][1]), 0 };
+    m1(0x02A0, gens[k % 5]);
+    m1(0x029C, modes[mode]);
+    mn(0x09C0, fp, 3);
+    mn(0x09D0, pl, 4);
+    /* A model-view with a w other than 1 in one draw of three */
+    { uint32_t w[4] = { fbits(k % 3 == 0 ? 0.1f : 0.0f), 0, 0, fbits(1.0f) }; mn(0x04B0, w, 4); }
+    for (unsigned a = 0; a < 2; ++a) {
+        uint32_t g[4], q[16], tm[16];
+        for (unsigned c = 0; c < 4; ++c) g[c] = tg[(k + a + (k % 7 == 0 ? c : 0)) % 4];
+        for (unsigned i = 0; i < 16; ++i) {
+            q[i] = fbits(i % 5 == 0 ? 0.7f : 0.03f * (float)((i * 7 + k) % 5));
+            tm[i] = fbits(i % 5 == 0 ? 0.6f : 0.02f * (float)((i * 3 + k) % 4));
+        }
+        q[15] = fbits(1.0f); tm[15] = fbits(1.0f);
+        mn(0x03C0 + 16 * a, g, 4);
+        mn(0x0840 + 64 * a, q, 16);
+        mn(0x06C0 + 64 * a, tm, 16);
+        m1(0x0420 + 4 * a, (k >> (a + 1)) & 1);
+    }
+    m1(0x1760 + 4 * 3, k % 11 == 0 ? 0x02 : 0x1840);
+    m1(0x1760 + 4 * 4, k % 4 == 1 ? 0x1840 : 0x02);
+}
+
+static void draw_ff(unsigned k)
+{
+    uint32_t words[48];
+    unsigned kind = k % 16;
+    if (k % 6 == 0) set_texture(5 + k / 6);
+    set_composite();
+    {
+        uint32_t base = world_mesh_base();
+        set_streams(base, WORLD_STRIDE, 0);
+        /* The specular colour: the diffuse's own bytes, or (one draw in eight)
+         * another mesh's, which the raw path refuses. */
+        if (g_ff_vary) { m1(0x1720 + 4 * 4, (k % 8 == 5 ? WORLD_VB + (k % 7) * WORLD_STRIDE : base) + 12); ff_vary(k); }
+    }
+    m1(0x17FC, 6);
+    if (kind < 10) {             /* 96-vertex indexed strip */
+        for (unsigned i = 0; i < 48; ++i) words[i] = (2 * i) | ((2 * i + 1) << 16);
+        mni(0x1800, words, 48);
+    } else if (kind < 13) {      /* quad as a 4-vertex strip */
+        m1(0x1810, 0u | (3u << 24));
+    } else if (kind < 15) {      /* 69 vertices */
+        m1(0x1810, 0u | (68u << 24));
+    } else {                     /* 400 vertices: the threaded transform */
+        uint32_t w2[2] = { 0u | (255u << 24), 256u | (143u << 24) };
+        mni(0x1810, w2, 2);
+    }
+    m1(0x17FC, 0);
+}
+
 struct mix { unsigned list, strip, fan, inl, hud; };
 
 static void build_frame(unsigned draws, unsigned segs)
@@ -985,6 +1209,17 @@ static void build_frame(unsigned draws, unsigned segs)
     m1(0x1EA0, VP_A);
     for (unsigned k = 0; k < m.fan; ++k) { draw_fan32_or_arrays(k); NEXT(); }
     for (unsigned k = 0; k < m.inl; ++k) { draw_inline_quad(k); NEXT(); }
+    if (g_ff_draws) {
+        ff_state(0);
+        if (g_ff_vary) ff_vary_begin();
+        for (unsigned k = 0; k < g_ff_draws; ++k) {
+            if (k == g_ff_draws / 2) ff_state(1);
+            draw_ff(k);
+            NEXT();
+        }
+        if (g_ff_vary) ff_vary_end();
+        ff_state_off();
+    }
     m1(0x0304, 1);
     m1(0x035C, 0);
     m1(0x030C, 0);
@@ -1436,6 +1671,202 @@ static uint32_t st_value(void)
     }
 }
 
+/* --selftest-ffx: RECOMP_FIX_FF_FAST_XFORM's ffx_transform against
+ * sw3d_transform, the code it stands in for, vertex by vertex on random
+ * fixed-function state: lighting on and off (every register random, so both
+ * lighting paths and every light kind), fog off and gen modes 0-6, texgen
+ * off, linear (0x2400/0x2401) and the other modes, texture matrices on and
+ * off, every input format with random sizes and strides, and vertex data
+ * from plain floats to random bits (NaN, infinities). The result word and
+ * the whole SwVert must match bit for bit. FF_RCC is read once per process:
+ * run it with RECOMP_FIX_FF_RCC=0 as well. */
+static float st_float(void)
+{
+    switch (st_rand() % 8) {
+    case 0: return 0.0f;
+    case 1: return 1.0f;
+    case 2: return -1.0f;
+    case 3: return (float)(int)(st_rand() % 200) - 100.0f;
+    default: return (float)((int)(st_rand() % 20001) - 10000) / 997.0f;
+    }
+}
+static int selftest_ffx(void)
+{
+    static const uint8_t ins[9] = { 0, 2, 3, 4, 5, 9, 10, 11, 12 };
+    static const uint8_t types[] = { 0, 1, 2, 2, 2, 3, 4, 5, 6, 7 };
+    static const uint32_t tgm[] = { 0, 0x2400, 0x2401, 0x2402, 0x8511, 0x8512, 0x2400, 0x2401 };
+    unsigned c, i, k, j, fails = 0, cases = 0, generic = 0, verts = 0, okv = 0;
+    unsigned lit = 0, fogm[5] = { 0 }, tg1 = 0, tg2 = 0, tm = 0, kinds[3] = { 0 };
+    for (c = 0; c < 6000; ++c) {
+        uint32_t nv = 1 + st_rand() % 64, bits = c & 1;
+        for (i = 0; i < sizeof s_ffr / 4; ++i) { float f = st_float(); memcpy(&s_ffr[i], &f, 4); }
+        s_ffr[0x0314 / 4] = st_rand() & 1;
+        s_ffr[0x03BC / 4] = st_rand() & 0xFFFF;
+        s_ffr[0x0298 / 4] = st_rand() & 0x3F;
+        for (k = 0; k < 4; ++k) {
+            uint32_t how = st_rand() % 4;
+            for (j = 0; j < 4; ++j)
+                s_ffr[(0x03C0 + 0x10 * k) / 4 + j] = how == 0 ? 0 : how == 1 ? tgm[st_rand() % 3]
+                                                   : tgm[st_rand() % 8];
+            s_ffr[0x0420 / 4 + k] = st_rand() & 1;
+        }
+        s_ffr[0x02A0 / 4] = st_rand() % 7;
+        s_3d.fog_enable = st_rand() & 1;
+        for (i = 0; i < 16; ++i) s_3d.composite[i] = st_float();
+        for (i = 0; i < 4; ++i) s_3d.vp_off[i] = st_float();
+        memset(s_gpu.attr, 0, sizeof s_gpu.attr);
+        for (k = 0; k < 9; ++k) {
+            VertexAttr *a = &s_gpu.attr[ins[k]];
+            uint32_t bytes;
+            if (k && st_rand() % 4 == 0) continue;
+            a->type = types[st_rand() % sizeof types];
+            a->size = a->type == 0 ? 4 : 1 + st_rand() % 4;
+            bytes = vertex_attribute_bytes(a);
+            if (!bytes) { a->size = 0; continue; }
+            a->stride = bytes + 4 * (st_rand() % 3);
+            a->offset = 0x80800000u + 0x8000u * k;
+            for (i = 0; i < nv * a->stride; i += 4) {
+                uint32_t w = st_rand();
+                if (!bits) { float f = st_float(); memcpy(&w, &f, 4); }
+                memcpy(guest + 0x00800000u + 0x8000u * k + i, &w, 4);
+            }
+        }
+        s_3d.mode = 0;
+        s_gpu.inline_active = 0;
+        s_snapshot_reading = 0;
+        s_gpu.idx_count = nv;
+        for (i = 0; i < nv; ++i) s_gpu.idx[i] = i;
+        s_draw_index_range_ready = 0;
+        vertex_fetch_prepare();
+        ffx_prepare();
+        if (!g_ffx.on) { ++generic; continue; }
+        ++cases;
+        lit += g_ffx.lit;
+        fogm[g_ffx.fog]++;
+        for (k = 0; k < 4; ++k) { tg1 += g_ffx.tg[k] == 1; tg2 += g_ffx.tg[k] == 2; tm += g_ffx.tm[k]; }
+        for (k = 0; k < g_ffx.nin; ++k) kinds[g_ffx.in[k].kind]++;
+        for (i = 0; i < nv; ++i) {
+            SwVert va, vb;
+            int ra, rb;
+            memset(&va, 0xA5, sizeof va); memset(&vb, 0xA5, sizeof vb);
+            ra = sw3d_transform(i, &va);
+            rb = ffx_transform(i, &vb);
+            ++verts; okv += ra != 0;
+            if (ra != rb || (ra && memcmp(&va, &vb, sizeof va))) {
+                if (fails < 10) {
+                    unsigned at = 0;
+                    const uint32_t *x = (const uint32_t *)&va, *y = (const uint32_t *)&vb;
+                    while (at + 1 < sizeof va / 4 && x[at] == y[at]) ++at;
+                    printf("SELFTEST-FFX FAIL case %u vertex %u: ok %d/%d, word %u %08X != %08X (lit %d fog %d tg %d%d%d%d)\n",
+                           c, i, ra, rb, at, x[at], y[at], g_ffx.lit, g_ffx.fog,
+                           g_ffx.tg[0], g_ffx.tg[1], g_ffx.tg[2], g_ffx.tg[3]);
+                }
+                ++fails;
+            }
+        }
+    }
+    printf("SELFTEST-FFX %s: %u draws (%u left to the generic path), %u vertices (%u accepted); "
+           "lit %u, fog modes %u/%u/%u/%u/%u, texgen linear %u other %u, texture matrices %u, "
+           "inputs decoder %u float %u colour %u; %u mismatches\n",
+           fails ? "FAIL" : "PASS", cases, generic, verts, okv, lit, fogm[0], fogm[1], fogm[2], fogm[3], fogm[4],
+           tg1, tg2, tm, kinds[0], kinds[1], kinds[2], fails);
+    return fails ? 1 : 0;
+}
+
+/* --selftest-same: RECOMP_FIX_PB_SAME_VALUE. Random orders over the whole
+ * register file (no draws, clears or flips), each method with few values so that
+ * most repeat one, in runs like the title's, constants and program words among
+ * them. The state with the shortcut must be the state without it, bit for bit. */
+#define SAME_STATE(X) X(s_gpu) X(s_3d) X(s_ffr) X(s_tex_reg) X(s_tex_set) X(s_cb_scratch) X(s_clip_min) \
+    X(s_clip_max) X(s_zeta_offset) X(s_zeta_pitch) X(s_dot_map) X(s_other_in) X(s_clear_axes) X(s_mlast) \
+    X(s_mseen) X(s_chg) X(s_vpc_dirty) X(s_oreg)
+static size_t same_state(uint8_t *to)
+{
+    size_t n = 0;
+    s_gpu.unhandled_total = 0;   /* a count for the log */
+#define X(v) if (to) memcpy(to + n, &(v), sizeof(v)); n += sizeof(v);
+    SAME_STATE(X)
+#undef X
+    return n;
+}
+static const char *same_where(size_t at)
+{
+    static char s[64];
+#define X(v) if (at < sizeof(v)) { snprintf(s, sizeof s, #v "+0x%zX", at); return s; } at -= sizeof(v);
+    SAME_STATE(X)
+#undef X
+    return "?";
+}
+static void same_load(const uint8_t *from)
+{
+    size_t n = 0;
+#define X(v) memcpy(&(v), from + n, sizeof(v)); n += sizeof(v);
+    SAME_STATE(X)
+#undef X
+}
+static int same_order(uint32_t m)   /* a register, a constant, a program word or a load position */
+{
+    if (m < 0x0200 || m >= 0x2000 || m == 0x1D6C || m == 0x1D70 || m == 0x1D94) return 0;
+    if ((m >= 0x1500 && m < 0x1720) || (m >= 0x17FC && m < 0x1B00)) return 0;   /* vertices and draws */
+    return 1;
+}
+static int selftest_same(void)
+{
+    static uint8_t pure[0x800];
+    static uint32_t words[4096][20];   /* header, words */
+    const size_t size = same_state(NULL);
+    uint8_t *start = malloc(size), *off = malloc(size), *on = malloc(size);
+    unsigned long long orders = 0, dropped = 0;
+    const char *bad = NULL;
+    CHECK(start && off && on);
+    outer_method(0, 0x0200, 0);          /* the first order prepares the tables */
+    memcpy(pure, s_same_pure, sizeof pure);
+    for (uint32_t m = 0x1720; m < 0x1760; m += 4) CHECK(!pure[m / 4]);   /* resolved through the page map */
+    CHECK(!pure[0x1B00 / 4]);
+    for (int round = 0; round < 300 && !bad; ++round) {
+        uint32_t hot[24], n;
+        for (int i = 0; i < 24; ++i) do hot[i] = (st_rand() % 0x800u) * 4u; while (!same_order(hot[i]));
+        for (n = 0; n < 4096; ++n) {
+            uint32_t m, len = st_rand() & 1 ? 1 : 1 + st_rand() % 16;
+            switch (st_rand() % 8) {
+            case 0: m = 0x0B80; len = 4 * (1 + st_rand() % 4); break;
+            case 1: m = 0x1EA4; len = 1; break;
+            case 2: m = 0x0A00 + (st_rand() % 64) * 4; break;    /* the copies in the constant file */
+            case 3: m = 0x1B00 + (st_rand() % 64) * 4; break;
+            case 4: m = 0x1720 + (st_rand() % 32) * 4; break;
+            case 5: do m = (st_rand() % 0x800u) * 4u; while (!same_order(m)); break;
+            default: m = hot[st_rand() % 24]; break;
+            }
+            for (uint32_t i = 0; i < len; ++i) if (!same_order(m + 4 * i)) { len = i; break; }
+            words[n][0] = (len << 18) | m;
+            for (uint32_t i = 0; i < len; ++i) {
+                uint32_t k = st_rand() % 8, v = (m + 4 * i) * 2654435761u;
+                words[n][1 + i] = m == 0x1EA4 ? 40 + st_rand() % 30 : k < 5 ? 0x3F800000u : k < 7 ? 0 : v;
+            }
+        }
+        same_state(start);
+        for (int v = 0; v < 2; ++v) {
+            same_load(start);
+            memset(tt_same_ok, 0, sizeof tt_same_ok);
+            if (v) memcpy(s_same_pure, pure, sizeof pure); else memset(s_same_pure, 0, sizeof pure);
+            for (n = 0; n < 4096; ++n) {
+                uint32_t h = words[n][0], len = h >> 18;
+                unsigned long long before = g_cnt_rt;
+                if (!len) continue;
+                segment_params(words[n] + 1, len, 0, h & 0x1FFCu, 0);
+                if (v) { orders += len; if (g_cnt_rt - before < len) dropped += len - (g_cnt_rt - before); }
+            }
+            same_state(v ? on : off);
+        }
+        for (size_t i = 0; i < size; ++i) if (off[i] != on[i]) { bad = same_where(i); break; }
+    }
+    if (bad) printf("FAIL selftest-same: %s differs with the shortcut\n", bad);
+    else if (dropped < orders / 20) printf("FAIL selftest-same: only %llu of %llu orders dropped\n", dropped, orders), bad = "";
+    else printf("PASS selftest-same: same state after %llu orders, %llu of them dropped\n", orders, dropped);
+    free(start); free(off); free(on);
+    return bad != NULL;
+}
+
 static int selftest_opt(void)
 {
     enum { CAP = 6 * 1024 + 16 };
@@ -1760,8 +2191,58 @@ static int bench_opt(void)
     return 0;
 }
 
+/* perf same-image A B: two --dump files show the same picture, rounding aside:
+ * at most one pixel in a thousand differs, and none by more than 8 levels. */
+static int same_image(const char *a, const char *b)
+{
+    enum { HEAD = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER) };
+    uint8_t *d[2] = {0};
+    long n[2] = {0};
+    size_t differ = 0;
+    int worst = 0;
+    for (int i = 0; i < 2; ++i) {
+        FILE *f = fopen(i ? b : a, "rb");
+        if (!f) { printf("FAIL same-image: cannot open %s\n", i ? b : a); return 1; }
+        fseek(f, 0, SEEK_END); n[i] = ftell(f); fseek(f, 0, SEEK_SET);
+        d[i] = malloc((size_t)n[i] + 1);
+        CHECK(d[i] && fread(d[i], 1, (size_t)n[i], f) == (size_t)n[i]);
+        fclose(f);
+    }
+    if (n[0] != n[1] || n[0] <= HEAD || memcmp(d[0], d[1], HEAD)) { printf("FAIL same-image: sizes differ\n"); return 1; }
+    for (long at = HEAD; at + 4 <= n[0]; at += 4) {
+        int px = 0;
+        for (int c = 0; c < 3; ++c) { int e = abs(d[0][at + c] - d[1][at + c]); if (e > px) px = e; }
+        differ += px != 0;
+        if (px > worst) worst = px;
+    }
+    printf("same-image: %zu of %ld pixels differ, by %d at most\n", differ, (n[0] - HEAD) / 4, worst);
+    return worst > 8 || differ * 1000 > (size_t)(n[0] - HEAD) / 4;
+}
+
+/* The shaders compile on a below-normal thread: on a loaded computer a fixed
+ * number of warm-up frames may pass before it has done them, and the measured
+ * frames would then take the fallbacks. Waits until none is pending. */
+static void wait_shaders(void)
+{
+    DWORD t0 = GetTickCount();
+    for (;;) {
+        int left = 0;
+        for (LONG i = 0; i < g_ff_n; ++i) left += g_ff_shader[i] && !g_ff_shader[i]->state;
+        for (LONG i = 0; i < g_hwps_n; ++i) left += g_hwps[i] && !g_hwps[i]->state;
+        for (int i = 0; i < g_hwvp_n; ++i) left += g_hwvp[i] && !g_hwvp[i]->state;
+        if (!left) return;
+        if (GetTickCount() - t0 > 120000) {
+            printf("shaders still pending after 120 s: %d\n", left);
+            return;
+        }
+        if (g_hwvp_ev) SetEvent(g_hwvp_ev);
+        Sleep(5);
+    }
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 4 && !strcmp(argv[1], "same-image")) return same_image(argv[2], argv[3]);
     int sample = 0;
     double walk_ms_given = 0;
     HANDLE sampler_thread = NULL;
@@ -1769,7 +2250,7 @@ int main(int argc, char **argv)
     const char *label = "";
     int wait_gpu = 1, menu = 0;
     /* coverage modes (cases.inc) */
-    enum { RUN_PERF, RUN_CASES, RUN_LOSE, RUN_SCENARIO, RUN_SWEEP } mode = RUN_PERF;
+    enum { RUN_PERF, RUN_CASES, RUN_LOSE, RUN_SCENARIO, RUN_SWEEP, RUN_LIGHT } mode = RUN_PERF;
     const char *mode_arg = NULL;
     SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1782,8 +2263,11 @@ int main(int argc, char **argv)
             if (i + 1 < argc && strncmp(argv[i + 1], "--", 2)) mode_arg = argv[++i];
         }
         else if (!strcmp(argv[i], "--selftest-opt")) return selftest_opt();
+        else if (!strcmp(argv[i], "--selftest-ffx")) { CHECK(guest_map()); return selftest_ffx(); }
+        else if (!strcmp(argv[i], "--selftest-same")) { CHECK(guest_map()); return selftest_same(); }
         else if (!strcmp(argv[i], "--bench-opt")) return bench_opt();
         else if (!strcmp(argv[i], "--lose-device")) mode = RUN_LOSE;
+        else if (!strcmp(argv[i], "--light")) mode = RUN_LIGHT;
         else if (!strcmp(argv[i], "--scenario")) mode = RUN_SCENARIO;
         else if (!strcmp(argv[i], "--fail-create") && i + 1 < argc) fault_arg(&g_fc, argv[++i]);
         else if (!strcmp(argv[i], "--fail-map") && i + 1 < argc) fault_arg(&g_fm, argv[++i]);
@@ -1793,12 +2277,16 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--warm") && i + 1 < argc) warm = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--draws") && i + 1 < argc) draws = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--segs") && i + 1 < argc) segs = (unsigned)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--ff") && i + 1 < argc) g_ff_draws = (unsigned)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--ff-vary")) g_ff_vary = 1;
+        else if (!strcmp(argv[i], "--replay") && i + 1 < argc) g_replay = argv[++i];
         else if (!strcmp(argv[i], "--label") && i + 1 < argc) label = argv[++i];
         else if (!strcmp(argv[i], "--nowait")) wait_gpu = 0;
         else if (!strcmp(argv[i], "--menu")) menu = 1;
         else if (!strcmp(argv[i], "--classes")) g_classes = 1;
         else if (!strcmp(argv[i], "--sample")) sample = 1;
         else if (!strcmp(argv[i], "--digest")) g_digest = 1;
+        else if (!strcmp(argv[i], "--dump") && i + 1 < argc) { g_dump = argv[++i]; g_digest = 1; atexit(dump_image); }
         else if (!strcmp(argv[i], "--walk-ms") && i + 1 < argc) walk_ms_given = atof(argv[++i]);
         else if (!strcmp(argv[i], "--sc") && i + 1 < argc) {
             CHECK(sscanf(argv[++i], "%ux%u", &sc_w, &sc_h) == 2 && sc_w >= 8 && sc_h >= 8);
@@ -1812,7 +2300,7 @@ int main(int argc, char **argv)
         sc_w = 640; sc_h = 480;
         g_digest = 1;
         _putenv("RECOMP_ASPECT=4:3");
-        _putenv("RECOMP_RENDER_SCALE=1");
+        if (mode != RUN_LIGHT || !getenv("RECOMP_RENDER_SCALE")) _putenv("RECOMP_RENDER_SCALE=1");
         _putenv("RECOMP_AA=0");
         menu = 1;
     }
@@ -1838,15 +2326,16 @@ int main(int argc, char **argv)
         switch (mode) {
         case RUN_CASES: return cases_run_all(mode_arg);
         case RUN_LOSE: return lose_device_test();
+        case RUN_LIGHT: return light_test();
         case RUN_SCENARIO: return scenario_main();
         default: return fail_sweep(argv[1], mode_arg);
         }
     }
-    fill_guest();
-    build_frame(draws, segs);
+    if (g_replay) replay_load();
+    else { fill_guest(); build_frame(draws, segs); }
     if (!menu) g_ws_cam_tick = 1;   /* the game's widescreen camera hook, as in a level */
-    printf("frame: %u draws in %u segments, %zu pushbuffer words; aspect %s scale %s bulk %d %s\n",
-           draws, seg_n, pb_n, getenv("RECOMP_ASPECT") ? getenv("RECOMP_ASPECT") : "4:3",
+    printf("frame: %u draws (%u fixed-function) in %u segments, %zu pushbuffer words; aspect %s scale %s bulk %d %s\n",
+           draws + g_ff_draws, g_ff_draws, seg_n, pb_n, getenv("RECOMP_ASPECT") ? getenv("RECOMP_ASPECT") : "4:3",
            getenv("RECOMP_RENDER_SCALE") ? getenv("RECOMP_RENDER_SCALE") : "1", g_bulk,
            menu ? "menu" : "gameplay");
 
@@ -1875,6 +2364,8 @@ int main(int argc, char **argv)
         CHECK(sampler_thread);
     }
     for (unsigned f = 0; f < warm + frames; ++f) {
+        /* three quarters in, so that the rest of the warm-up already uses them */
+        if (f && (f == warm - warm / 4 || f == warm)) wait_shaders();
         if (f == warm) {
             memset(g_pt, 0, sizeof g_pt);
             memset(pc_ticks, 0, sizeof pc_ticks);
@@ -1945,7 +2436,9 @@ int main(int argc, char **argv)
     printf("\n== %s %s: %u frames (after %u warm-up) ==\n", argv[1], label, frames, warm);
     printf("walk ms/frame: mean %.3f median %.3f p95 %.3f\n", sum_walk / nf, pct(walk_ms, frames, 0.5), pct(walk_ms, frames, 0.95));
     printf("present ms/frame: mean %.3f median %.3f p95 %.3f\n", sum_present / nf, pct(present_ms, frames, 0.5), pct(present_ms, frames, 0.95));
-    printf("gpu drain after present ms/frame (not CPU work): mean %.3f\n", sum_gpu / nf);
+    /* the median and the best 5 %: other programs on the card spoil the mean */
+    printf("gpu drain after present ms/frame (not CPU work): mean %.3f median %.3f p05 %.3f\n", sum_gpu / nf,
+           pct(gpu_ms, frames, 0.5), pct(gpu_ms, frames, 0.05));
     printf("\nrenderer phases (RECOMP_PERFRT timers, ms/frame; nested, see PERF_PROFILE.md):\n");
     {
         static const char *const names[PT_N] = {

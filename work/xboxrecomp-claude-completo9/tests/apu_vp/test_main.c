@@ -45,6 +45,7 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
 const char *mcpx_apu_phys_class(uint64_t addr) { (void)addr; return "fake"; }
 int apu_env_on(const char *name) { (void)name; return 0; }
 ApuIrqStats apu_irq_stats;
+void mcpx_apu_idle_wake(MCPXAPUState *d) { (void)d; }
 
 /* As kernel_bridge.c: on unless RECOMP_FIX_<name> starts with '0'. */
 int xbox_RecompFix(const char *name)

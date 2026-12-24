@@ -102,11 +102,11 @@ TX(T_DEFAULT_BUILD, "La del lanzador (completo-9)", "Launcher build (completo-9)
     "Version du lanceur (completo-9)",
     "Launcher-Version (completo-9)",
     "Versione dell’avviatore (completo-9)")
-TX(T_PROFILE_LEVELS,   "1440p panorámico 2560×1440 con MSAA 4×  ·  4K panorámico 3840×2160 con FXAA  ·  Ultra 4K con MSAA 8× y FXAA  ·  5K y 8K con FXAA",
-                        "1440p widescreen 2560×1440 with 4× MSAA  ·  4K widescreen 3840×2160 with FXAA  ·  Ultra 4K with 8× MSAA and FXAA  ·  5K and 8K with FXAA",
-    "1440p panoramique 2560×1440 avec MSAA 4×  ·  4K panoramique 3840×2160 avec FXAA  ·  Ultra 4K avec MSAA 8× et FXAA  ·  5K et 8K avec FXAA",
-    "1440p-Breitbild 2560×1440 mit 4× MSAA  ·  4K-Breitbild 3840×2160 mit FXAA  ·  Ultra 4K mit 8× MSAA und FXAA  ·  5K und 8K mit FXAA",
-    "1440p panoramico 2560×1440 con MSAA 4×  ·  4K panoramico 3840×2160 con FXAA  ·  Ultra 4K con MSAA 8× e FXAA  ·  5K e 8K con FXAA")
+TX(T_PROFILE_LEVELS,   "1440p panorámico 2560×1440 con MSAA 4×  ·  4K panorámico 3840×2160 con FXAA  ·  Ultra 4K con MSAA 8× y FXAA  ·  5K y 8K con FXAA  ·  Ultimate: 4K con MSAA 4×, FXAA e iluminación nueva",
+                        "1440p widescreen 2560×1440 with 4× MSAA  ·  4K widescreen 3840×2160 with FXAA  ·  Ultra 4K with 8× MSAA and FXAA  ·  5K and 8K with FXAA  ·  Ultimate: 4K with 4× MSAA, FXAA and new lighting",
+    "1440p panoramique 2560×1440 avec MSAA 4×  ·  4K panoramique 3840×2160 avec FXAA  ·  Ultra 4K avec MSAA 8× et FXAA  ·  5K et 8K avec FXAA  ·  Ultimate : 4K avec MSAA 4×, FXAA et nouvel éclairage",
+    "1440p-Breitbild 2560×1440 mit 4× MSAA  ·  4K-Breitbild 3840×2160 mit FXAA  ·  Ultra 4K mit 8× MSAA und FXAA  ·  5K und 8K mit FXAA  ·  Ultimate: 4K mit 4× MSAA, FXAA und neuer Beleuchtung",
+    "1440p panoramico 2560×1440 con MSAA 4×  ·  4K panoramico 3840×2160 con FXAA  ·  Ultra 4K con MSAA 8× e FXAA  ·  5K e 8K con FXAA  ·  Ultimate: 4K con MSAA 4×, FXAA e nuova illuminazione")
 TX(T_SEC_PARTIDA,      "Partida", "Game",
     "Partie",
     "Spiel",
@@ -1251,4 +1251,73 @@ TX(T_LICENCIA,          "Licencia", "Licence",
     "Licence",
     "Lizenz",
     "Licenza")
+TX(T_AJ_FPS_NOMBRE,     "Contador de FPS en pantalla", "On-screen FPS counter",
+    "Compteur d’images par seconde à l’écran",
+    "Bildratenanzeige auf dem Bildschirm",
+    "Contatore FPS sullo schermo")
+TX(T_AJ_FPS_AYUDA,      "Muestra en una esquina las imágenes por segundo y el fotograma más largo de cada medio segundo. No cambia el juego.",
+                        "Shows the frames per second and the longest frame of each half second in a corner. It does not change the game.",
+    "Affiche dans un coin les images par seconde et l’image la plus longue de chaque demi-seconde. Le jeu n’est pas modifié.",
+    "Zeigt in einer Ecke die Bilder pro Sekunde und das längste Bild jeder halben Sekunde an. Das Spiel bleibt unverändert.",
+    "Mostra in un angolo i fotogrammi al secondo e il fotogramma più lungo di ogni mezzo secondo. Il gioco non viene modificato.")
+TX(T_AJ_FPS_OPCS,       "No;Arriba a la izquierda;Arriba a la derecha", "No;Top left;Top right",
+    "Non;En haut à gauche;En haut à droite",
+    "Nein;Oben links;Oben rechts",
+    "No;In alto a sinistra;In alto a destra")
+TX(T_AJ_CONTACTO_NOMBRE, "Oclusión ambiental", "Ambient occlusion",
+    "Occlusion ambiante",
+    "Umgebungsverdeckung",
+    "Occlusione ambientale")
+TX(T_AJ_CONTACTO_AYUDA, "Oscurece los rincones y el suelo donde se apoyan los objetos y los personajes. El juego original no lo tiene. Usa la tarjeta gráfica.",
+                        "Darkens corners and the ground where objects and characters rest. The original game does not have it. Uses the graphics card.",
+    "Assombrit les recoins et le sol sous les objets et les personnages. Cet effet n’existe pas dans le jeu d’origine. Il utilise la carte graphique.",
+    "Dunkelt Ecken und den Boden unter Gegenständen und Figuren ab. Das Originalspiel hat diesen Effekt nicht. Er nutzt die Grafikkarte.",
+    "Scurisce gli angoli e il terreno sotto gli oggetti e i personaggi. Il gioco originale non ha questo effetto. Usa la scheda grafica.")
+TX(T_AJ_CONTACTO_OPCS,  "No;Suave;Media;Fuerte", "No;Soft;Medium;Strong",
+    "Non;Légère;Moyenne;Forte",
+    "Nein;Leicht;Mittel;Stark",
+    "No;Leggera;Media;Forte")
+TX(T_AJ_RESPLANDOR_NOMBRE, "Resplandor de las luces", "Light glow",
+    "Halo des lumières",
+    "Lichtschein",
+    "Bagliore delle luci")
+TX(T_AJ_RESPLANDOR_AYUDA, "Las zonas muy brillantes, como los sables y las lámparas, desprenden un halo de luz. El juego original no lo tiene. Usa la tarjeta gráfica.",
+                        "Very bright areas, such as lightsabers and lamps, give off a halo of light. The original game does not have it. Uses the graphics card.",
+    "Les zones très lumineuses, comme les sabres laser et les lampes, diffusent un halo de lumière. Cet effet n’existe pas dans le jeu d’origine. Il utilise la carte graphique.",
+    "Sehr helle Bereiche wie Lichtschwerter und Lampen erhalten einen Lichtschein. Das Originalspiel hat diesen Effekt nicht. Er nutzt die Grafikkarte.",
+    "Le zone molto luminose, come le spade laser e le lampade, emanano un alone di luce. Il gioco originale non ha questo effetto. Usa la scheda grafica.")
+TX(T_AJ_RESPLANDOR_OPCS, "No;Suave;Medio;Fuerte", "No;Soft;Medium;Strong",
+    "Non;Léger;Moyen;Fort",
+    "Nein;Leicht;Mittel;Stark",
+    "No;Leggero;Medio;Forte")
+TX(T_AJ_REBOTE_NOMBRE, "Luz de sables y fuegos", "Light from sabers and fires",
+    "Lumière des sabres et des feux",
+    "Licht von Schwertern und Feuer",
+    "Luce di spade e fuochi")
+TX(T_AJ_REBOTE_AYUDA, "Los sables, los fuegos y las explosiones iluminan de su color el suelo, las paredes y los personajes cercanos. El juego original no lo tiene. Usa la tarjeta gráfica.",
+                        "Lightsabers, fires and explosions light the ground, walls and characters near them in their own colour. The original game does not have it. Uses the graphics card.",
+    "Les sabres laser, les feux et les explosions éclairent de leur couleur le sol, les murs et les personnages proches. Cet effet n’existe pas dans le jeu d’origine. Il utilise la carte graphique.",
+    "Lichtschwerter, Feuer und Explosionen beleuchten Boden, Wände und Figuren in ihrer Nähe in ihrer eigenen Farbe. Das Originalspiel hat diesen Effekt nicht. Er nutzt die Grafikkarte.",
+    "Le spade laser, i fuochi e le esplosioni illuminano del loro colore il terreno, i muri e i personaggi vicini. Il gioco originale non ha questo effetto. Usa la scheda grafica.")
+TX(T_AJ_REBOTE_OPCS, "No;Suave;Media;Fuerte", "No;Soft;Medium;Strong",
+    "Non;Légère;Moyenne;Forte",
+    "Nein;Leicht;Mittel;Stark",
+    "No;Leggera;Media;Forte")
+TX(T_AJ_REFLEJOS_NOMBRE, "Reflejos en el suelo", "Floor reflections",
+    "Reflets au sol",
+    "Bodenspiegelungen",
+    "Riflessi sul pavimento")
+TX(T_AJ_REFLEJOS_AYUDA, "Los suelos pulidos de las naves, los edificios y los palacios reflejan lo que tienen encima. En los niveles de tierra, hierba o arena no cambia nada. El juego original no lo tiene. Usa la tarjeta gráfica.",
+                        "The polished floors of ships, buildings and palaces reflect what stands on them. Levels with earth, grass or sand do not change. The original game does not have it. Uses the graphics card.",
+    "Les sols polis des vaisseaux, des bâtiments et des palais reflètent ce qui s’y trouve. Les niveaux de terre, d’herbe ou de sable ne changent pas. Cet effet n’existe pas dans le jeu d’origine. Il utilise la carte graphique.",
+    "Die polierten Böden von Schiffen, Gebäuden und Palästen spiegeln, was auf ihnen steht. Level mit Erde, Gras oder Sand bleiben unverändert. Das Originalspiel hat diesen Effekt nicht. Er nutzt die Grafikkarte.",
+    "I pavimenti lucidi delle navi, degli edifici e dei palazzi riflettono ciò che vi sta sopra. I livelli di terra, erba o sabbia non cambiano. Il gioco originale non ha questo effetto. Usa la scheda grafica.")
+TX(T_AJ_REFLEJOS_OPCS, "No;Suaves;Medios;Fuertes", "No;Soft;Medium;Strong",
+    "Non;Légers;Moyens;Forts",
+    "Nein;Leicht;Mittel;Stark",
+    "No;Leggeri;Medi;Forti")
+TX(T_SEC_LUZ, "Iluminación nueva", "New lighting",
+    "Nouvel éclairage",
+    "Neue Beleuchtung",
+    "Nuova illuminazione")
 #endif

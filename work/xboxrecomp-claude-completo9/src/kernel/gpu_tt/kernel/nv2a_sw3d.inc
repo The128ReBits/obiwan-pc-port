@@ -40,7 +40,15 @@ static unsigned g_pt_raw_n, g_pt_old_n;
  * a dozen times a draw, and twice for every constant upload, was a few
  * percent of the render thread's time on its own */
 static int g_pt_on = -1;
-static int pt_on_init(void) { const char *e = getenv("RECOMP_PERFRT"); g_pt_on = e && *e && *e != '0'; return g_pt_on; }
+/* (Claude, 2026-12-21) RECOMP_PERFRT_GUIADA=1 turns the same timers on for the
+ * guided test (build/guiada): the launcher clears RECOMP_PERFRT and lets this one
+ * through. Off by default; it only counts and reads the clock. */
+static int pt_on_init(void)
+{
+    const char *e = getenv("RECOMP_PERFRT"), *g = getenv("RECOMP_PERFRT_GUIADA");
+    g_pt_on = (e && *e && *e != '0') || (g && *g && *g != '0');
+    return g_pt_on;
+}
 #define PT_ON() (g_pt_on > 0 || (g_pt_on < 0 && pt_on_init()))
 #define PT_T0(v) unsigned long long v = PT_ON() ? __rdtsc() : 0
 #define PT_ADD(i, v) ((void)(g_pt_on > 0 ? (g_pt[i] += __rdtsc() - (v)) : 0))
@@ -53,7 +61,11 @@ static int pt_on_init(void) { const char *e = getenv("RECOMP_PERFRT"); g_pt_on =
 #define CHG_VERTEX_OFFSETS 8u  /* guest source addresses; raw batches own a copy */
 static uint32_t s_chg = CHG_STATE | CHG_ACTION;
 static uint32_t s_last_chg = CHG_STATE;   /* (s_chg as the current draw found it) */
-static uint32_t s_mlast[0x800], s_mseen[0x800 / 32];
+/* (Claude completo-9) not static: nv2a_pb_scan.c reads it with tt_same_ok (see
+ * same_value_init in nv2a_pb_exec.c) */
+uint32_t tt_mlast[0x800];
+#define s_mlast tt_mlast
+static uint32_t s_mseen[0x800 / 32];
 static uint32_t s_chg_n[3];   /* draws: nothing changed, only constants, more */
 static int s_vpc_dirty = 1;   /* (1.9.5) a vertex-program constant changed since they were last sent */
 static uint32_t s_vp_gen = 1; /* (1.9.5) bumped when the program, its start or the mode changes */
@@ -572,6 +584,8 @@ typedef struct {
 static VpIns s_vpd[VP_SLOTS];
 static uint32_t s_vpd_src[VP_SLOTS][4];
 static uint32_t s_vpd_start = 0xFFFFFFFFu, s_vpd_len;
+static uint32_t s_vpd_inputs;
+static int s_vpd_selective_fetch;
 static int s_vpd_cwrite;          /* the program writes constants: not thread-safe */
 static uint32_t s_vpd_rev = 1;
 static uint64_t s_vpd_wgen;       /* (0.5.0) s_vp_prog_wgen when s_vpd_src last matched */
@@ -595,7 +609,10 @@ static void vp_decode(void)
      * holds that match's value, so the compare would succeed: skip it. =0
      * compares every draw again. */
     static int gen_fix = -1;
-    if (gen_fix < 0) gen_fix = xbox_RecompFix("VP_DECODE_GEN");
+    if (gen_fix < 0) {
+        gen_fix = xbox_RecompFix("VP_DECODE_GEN");
+        s_vpd_selective_fetch = xbox_RecompFix("VP_INPUT_FETCH");
+    }
     if (s_vpd_start == s_3d.start && s_vpd_len &&
         s_3d.start + s_vpd_len <= VP_SLOTS) {
         if (gen_fix && s_vpd_wgen == s_vp_prog_wgen) return;
@@ -605,6 +622,7 @@ static void vp_decode(void)
         }
     }
     s_vpd_cwrite = 0;
+    s_vpd_inputs = 0;
     for (pc = s_3d.start; pc < VP_SLOTS; pc++, n++) {
         const uint32_t *t = s_3d.prog[pc];
         VpIns *I = &s_vpd[n];
@@ -620,6 +638,8 @@ static void vp_decode(void)
                    VF(t, 2, 23, 2), VF(t, 2, 21, 2), VF(t, 2, 19, 2), VF(t, 2, 17, 2));
         vp_dec_src(&I->s[2], t, VF(t, 3, 28, 2), (VF(t, 2, 0, 2) << 2) | VF(t, 3, 30, 2), VF(t, 2, 10, 1),
                    VF(t, 2, 8, 2), VF(t, 2, 6, 2), VF(t, 2, 4, 2), VF(t, 2, 2, 2));
+        for (unsigned src = 0; src < 3; src++)
+            if (I->s[src].mux == 2) s_vpd_inputs |= 1u << I->s[src].reg;
         if (I->o_mask && !I->orb) s_vpd_cwrite = 1;
         if (I->final) { n++; break; }
     }
@@ -1230,7 +1250,21 @@ static int sw3d_transform(uint32_t index, SwVert *v)
     static int full_fetch = -1;
     uint32_t a;
     if (full_fetch < 0) full_fetch = getenv("RECOMP_FF_FULL_FETCH") != NULL;
-    if (s_3d.mode == 2 || full_fetch) {
+    if (s_3d.mode == 2 && !s_vp_slow && s_vpd_selective_fetch && !full_fetch) {
+        /* The decoded interpreter only reads these inputs. Fetch all
+         * referenced operands, including those on paired MAC/ILU ops. */
+        uint32_t inputs = s_vpd_inputs;
+        while (inputs) {
+#ifdef _MSC_VER
+            unsigned long reg;
+            _BitScanForward(&reg, inputs);
+#else
+            unsigned reg = (unsigned)__builtin_ctz(inputs);
+#endif
+            fetch_attr_any(reg, index, in[reg]);
+            inputs &= inputs - 1;
+        }
+    } else if (s_3d.mode == 2 || full_fetch) {
         for (a = 0; a < 16; a++) fetch_attr_any(a, index, in[a]);
     } else {
         /* Position, normal, two colours, fog and four texture coordinates.

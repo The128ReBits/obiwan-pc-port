@@ -96,9 +96,25 @@ function(obiwan_local_regs _var _sub _todo)
   list(JOIN _todo "\n" _lr_text)
   file(WRITE "${_lr_out}/entrada.txt" "${_lr_text}\n")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_lr_script}")
+  set(_lr_cache_arg)
+  if(NOT "$ENV{RECOMP_FIX_LOCAL_REGS_CACHE}" STREQUAL "0")
+    set(_lr_cache_arg --cache)
+  endif()
+  # (2026-12-22) The x87 stack top is worked out while writing the copies and
+  # float compares jump directly; 0 writes the form of 0.5.5.
+  set(_lr_static_arg)
+  if("$ENV{RECOMP_FIX_STATIC_X87}" STREQUAL "0")
+    set(_lr_static_arg --no-static)
+  endif()
+  # (2026-12-22) Runs of x87 arithmetic look at the precision control once and
+  # not after every operation; 0 leaves this out.
+  if("$ENV{RECOMP_FIX_X87_BLOCKS}" STREQUAL "0")
+    list(APPEND _lr_static_arg --no-blocks)
+  endif()
   execute_process(COMMAND "${_lr_python}" -B "${_lr_script}"
                   --list "${_lr_out}/entrada.txt" --out "${_lr_out}" --fp
                   --skip "${OBIWAN_LOCAL_REGS_SKIP}" --stats "${_lr_out}/informe.txt"
+                  ${_lr_cache_arg} ${_lr_static_arg}
                   RESULT_VARIABLE _lr_result OUTPUT_VARIABLE _lr_pairs
                   OUTPUT_STRIP_TRAILING_WHITESPACE)
   if(NOT _lr_result STREQUAL "0")
@@ -138,7 +154,8 @@ endif()
 set(_wrapped_symbols
   sub_0002F7A0 sub_00118540 sub_00036750 sub_0007F550
   LoadProfileSavegame sub_00370460 sub_00062AB0 sub_0036B1D0 sub_00233350
-  sub_0009B700 Xbe_XInputGetState sub_0036AFA0)
+  sub_0009B700 Xbe_XInputGetState sub_0036AFA0 sub_000E31D0
+  sub_0021BFF0 sub_002DEC4A sub_002CAFA0)
 list(JOIN _wrapped_symbols "|" _wrapped_pattern)
 foreach(_g IN LISTS GENERATED)
   file(STRINGS "${_g}" _wrapped_body REGEX "^void (${_wrapped_pattern})\\(void\\)$")
@@ -178,6 +195,12 @@ obiwan_rename_gen(sub_0007F550 obiwan_letterbox_orig "cinematic letterbox overla
 # startup notification and traces the state that the title actually reads.
 obiwan_rename_gen(sub_0009B700 obiwan_quitado_orig "controller removed event")
 obiwan_rename_gen(Xbe_XInputGetState obiwan_pad_read_orig "XInputGetState")
+# (2026-12-22) Recording and playback of a game for repeatable tests
+# (src/tas.c): the main loop's frame, the title's clock and whether a voice
+# is still playing.
+obiwan_rename_gen(sub_0021BFF0 obiwan_frame_orig "main loop frame")
+obiwan_rename_gen(sub_002DEC4A obiwan_qpc_orig "QueryPerformanceCounter")
+obiwan_rename_gen(sub_002CAFA0 obiwan_voice_orig "voice still playing")
 # (2026-11-29) Every level unlocked: the file that holds LoadProfileSavegame
 # and RunFrontEndFlow also calls them, so instead of a rename it gets
 # src/desbloqueo_gen.h forced in, which renames only the two definitions;
@@ -197,6 +220,7 @@ obiwan_force_include_gen(sub_0036B1D0 "${CMAKE_CURRENT_SOURCE_DIR}/src/submit_gp
 obiwan_force_include_gen(sub_0036AFA0 "${CMAKE_CURRENT_SOURCE_DIR}/src/submit_gpu_gen.h" "D3D Swap")
 obiwan_force_include_gen(sub_00062AB0 "${CMAKE_CURRENT_SOURCE_DIR}/src/sombras_gen.h" "shadow caster draw")
 obiwan_force_include_gen(sub_00233350 "${CMAKE_CURRENT_SOURCE_DIR}/src/sombras_blob_gen.h" "blob shadow build")
+obiwan_force_include_gen(sub_000E31D0 "${CMAKE_CURRENT_SOURCE_DIR}/src/ambito_gen.h" "script scope variable lookup")
 if(MSVC AND DEFINED ENV{OBIWAN_BUILD_PYTHON} AND NOT "$ENV{RECOMP_FIX_BUILD_SPLIT}" STREQUAL "0")
   set(_chunk "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen/recomp_0048.c")
   if(_chunk IN_LIST GENERATED)
@@ -249,7 +273,7 @@ if(MSVC AND OBIWAN_MSVC_OPT_HUGE)
   list(LENGTH _huge_files _huge_count)
   message(STATUS "MSVC huge-function optimisation: ${_huge_count} generated files")
 endif()
-add_executable(obiwan_recomp src/main.c src/manual.c src/perfil.c src/panoramica.c src/desbloqueo.c src/apu_rapido.c src/mando.c src/submit_gpu.c src/sombras.c ${GENERATED})
+add_executable(obiwan_recomp src/main.c src/manual.c src/perfil.c src/panoramica.c src/desbloqueo.c src/apu_rapido.c src/mando.c src/submit_gpu.c src/sombras.c src/ambito.c src/tas.c ${GENERATED})
 target_include_directories(obiwan_recomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen")
 if(WIN32)
   # UTF-8 process code page for non-ASCII install and save folders (see the file).

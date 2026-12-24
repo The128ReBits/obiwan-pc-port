@@ -58,6 +58,7 @@ typedef struct {
 
 #define FB  "src/video/fb_present.c"
 #define D3D "src/kernel/gpu_tt/kernel/nv2a_d3d11.inc"
+#define LUZ "src/kernel/gpu_tt/kernel/nv2a_d3d11_light.inc"
 #define MKB "src/input/mkb_input.c"
 #define XIN "src/input/xinput_device.c"
 #define XA2 "src/apu/apu_xaudio2.c"
@@ -192,13 +193,21 @@ static const AjDef aj_defs[] = {
   "Sí: menos retraso, puede verse una línea de corte. No: sin cortes, algo más de retraso.",
   "Yes: less lag, a tear line may show. No: no tearing, a bit more lag.",
   "Sí;No", "Yes;No", "si", "Es lo que hace hoy." },
+{ "Display", "contador_fps", AJ_ELEGIR, "no;izquierda>RECOMP_SHOW_FPS=1;derecha>RECOMP_SHOW_FPS=2", "no", NULL,
+  "src/kernel/nv2a_gpu_tt_shims.c (xbox_BannerRender)", AJP_RENDIMIENTO, 0,
+  /* fr/de/it: configurador_obiwan.c aj_tr y T_AJ_FPS_* */
+  "Contador de FPS en pantalla", "On-screen FPS counter",
+  "Muestra en una esquina las imágenes por segundo y el fotograma más largo de cada medio segundo. No cambia el juego.",
+  "Shows the frames per second and the longest frame of each half second in a corner. It does not change the game.",
+  "No;Arriba a la izquierda;Arriba a la derecha", "No;Top left;Top right", "no",
+  "Imagen original, sin nada encima." },
 /* ---------------- [Graphics] ---------------- */
-{ "Graphics", "preset", AJ_ELEGIR, "original;rendimiento;calidad;1440p;4k;maximo;5k;8k;personalizado", "original", NULL,
+{ "Graphics", "preset", AJ_ELEGIR, "original;rendimiento;calidad;1440p;4k;maximo;5k;8k;ultimate;personalizado", "original", NULL,
   "solo el configurador (rellena las claves de abajo)", AJP_GRAFICOS, 0,
   "Perfil rápido", "Quick preset",
-  "Ajusta la resolución interna, el suavizado y el filtrado. Los perfiles 1440p, 4K, 5K y 8K activan también 16:9.",
-  "Sets internal resolution, anti-aliasing and texture filtering. The 1440p, 4K, 5K and 8K presets also select 16:9.",
-  "Bajo;Medio;Alto;1440p panorámico;4K panorámico;Ultra 4K;5K;8K;Personalizado", "Low;Medium;High;1440p widescreen;4K widescreen;Ultra 4K;5K;8K;Custom", "original",
+  "Ajusta la resolución interna, el suavizado y el filtrado. Los perfiles 1440p, 4K, 5K, 8K y Ultimate activan también 16:9. Ultimate enciende además la iluminación nueva.",
+  "Sets internal resolution, anti-aliasing and texture filtering. The 1440p, 4K, 5K, 8K and Ultimate presets also select 16:9. Ultimate also turns on the new lighting.",
+  "Bajo;Medio;Alto;1440p panorámico;4K panorámico;Ultra 4K;5K;8K;Ultimate (4K + luz nueva);Personalizado", "Low;Medium;High;1440p widescreen;4K widescreen;Ultra 4K;5K;8K;Ultimate (4K + new lighting);Custom", "original",
   "Original no pone ninguna variable." },
 { "Graphics", "escala_interna", AJ_ELEGIR,
   "1;1.5>RECOMP_RENDER_SCALE=1.5;2>RECOMP_RENDER_SCALE=2;3>RECOMP_RENDER_SCALE=3;4>RECOMP_RENDER_SCALE=4;4.5>RECOMP_RENDER_SCALE=4.5;6>RECOMP_RENDER_SCALE=6;9>RECOMP_RENDER_SCALE=9", "1", NULL,
@@ -278,6 +287,30 @@ static const AjDef aj_defs[] = {
   "Sí: borde de sombra difuminado (3×3). No: borde exacto de la Xbox original (2×2), más duro.",
   "Yes: blurred shadow edge (3×3). No: the exact original Xbox edge (2×2), harder.",
   "Sí;No", "Yes;No", "si", "Es lo que hace hoy." },
+{ "Graphics", "sombras_contacto", AJ_ELEGIR,
+  "no;suave>RECOMP_GFX_CONTACT=1;media>RECOMP_GFX_CONTACT=2;fuerte>RECOMP_GFX_CONTACT=3", "no", NULL,
+  LUZ, AJP_GRAFICOS, 0, "Oclusión ambiental", "Ambient occlusion",
+  "Oscurece los rincones y el suelo donde se apoyan los objetos y los personajes. El juego original no lo tiene. Usa la tarjeta gráfica.",
+  "Darkens corners and the ground where objects and characters rest. The original game does not have it. Uses the graphics card.",
+  "No;Suave;Media;Fuerte", "No;Soft;Medium;Strong", "no", "No: la imagen original." },
+{ "Graphics", "resplandor", AJ_ELEGIR,
+  "no;suave>RECOMP_GFX_GLOW=1;medio>RECOMP_GFX_GLOW=2;fuerte>RECOMP_GFX_GLOW=3", "no", NULL,
+  LUZ, AJP_GRAFICOS, 0, "Resplandor de las luces", "Light glow",
+  "Las zonas muy brillantes, como los sables y las lámparas, desprenden un halo de luz. El juego original no lo tiene. Usa la tarjeta gráfica.",
+  "Very bright areas, such as lightsabers and lamps, give off a halo of light. The original game does not have it. Uses the graphics card.",
+  "No;Suave;Medio;Fuerte", "No;Soft;Medium;Strong", "no", "No: la imagen original." },
+{ "Graphics", "luz_rebotada", AJ_ELEGIR,
+  "no;suave>RECOMP_GFX_BOUNCE=1;media>RECOMP_GFX_BOUNCE=2;fuerte>RECOMP_GFX_BOUNCE=3", "no", NULL,
+  LUZ, AJP_GRAFICOS, 0, "Luz de sables y fuegos", "Light from sabers and fires",
+  "Los sables, los fuegos y las explosiones iluminan de su color el suelo, las paredes y los personajes cercanos. El juego original no lo tiene. Usa la tarjeta gráfica.",
+  "Lightsabers, fires and explosions light the ground, walls and characters near them in their own colour. The original game does not have it. Uses the graphics card.",
+  "No;Suave;Media;Fuerte", "No;Soft;Medium;Strong", "no", "No: la imagen original." },
+{ "Graphics", "reflejos_suelo", AJ_ELEGIR,
+  "no;suaves>RECOMP_GFX_REFLECT=1;medios>RECOMP_GFX_REFLECT=2;fuertes>RECOMP_GFX_REFLECT=3", "no", NULL,
+  LUZ, AJP_GRAFICOS, 0, "Reflejos en el suelo", "Floor reflections",
+  "Los suelos pulidos de las naves, los edificios y los palacios reflejan lo que tienen encima. En los niveles de tierra, hierba o arena no cambia nada. El juego original no lo tiene. Usa la tarjeta gráfica.",
+  "The polished floors of ships, buildings and palaces reflect what stands on them. Levels with earth, grass or sand do not change. The original game does not have it. Uses the graphics card.",
+  "No;Suaves;Medios;Fuertes", "No;Soft;Medium;Strong", "no", "No: la imagen original." },
 /* ---------------- [Compat] ---------------- */
 { "Compat", "motor", AJ_ELEGIR, "d3d11;software>RECOMP_RENDERER=software;vulkan>RECOMP_RENDERER=vulkan", "d3d11", NULL,
   "src/kernel/nv2a_gpu_tt.c:72; src/kernel/gpu_tt/platform/d3d11_dyn.h:34", AJP_DEV, 0,
@@ -477,6 +510,7 @@ AJ_MED("medir_metodos",  "RECOMP_PB_UNHANDLED_ALL=1","src/kernel/nv2a_pb_exec.c:
 
 #undef FB
 #undef D3D
+#undef LUZ
 #undef MKB
 #undef XIN
 #undef XA2

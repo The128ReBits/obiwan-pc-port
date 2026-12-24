@@ -595,6 +595,7 @@ static void voice_off(MCPXAPUState *d, uint16_t v)
     voice_set_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                    NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE, 0);
     InterlockedExchange(&s_idle_scan_due, 1);
+    mcpx_apu_idle_wake(d);
 
     bool stream = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT,
                                  NV_PAVS_VOICE_CFG_FMT_DATA_TYPE) != 0;
@@ -2495,6 +2496,11 @@ static void idle_consider(uint16_t v, int *pick, unsigned *best)
         *best = dist;
         *pick = v;
     }
+}
+
+int mcpx_apu_vp_idle_scan_owed(void)
+{
+    return InterlockedCompareExchange(&s_idle_scan_due, 0, 0) != 0;
 }
 
 int mcpx_apu_vp_idle_scan(MCPXAPUState *d)

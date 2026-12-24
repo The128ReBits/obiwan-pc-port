@@ -40,6 +40,10 @@ typedef struct {
     ID3DBlob *blobp;
     struct { uint32_t sig[16]; ID3D11InputLayout *il; } layp[8];
     int nlayp, laynextp;
+    /* (Claude completo-9, RAW_FF) a generated fixed-function shader drawn by
+     * gpu_batch_raw: its constants are the matrices of rawff_constants, and
+     * the inputs in `skip` (bits of the buffer order) are never read */
+    uint32_t ff, skip;
 } HwVp;
 
 #define HWVP_MAX 512
@@ -141,7 +145,7 @@ static char *hwvp_translate(HwVp *e)
 {
     size_t cap = 16384, len = 0;
     char *p = (char *)malloc(cap);
-    uint32_t k, used = 0, i;
+    uint32_t k, i;
     char a[96], b[96], c[96], mk[8];
     if (!p) return NULL;
     p[0] = 0;
@@ -149,14 +153,13 @@ static char *hwvp_translate(HwVp *e)
         const VpIns *I = &s_vpd[k];
         int s;
         if (I->o_mask && !I->orb) { free(p); return NULL; }
-        for (s = 0; s < 3; s++) if (I->s[s].mux == 2) used |= 1u << I->s[s].reg;
         for (s = 0; s < 3; s++) if (I->s[s].mux == 3) {
             if (I->s[s].rel) e->ncon = VP_CONSTS;
             else if (I->s[s].ci >= 0 && I->s[s].ci < VP_CONSTS && (uint32_t)I->s[s].ci + 1 > e->ncon) e->ncon = (uint32_t)I->s[s].ci + 1;
         }
     }
     e->nin = 0;
-    for (i = 0; i < 16; i++) if (used & (1u << i)) e->inreg[e->nin++] = (uint8_t)i;
+    for (i = 0; i < 16; i++) if (s_vpd_inputs & (1u << i)) e->inreg[e->nin++] = (uint8_t)i;
 
     if (e->packed_inputs) hwvp_cat(&p, &cap, &len,
         "float4 unpack_cmp(uint v) {\n"

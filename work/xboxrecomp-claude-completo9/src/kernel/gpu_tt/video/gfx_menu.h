@@ -8,11 +8,15 @@ enum { GFX_FPS, GFX_FULLSCREEN, GFX_ASPECT, GFX_SCALE, GFX_ANISO, GFX_MIPS, GFX_
        GFX_PROMPTS, GFX_HUDPOS, GFX_MENUFILL, GFX_MOVIEFILL, GFX_MOUSE, GFX_MOUSE_SENS, GFX_CURSOR_SIZE, GFX_MOUSE_AIM, GFX_MOUSE_INVERT, GFX_SPRINT, GFX_MOUSE_STEER, GFX_WINSIZE, GFX_ULTRA, GFX_WIDE_SCENES, GFX_FS_RES, GFX_E3HUD, GFX_E3PICKUPS,
        /* (1.9.7) the More page (after Athelas' settings): picture, gameplay, controller, window */
        GFX_LOOK, GFX_LOOKSTR, GFX_HDR, GFX_HDRPAPER, GFX_LOD, GFX_MOVIESHARP, GFX_DMGTAKEN, GFX_DMGENEMY,
-       GFX_VIB, GFX_DEADZONE, GFX_TRIGGER, GFX_BGPAUSE, GFX_BGMUTE, GFX_ACHON, GFX_N };
+       GFX_VIB, GFX_DEADZONE, GFX_TRIGGER, GFX_BGPAUSE, GFX_BGMUTE, GFX_ACHON,
+       /* (Obi-Wan port, 2026-12-22) optional lighting: contact shadows, glow, bounced light, reflections (0-3) */
+       GFX_CONTACT, GFX_GLOW, GFX_BOUNCE, GFX_REFLECT, GFX_N };
 #define GFX_MORE0 GFX_LOOK
 /* the in-game menu shows the options before the mods; the title's mods are
  * set in its launcher, before the game starts */
 #define GFX_MENU_N GFX_E3HUD
+/* polish of the floors of the level being played, 0-100 (nv2a_gpu_tt_shims.c) */
+extern volatile int xbox_floor_shine;
 /* value of a float option (brightness, sharpening, colour) */
 float xbox_GfxGetF(int id);
 

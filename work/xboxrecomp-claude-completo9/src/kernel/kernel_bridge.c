@@ -4970,6 +4970,10 @@ static NTSTATUS bridge_create_file_impl(
             if (!status && xbox_boot_logo && gl > 4 && !_stricmp(gpath + gl - 4, ".swf") &&
                 !strstr(gpath, "LECLogo"))
                 xbox_boot_logo = 0;
+            if (!status) {
+                extern void xbox_level_opened(const char *path);
+                xbox_level_opened(gpath);   /* (0.6.0) the optional floor reflections */
+            }
         }
 #endif
     }

@@ -489,6 +489,110 @@ static BOOL read_fail_bounce(HANDLE FileHandle, PVOID Buffer, ULONG Length,
     }
 }
 
+/* (Claude, 0.5.6) RECOMP_IO_STATS=1, also on with RECOMP_MEDIR unless
+ * RECOMP_IO_STATS=0. A measure only: what reads cost and on which thread.
+ *
+ * NtReadFile answers synchronously, on the caller's thread. A player's manual
+ * logs of 21-12 show 50-90 ms frames where the render thread was busy only
+ * half the frame (SLOWFRAME "render thread busy 31.7" of 60.9 ms, no texture
+ * or shader work) and the title's main thread dropped to ~78% CPU: something
+ * held the title off the CPU. A cold read from disk is one candidate; this
+ * says whether it is. [IO-SLOW] for each read of 8 ms or more (the first 300),
+ * with the thread's name (xbox_DiagNameSelf sets it as the Windows thread
+ * description when RECOMP_DIAG is on, as Medir does; else "tid N"); [IO]
+ * every ten seconds with the totals.
+ * Nothing changes in what is read or when. Off: one cached flag test. */
+static volatile LONG s_io_on = -1;
+static SRWLOCK s_io_lock = SRWLOCK_INIT;
+static LONGLONG s_io_t0, s_io_freq;
+static unsigned long s_io_reads, s_io_slow4, s_io_slow16;
+static unsigned long long s_io_bytes;
+static double s_io_total_ms, s_io_max_ms;
+static char s_io_max_who[24];
+static volatile LONG s_io_lines;
+
+/* The calling thread's Windows description in out, or "tid N". */
+static void io_thread_name(char *out, size_t cap)
+{
+    typedef HRESULT (WINAPI *PFN_GTD)(HANDLE, PWSTR *);
+    static PFN_GTD gtd;
+    static volatile LONG loaded;
+    PWSTR desc = NULL;
+    if (!loaded) {
+        gtd = (PFN_GTD)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetThreadDescription");
+        MemoryBarrier();
+        InterlockedExchange(&loaded, 1);
+    }
+    out[0] = 0;
+    if (gtd && SUCCEEDED(gtd(GetCurrentThread(), &desc)) && desc) {
+        if (desc[0] && WideCharToMultiByte(CP_UTF8, 0, desc, -1, out, (int)cap, NULL, NULL) <= 0)
+            out[0] = 0;
+        LocalFree(desc);
+    }
+    if (!out[0])
+        snprintf(out, cap, "tid %lu", (unsigned long)GetCurrentThreadId());
+}
+
+static int io_stats_on(void)
+{
+    LONG v = s_io_on;
+    if (v < 0) {
+        const char *a = getenv("RECOMP_IO_STATS");
+        const char *m = getenv("RECOMP_MEDIR");
+        if (a && a[0])
+            v = strcmp(a, "0") != 0;
+        else
+            v = m && m[0] && strcmp(m, "0") != 0;
+        if (v) {
+            LARGE_INTEGER f;
+            QueryPerformanceFrequency(&f);
+            s_io_freq = f.QuadPart;
+        }
+        InterlockedExchange(&s_io_on, v);
+        if (v)
+            fprintf(stderr, "[IO] read timing on (RECOMP_IO_STATS=0 turns it off)\n");
+    }
+    return (int)v;
+}
+
+static void io_stats_add(LONGLONG t0, LONGLONG t1, ULONG len, DWORD got,
+                         PLARGE_INTEGER off)
+{
+    double ms = (double)(t1 - t0) * 1000.0 / (double)s_io_freq;
+    char who[24];
+    who[0] = 0;   /* the name only for a slow read or a new maximum */
+    if (ms >= 8.0 && InterlockedIncrement(&s_io_lines) <= 300) {
+        io_thread_name(who, sizeof who);
+        fprintf(stderr, "[IO-SLOW] %.1f ms: read %lu of %lu bytes at %lld on %s\n",
+                ms, (unsigned long)got, (unsigned long)len,
+                off && off->QuadPart >= 0 ? (long long)off->QuadPart : -1LL, who);
+    }
+    AcquireSRWLockExclusive(&s_io_lock);
+    if (!s_io_t0) s_io_t0 = t0;
+    s_io_reads++;
+    s_io_bytes += got;
+    s_io_total_ms += ms;
+    if (ms >= 4.0) s_io_slow4++;
+    if (ms >= 16.0) s_io_slow16++;
+    if (ms > s_io_max_ms) {
+        s_io_max_ms = ms;
+        if (!who[0]) io_thread_name(who, sizeof who);
+        snprintf(s_io_max_who, sizeof s_io_max_who, "%s", who);
+    }
+    if ((double)(t1 - s_io_t0) >= 10.0 * (double)s_io_freq) {
+        fprintf(stderr, "[IO] %.1f s: %lu reads, %.1f KB, %.1f ms reading, max %.1f ms (%s), %lu >= 4 ms, %lu >= 16 ms\n",
+                (double)(t1 - s_io_t0) / (double)s_io_freq, s_io_reads,
+                (double)s_io_bytes / 1024.0, s_io_total_ms, s_io_max_ms,
+                s_io_max_who, s_io_slow4, s_io_slow16);
+        s_io_t0 = t1;
+        s_io_reads = s_io_slow4 = s_io_slow16 = 0;
+        s_io_bytes = 0;
+        s_io_total_ms = s_io_max_ms = 0.0;
+        s_io_max_who[0] = 0;
+    }
+    ReleaseSRWLockExclusive(&s_io_lock);
+}
+
 NTSTATUS __stdcall xbox_NtReadFile(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,
@@ -497,11 +601,15 @@ NTSTATUS __stdcall xbox_NtReadFile(
     DWORD bytes_read = 0;
     BOOL result;
     OVERLAPPED ov;
+    LARGE_INTEGER io_t0 = {0}, io_t1;
+    int timed;
     (void)ApcRoutine; (void)ApcContext;
 
     if (!IoStatusBlock)
         return STATUS_INVALID_PARAMETER;
 
+    timed = io_stats_on();
+    if (timed) QueryPerformanceCounter(&io_t0);
     overwrite_settle(FileHandle);
     if (ByteOffset && ByteOffset->QuadPart >= 0) {
         memset(&ov, 0, sizeof(ov));
@@ -514,6 +622,12 @@ NTSTATUS __stdcall xbox_NtReadFile(
     if (!result && GetLastError() != ERROR_HANDLE_EOF)
         result = read_fail_bounce(FileHandle, Buffer, Length, ByteOffset,
                                   &bytes_read);
+    if (timed) {
+        DWORD keep = GetLastError();
+        QueryPerformanceCounter(&io_t1);
+        io_stats_add(io_t0.QuadPart, io_t1.QuadPart, Length, bytes_read, ByteOffset);
+        SetLastError(keep);
+    }
 
     if (result || GetLastError() == ERROR_HANDLE_EOF) {
         IoStatusBlock->Information = bytes_read;

@@ -7,6 +7,7 @@
 typedef struct {
     uint32_t light, mask, colmat, d0, d1, vc, tg[16], tm[4];
     uint32_t l2;   /* (Claude completo-9) ffl2_flags() when FF_LIGHT2 lights */
+    uint32_t raw;  /* RAW_FF: the unlit variant gpu_batch_raw draws (g_rff_hlsl) */
 } FfKey;
 typedef struct {
     FfKey key;
@@ -15,6 +16,7 @@ typedef struct {
     ID3D11InputLayout *il;
     ID3D11GeometryShader *so;
     char *src;
+    HwVp raw;      /* RAW_FF: this shader as gpu_batch_raw takes it */
 } FfShader;
 #define FF_GPU_MAX 128
 static FfShader *g_ff_shader[FF_GPU_MAX];
@@ -126,6 +128,39 @@ static const char g_ff_hlsl[] =
 "o.pos=float4(sxy.x*vp.x-w,w-sxy.y*vp.y,o.win.z*vp.z,w);return o;}\n"
 "[maxvertexcount(1)]void gs_so(point VO i[1],inout PointStream<VO> s){s.Append(i[0]);}\n";
 
+/* (Claude completo-9, 2026-12-21) RECOMP_FIX_RAW_FF. The unlit fixed function
+ * for vertices read straight from the title's own data (gpu_batch_raw): the
+ * same formulae and order as sw3d_transform_loaded, with the FF_RCC divide, and
+ * only the registers it reads: 0x0480 (model-view) to 0x09DC (fog plane).
+ * The 1/16 px snap is the vertex programs' own, so a program pass over a
+ * fixed-function one lands on the same pixels. */
+#define RFF_R0 (0x0480 / 4)
+#define RFF_RN ((0x09E0 - 0x0480) / 4)
+static const char g_rff_hlsl[] =
+"cbuffer VSC:register(b0){float4 vp;};\n"
+"cbuffer FFC:register(b3){float4 rr[86];float4 cm[4];float4 vo;uint foggen;uint rcc;};\n"
+"#define RR(m) rr[((m)-0x480)/16]\n"
+"precise float row(float4 a,float4 b){precise float x=a.x*b.x+a.y*b.y;x=x+a.z*b.z;return x+a.w*b.w;}\n"
+"precise float len3(float3 n){precise float a=n.x*n.x+n.y*n.y;return sqrt(a+n.z*n.z);}\n"
+"struct VI{float4 p:TEXCOORD0;float4 n:TEXCOORD1;float4 d0:TEXCOORD2;float4 d1:TEXCOORD3;float4 fog:TEXCOORD4;float4 t0:TEXCOORD5;float4 t1:TEXCOORD6;float4 t2:TEXCOORD7;float4 t3:TEXCOORD8;};\n"
+"struct VO{float4 pos:SV_Position;float4 d0:COLOR0;float4 d1:COLOR1;float4 fog:TEXCOORD4;float4 t0:TEXCOORD0;float4 t1:TEXCOORD1;float4 t2:TEXCOORD2;float4 t3:TEXCOORD3;};\n"
+"VO vs_ff(VI v){VO o;precise float4 c=float4(row(cm[0],v.p),row(cm[1],v.p),row(cm[2],v.p),row(cm[3],v.p));\n"
+"precise float w=c.w;if(w==0)w=1;precise float3 s;\n"
+"if(rcc){precise float r=1/w;precise float ar=clamp(abs(r),5.42101e-20,1.884467e+19);r=r<0?-ar:ar;s=c.xyz*r;s=s+vo.xyz;}\n"
+"else{s=c.xyz/w;s=s+vo.xyz;}\n"
+"float4 d0=D0?v.d0:float4(1,1,1,1),d1=D1?v.d1:float4(0,0,0,0);\n"
+"precise float4 eye=float4(row(RR(0x480),v.p),row(RR(0x490),v.p),row(RR(0x4a0),v.p),row(RR(0x4b0),v.p));precise float fog=v.fog.x;\n"
+"if(foggen==0)fog=saturate(d1.w);\n"
+"else if(foggen<=3){precise float3 e=eye.xyz;if(eye.w!=0&&eye.w!=1)e=e/eye.w;\n"
+"if(foggen==1)fog=len3(e);else{fog=row(RR(0x9d0),float4(e,1));if(foggen==3)fog=abs(fog);}}\n"
+"o.fog=float4(fog,0,0,0);float4 tc[4]={v.t0,v.t1,v.t2,v.t3};\n"
+"[unroll]for(int a=0;a<4;a++){\n"
+"[unroll]for(int k=0;k<4;k++){uint g=TG[a*4+k];float4 pl=RR(0x840+a*64+k*16);if(g==0x2400)tc[a][k]=row(pl,eye);else if(g==0x2401)tc[a][k]=row(pl,v.p);}\n"
+"if(TM[a]){float4 t=tc[a];[unroll]for(int q=0;q<4;q++)tc[a][q]=row(RR(0x6c0+a*64+q*16),t);}}\n"
+"o.d0=saturate(d0);o.d1=saturate(d1);o.t0=tc[0];o.t1=tc[1];o.t2=tc[2];o.t3=tc[3];\n"
+"if(vp.w>0&&w>0)s.xy=floor(s.xy*vp.w)/vp.w;precise float3 P=s*w;\n"
+"o.pos=float4(P.x*vp.x-w,w-P.y*vp.y,P.z*vp.z,w);return o;}\n";
+
 static char *ffgpu_source(const FfKey *k)
 {
     size_t cap = 16384, len = 0;
@@ -135,7 +170,7 @@ static char *ffgpu_source(const FfKey *k)
     s[0] = 0;
     hwvp_cat(&s,&cap,&len,"#define LIT %u\n#define MASK %u\n#define COLMAT %u\n#define D0 %u\n#define D1 %u\n#define VC %u\n#define L2 %u\nstatic const uint TG[16]={", k->light,k->mask,k->colmat,k->d0,k->d1,k->vc,k->l2);
     for(i=0;i<16;i++) hwvp_cat(&s,&cap,&len,"%s%u",i?",":"",k->tg[i]);
-    hwvp_cat(&s,&cap,&len,"};\nstatic const uint TM[4]={%u,%u,%u,%u};\n%s",k->tm[0],k->tm[1],k->tm[2],k->tm[3],g_ff_hlsl);
+    hwvp_cat(&s,&cap,&len,"};\nstatic const uint TM[4]={%u,%u,%u,%u};\n%s",k->tm[0],k->tm[1],k->tm[2],k->tm[3],k->raw?g_rff_hlsl:g_ff_hlsl);
     return s;
 }
 static int ffgpu_compile_pending(void)
@@ -158,7 +193,7 @@ static int ffgpu_compile_pending(void)
             memset(il,0,sizeof il);
             for(j=0;j<9;j++){il[j].SemanticName="TEXCOORD";il[j].SemanticIndex=j;il[j].Format=DXGI_FORMAT_R32G32B32A32_FLOAT;il[j].AlignedByteOffset=16*j;il[j].InputSlotClass=D3D11_INPUT_PER_VERTEX_DATA;}
             if(SUCCEEDED(hr)) hr=ID3D11Device_CreateInputLayout(g_dev,il,9,ID3D10Blob_GetBufferPointer(b),ID3D10Blob_GetBufferSize(b),&e->il);
-            if(SUCCEEDED(hr) && g_ff_ab>0) {
+            if(SUCCEEDED(hr) && g_ff_ab>0 && !e->key.raw) {
                 D3D11_SO_DECLARATION_ENTRY so[8];
                 const char *sem[8]={"TEXCOORD","COLOR","COLOR","TEXCOORD","TEXCOORD","TEXCOORD","TEXCOORD","TEXCOORD"};
                 UINT idx[8]={5,0,1,4,0,1,2,3}, stride=sizeof(GVert);
@@ -172,6 +207,12 @@ static int ffgpu_compile_pending(void)
             }
         }
         if(err)ID3D10Blob_Release(err);
+        if(SUCCEEDED(hr) && e->key.raw) {   /* input layouts are made against it */
+            static const uint8_t in9[9]={0,2,3,4,5,9,10,11,12};
+            e->raw.nin=9;memcpy(e->raw.inreg,in9,9);
+            e->raw.ff=1;e->raw.skip=1u<<1;   /* the normal: neither light nor texgen reads it */
+            e->raw.vs=e->vs;e->raw.blob=b;e->raw.state=1;b=NULL;
+        }
         if(b)ID3D10Blob_Release(b);
         if(gs)ID3D10Blob_Release(gs);
         /* (Claude completo-9) Release partial creations before publishing failure. */
@@ -219,6 +260,73 @@ static int ffgpu_constants(void)
     }
     ID3D11DeviceContext_VSSetConstantBuffers(g_ctx,3,1,&g_ff_cb);
     return 1;
+}
+
+/* (Claude completo-9, 2026-12-21) RECOMP_FIX_RAW_FF's constants: uploaded when
+ * the matrices, planes or fog mode changed. Call it after gpu_mb_flush: the
+ * draws gathered before still need the old ones. */
+static ID3D11Buffer *g_rff_cb;
+static uint64_t g_rff_cb_gen;
+static unsigned g_rff_uploads;
+static int rawff_constants(void)
+{
+    static struct { uint32_t r[RFF_RN]; float m[16], v[4]; uint32_t foggen, rcc, pad[2]; } cb;
+    static int rcc = -1;
+    uint32_t fg;
+    if (!g_rff_cb) { g_rff_cb = gpu_cbuf(sizeof cb); g_rff_cb_gen = 0; }
+    if (!g_rff_cb) return 0;
+    if (rcc < 0) rcc = xbox_RecompFix("FF_RCC");
+    if (s_fix_foggen < 0) s_fix_foggen = xbox_RecompFix("FF_FOGGEN");
+    fg = s_fix_foggen && s_3d.fog_enable ? s_ffr[0x02A0/4] : 6;
+    if (g_rff_cb_gen != s_ff_gpu_gen || cb.foggen != fg) {
+        memcpy(cb.r, s_ffr + RFF_R0, sizeof cb.r);
+        memcpy(cb.m, s_3d.composite, sizeof cb.m);
+        memcpy(cb.v, s_3d.vp_off, sizeof cb.v);
+        cb.foggen = fg; cb.rcc = (uint32_t)rcc;
+        ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)g_rff_cb, 0, NULL, &cb, 0, 0);
+        g_rff_cb_gen = s_ff_gpu_gen;
+        g_rff_uploads++;
+    }
+    ID3D11DeviceContext_VSSetConstantBuffers(g_ctx, 3, 1, &g_rff_cb);
+    return 1;
+}
+/* What RAW_FF did with the fixed-function draws ([PORTPERF-RAWFF]). */
+enum { RFF_DONE, RFF_OFF, RFF_MODE, RFF_LIT, RFF_SKIN, RFF_TEXGEN, RFF_HOOK, RFF_HUD, RFF_PENDING, RFF_FAILED,
+       RFF_RESOURCE, RFF_REJECT, RFF_N };
+static unsigned g_rff_n[RFF_N], g_rff_equal;
+static int g_rff_on = -1;
+/* The shader for the current unlit fixed-function draw, or NULL and why. */
+static HwVp *rawff_lookup(int *why)
+{
+    static FfShader *last;
+    FfKey key;
+    uint32_t i, j;
+    int ffwhy = FF_STATE;
+    if (!g_hwvp_user || !hwvp_enabled()) { *why = RFF_OFF; return NULL; }
+    if (s_ffr[0x0314/4] && s_gpu.attr[2].size && s_gpu.attr[2].stride) { *why = RFF_LIT; return NULL; }
+    if (s_ffr[0x0328/4]) { *why = RFF_SKIN; return NULL; }
+    if (s_fix_texgen < 0) sw3d_texgen_init();
+    memset(&key, 0, sizeof key);
+    key.raw = 1;
+    key.d0 = !!s_gpu.attr[3].size; key.d1 = !!s_gpu.attr[4].size;
+    for (i = 0; i < 4; i++) {
+        key.tm[i] = !!s_ffr[0x0420/4 + i];
+        for (j = 0; j < 4; j++) {
+            uint32_t g = s_fix_texgen ? s_ffr[(0x03C0 + i*16)/4 + j] : 0;
+            if (g && g != 0x2400 && g != 0x2401) { *why = RFF_TEXGEN; return NULL; }
+            key.tg[4*i + j] = g;
+        }
+    }
+    if (last && !memcmp(&key, &last->key, sizeof key)) return &last->raw;
+    {
+        FfShader *e = ffgpu_lookup(&key, &ffwhy);
+        if (!e) {
+            *why = ffwhy == FF_PENDING ? RFF_PENDING : ffwhy == FF_FAILED ? RFF_FAILED : RFF_RESOURCE;
+            return NULL;
+        }
+        last = e;
+        return &e->raw;
+    }
 }
 
 /* (Claude completo-9) True GPU readback, point per original slot (not

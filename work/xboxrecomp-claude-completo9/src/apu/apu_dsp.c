@@ -67,6 +67,7 @@
 /* GP/EP emulation state, defined with the emulation further down. */
 #define DOORBELL_STUCK_MS 250
 static int dsp_live(void);
+static int proc_running(uint32_t rst);
 
 #define APU_DSP_ACK_MAX 8
 #define GP_DOORBELL_OFFSET 0x810u
@@ -177,6 +178,19 @@ static uint32_t s_doorbell_gp_writes, s_pending_gp_writes;
 #define apu_cmpxchg32(ptr, old, new_) __sync_val_compare_and_swap((ptr), (old), (new_))
 #endif
 
+int mcpx_apu_dsp_command_waiting(MCPXAPUState *d)
+{
+    uint32_t *slot;
+
+    if (s_dsp_ack_count < 0)
+        dsp_ack_init();
+    if (!d->ram_ptr || !s_dsp_ack_auto || !dsp_live() || !d->gp.dsp ||
+        !proc_running(d->gp.regs[NV_PAPU_GPRST]))
+        return 0;                       /* no GP running to take it */
+    slot = dsp_ack_auto_slot(d);
+    return slot && *(volatile uint32_t *)slot;
+}
+
 void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
 {
     int i;
@@ -277,6 +291,8 @@ static int s_gp_booted;              /* the GP has been released from reset */
  * period, which doubled the frame time past the 667 us budget. */
 static int s_ep_run;
 static int s_dsp_levels;              /* RECOMP_APU_DSP_LEVELS=1 */
+static int s_dsp_mmio_free = -1;      /* RECOMP_FIX_APU_DSP_MMIO (see
+                                        * mcpx_apu_dsp_mmio_write) */
 
 static int dsp_live(void)
 {
@@ -511,6 +527,7 @@ void mcpx_apu_dsp_init(MCPXAPUState *d)
     s_gp_resume = 0;
     s_gp_booted = 0;
     s_dsp_emulate = xbox_RecompFix("APU_DSP") ? 1 : 0;
+    s_dsp_mmio_free = xbox_RecompFix("APU_DSP_MMIO") ? 1 : 0;
     {
         const char *ep = getenv("RECOMP_APU_EP");
         s_ep_run = ep && ep[0] == '1';
@@ -579,7 +596,9 @@ uint32_t mcpx_apu_dsp_mmio_read(MCPXAPUState *d, int ep, uint32_t addr)
     addr &= 0xFFFC;
     if (!dsp)
         return 0;
-    qemu_mutex_lock(&d->lock);
+    /* No d->lock: see the note after this function. */
+    if (s_dsp_mmio_free == 0)
+        qemu_mutex_lock(&d->lock);
     if (!ep && addr < NV_PAPU_GPXMEM + 0x1000 * 4)
         r = dsp_read_memory(dsp, 'X', (addr - NV_PAPU_GPXMEM) / 4);
     else if (!ep && addr >= NV_PAPU_GPMIXBUF && addr < NV_PAPU_GPMIXBUF + 0x400 * 4)
@@ -596,8 +615,40 @@ uint32_t mcpx_apu_dsp_mmio_read(MCPXAPUState *d, int ep, uint32_t addr)
         r = dsp_read_memory(dsp, 'P', (addr - NV_PAPU_EPPMEM) / 4);
     else
         r = ep ? d->ep.regs[addr] : d->gp.regs[addr];
-    qemu_mutex_unlock(&d->lock);
+    if (s_dsp_mmio_free == 0)
+        qemu_mutex_unlock(&d->lock);
     return r;
+}
+
+/* (0.5.6, #17 #18) Only GPRST and EPRST take d->lock here.
+ *
+ * The frame thread holds d->lock for a whole frame, the GP program included
+ * (~450 us of the 667 us a frame lasts since 0.5.3), and lets go of it once
+ * a frame for a SwitchToThread and in the pacing wait. A critical section
+ * is not fair, so a title thread blocked here mostly got in only at the
+ * pacing wait, once every 8-frame period: up to ~5 ms for every dword
+ * DirectSound reads or writes in the GP's memories, which it does when it
+ * updates the effect parameters (most likely the room reverb, as the
+ * listener moves). Obi-Wan fell to 4 fps at fixed spots in Jin'ha and the
+ * Mines of Obredaan while the player moved, and recovered standing still.
+ * Before 0.5.3 this window was ignored and never locked. With the effects
+ * off (Sound effects (reverb) = No, RECOMP_FIX_APU_DSP=0) the lock is
+ * still taken, but the frame is short without the GP, and so is the wait.
+ *
+ * On the console the host writes the DSP memories while the DSP runs, with
+ * no lock either: each word is one aligned 32-bit store that the program
+ * sees before or after the instruction that reads it, as here. A P word
+ * also clears its cached decode (a single pointer store), so the program
+ * decodes it again. The addresses are bounded below to the X, Y, P and mix
+ * buffer arrays, never the peripherals. GPRST/EPRST reset or bootstrap the
+ * core, which must not happen in the middle of its frame: those keep the
+ * lock, and the title writes them only at start-up and teardown.
+ * RECOMP_FIX_APU_DSP_MMIO=0 locks every access again, as 0.5.3-0.5.5 did
+ * (for an A/B test). */
+static int dsp_mmio_locks(int ep, uint32_t addr)
+{
+    return !s_dsp_mmio_free ||
+           (ep ? addr == NV_PAPU_EPRST : addr == NV_PAPU_GPRST);
 }
 
 void mcpx_apu_dsp_mmio_write(MCPXAPUState *d, int ep, uint32_t addr,
@@ -610,7 +661,8 @@ void mcpx_apu_dsp_mmio_write(MCPXAPUState *d, int ep, uint32_t addr,
         mcpx_apu_dsp_gprst_write(val);     /* the ack's view of the GP */
     if (!dsp)
         return;
-    qemu_mutex_lock(&d->lock);
+    if (dsp_mmio_locks(ep, addr))
+        qemu_mutex_lock(&d->lock);
     if (!ep && addr < NV_PAPU_GPXMEM + 0x1000 * 4)
         dsp_write_memory(dsp, 'X', (addr - NV_PAPU_GPXMEM) / 4, val & 0xFFFFFF);
     else if (!ep && addr >= NV_PAPU_GPMIXBUF && addr < NV_PAPU_GPMIXBUF + 0x400 * 4)
@@ -644,7 +696,8 @@ void mcpx_apu_dsp_mmio_write(MCPXAPUState *d, int ep, uint32_t addr,
         d->ep.regs[addr] = val;
     else
         d->gp.regs[addr] = val;
-    qemu_mutex_unlock(&d->lock);
+    if (dsp_mmio_locks(ep, addr))
+        qemu_mutex_unlock(&d->lock);
 }
 
 static int16_t pcm16(float sample)

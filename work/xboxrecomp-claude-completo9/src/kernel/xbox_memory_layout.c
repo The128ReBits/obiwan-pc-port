@@ -3094,6 +3094,16 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
     /* The mapped range, which is not necessarily RAM. Mirrors are placed
      * at multiples of this, so growing it is what stops a title's
      * above-RAM allocations from aliasing low memory. */
+    {
+        /* RECOMP_MAP_MB: map more address space than RAM, for a title whose
+         * address-space reservations outgrow RAM (see xbox_SetMapSize). */
+        const char *mb = getenv("RECOMP_MAP_MB");
+        if (mb && *mb) {
+            size_t want = (size_t)strtoul(mb, NULL, 10) * 1024u * 1024u;
+            if (want > g_xbox_total_ram && want <= 512u * 1024u * 1024u)
+                g_xbox_map_size = want;
+        }
+    }
     g_memory_size = g_xbox_map_size ? g_xbox_map_size : g_xbox_total_ram;
 
     /*
@@ -4327,23 +4337,34 @@ void xbox_MemoryLayoutShutdown(void)
  * range is large, and a title that reserves and releases repeatedly would need
  * a real allocator; none has yet.
  */
-static uint32_t g_reserve_next;
+/* Reservations grow down from the top of the mapping and the heap's bump
+ * pointer grows up towards them; g_reserve_low is the line neither crosses.
+ * Both live in the same range when the map is larger than RAM (XBOX_HEAP_TOP
+ * is the map size), so a reservation handed out from the bottom of that range
+ * landed on blocks the heap had already given away -- Obi-Wan's L03_2a got a
+ * 64 MB reservation at 0x04000000 with the heap 78 MB deep. */
+static uint32_t g_reserve_low;
+static uint32_t g_heap_next;
+static SRWLOCK g_heap_lock;
 
 uint32_t xbox_ReserveAlloc(uint32_t size, uint32_t align)
 {
-    uint32_t base;
+    uint32_t base = 0, low, floor;
 
     if (g_memory_size <= g_xbox_total_ram || size == 0)
         return 0;
     if (!align)
         align = 4096;
-    if (!g_reserve_next)
-        g_reserve_next = (uint32_t)g_xbox_total_ram;
 
-    base = (g_reserve_next + align - 1) & ~(align - 1);
-    if ((size_t)base + size > g_memory_size)
-        return 0;
-    g_reserve_next = base + size;
+    AcquireSRWLockExclusive(&g_heap_lock);
+    low = g_reserve_low ? g_reserve_low : (uint32_t)g_memory_size;
+    floor = g_heap_next > (uint32_t)g_xbox_total_ram
+          ? g_heap_next : (uint32_t)g_xbox_total_ram;
+    if (size <= low && ((low - size) & ~(align - 1)) >= floor) {
+        base = (low - size) & ~(align - 1);
+        g_reserve_low = base;
+    }
+    ReleaseSRWLockExclusive(&g_heap_lock);
     return base;
 }
 
@@ -4371,7 +4392,7 @@ ptrdiff_t xbox_GetMemoryOffset(void)
  */
 /* Not a static initializer: the heap base is only known once the image is
  * loaded (xbox_heap_reset_base, from xbox_MemoryLayoutInit). */
-static uint32_t g_heap_next = 0;
+static uint32_t g_heap_next = 0;  /* declared above */
 
 static void xbox_heap_reset_base(void)
 {
@@ -4392,7 +4413,7 @@ static int g_heap_block_count = 0;
 
 /* Guest threads allocate at once (audio, movie and streaming threads next to
  * the main one), and the table above is shared state. */
-static SRWLOCK g_heap_lock = SRWLOCK_INIT;
+static SRWLOCK g_heap_lock = SRWLOCK_INIT;  /* declared above */
 
 /* RECOMP_HEAP_RECLAIM: give memory back properly.
  *
@@ -5120,7 +5141,8 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
     if (!g_heap_next) xbox_heap_reset_base();
     result = (g_heap_next + alignment - 1) & ~(alignment - 1);
 
-    if (result + size > XBOX_HEAP_TOP) {
+    if (result + size > XBOX_HEAP_TOP ||
+        (g_reserve_low && result + size > g_reserve_low)) {
         fprintf(stderr, "xbox_HeapAlloc: out of memory (requested %u, used %u/%u)\n",
                 size, g_heap_next - XBOX_HEAP_BASE,
                 (unsigned)(XBOX_HEAP_TOP - XBOX_HEAP_BASE));

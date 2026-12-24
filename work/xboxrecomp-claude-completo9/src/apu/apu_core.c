@@ -199,7 +199,9 @@ static volatile LONG s_irq_line;
  * 0xFFFFFFBE). A guest that halts the front end itself and later acks
  * anything got the same stale replay, plus an unwanted resume. It also made
  * every trap cost two or three ISR calls instead of one. */
-static void update_irq(MCPXAPUState *d)
+extern int  xbox_RecompFix(const char *name);
+
+static void update_irq_body(MCPXAPUState *d)
 {
     if ((d->regs[NV_PAPU_IEN] & NV_PAPU_ISTS_GINTSTS) &&
         ((d->regs[NV_PAPU_ISTS] & ~NV_PAPU_ISTS_GINTSTS) &
@@ -210,6 +212,63 @@ static void update_irq(MCPXAPUState *d)
         qatomic_and(&d->regs[NV_PAPU_ISTS], ~NV_PAPU_ISTS_GINTSTS);
         InterlockedExchange(&s_irq_line, 0);
     }
+}
+
+/* (0.5.6) RECOMP_FIX_APU_IRQ_LINE, on by default.
+ *
+ * The body above reads ISTS and then writes the line, on two threads: the
+ * frame thread after a trap, and whichever thread the title acknowledges ISTS
+ * from, which does not take d->lock. An acknowledge that had read "nothing
+ * left" just before a trap latched FETINTSTS dropped the line just after the
+ * frame thread had raised it. ISTS then said 0x11 with the line low, no later
+ * event asked again, the front end stayed trapped, and DirectSound spun for
+ * good in sub_003ADB8F waiting for a voice to retire (GROUNDED!, seen live).
+ * One update at a time: the last one to run sees every bit latched before it.
+ *
+ * update_irq_pending is the frame thread's half: the request is taken before
+ * the update, since one that arrives during it would otherwise be erased by
+ * the clear that followed. */
+static SRWLOCK s_irq_line_lock = SRWLOCK_INIT;
+static volatile LONG s_fix_irq_line = -1;
+
+static int fix_irq_line(void)
+{
+    LONG v = InterlockedCompareExchange(&s_fix_irq_line, 0, 0);
+    if (v < 0) {
+        v = xbox_RecompFix("APU_IRQ_LINE") ? 1 : 0;
+        InterlockedExchange(&s_fix_irq_line, v);
+    }
+    return (int)v;
+}
+
+static void update_irq(MCPXAPUState *d)
+{
+    if (!fix_irq_line()) {
+        update_irq_body(d);
+        return;
+    }
+    AcquireSRWLockExclusive(&s_irq_line_lock);
+    update_irq_body(d);
+    ReleaseSRWLockExclusive(&s_irq_line_lock);
+}
+
+static void update_irq_pending(MCPXAPUState *d)
+{
+    if (!d->set_irq)
+        return;
+    if (fix_irq_line()) {
+        d->set_irq = false;
+        update_irq(d);          /* its lock is the barrier after the clear */
+    } else {
+        update_irq(d);
+        d->set_irq = false;
+    }
+}
+
+/* Tests only: the line apu_deliver_irq looks at. */
+int mcpx_apu_irq_line(void)
+{
+    return InterlockedCompareExchange(&s_irq_line, 0, 0) != 0;
 }
 
 /* ---- delivering it ---------------------------------------------------- */
@@ -452,6 +511,11 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
                 fprintf(stderr, "[APU] started by the title"
                                 " (SECTL=%08X FECTL=%08X)\n", sectl, fectl);
             }
+            /* Resumed with voices still to look at: see IDLE_WAKES_PER_SLICE. */
+            if ((fectl & NV_PAPU_FECTL_FEMETHMODE)
+                    == NV_PAPU_FECTL_FEMETHMODE_FREE_RUNNING
+                    && mcpx_apu_vp_idle_scan_owed())
+                mcpx_apu_idle_wake(d);
         }
         qemu_cond_broadcast(&d->cond);
         break;
@@ -1021,7 +1085,7 @@ int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us)
     int64_t ahead_us = 0;
     int mid_band = 0;
 
-    if (d->ep_frame_div % 8)
+    if (d->ep_frame_div % 8 && !d->period_early)
         return 0;
 
 #ifdef _WIN32
@@ -1107,15 +1171,91 @@ static int apu_idle_scan_on(void)
     return on;
 }
 
+/* (0.5.6) RECOMP_FIX_APU_IDLE_WAKE.
+ *
+ * DirectSound stops a buffer by switching its voices off and then spinning on
+ * a flag that its service routine clears (sub_003ADB8F). On the MCPX the
+ * idle voice traps within microseconds. Here the trap waited for the end of
+ * the slice above, 667 us plus the timer's own delay, and once per voice of
+ * the buffer: 8 to 30 % of the game thread in the scenes that stop many
+ * sounds. The switch-off now ends the wait, and so does the title resuming
+ * the front end while more voices may be idle, so the voices of a buffer
+ * retire back to back.
+ *
+ * Only with interrupts posted to the gate holder. DirectSound writes
+ * VOICE_OFF first and sets the flag after it, at raised IRQL; the gate is
+ * what keeps the service routine out of that gap. Without it the hold-off
+ * is a count of attempts, which prompt wakes would burn through.
+ *
+ * An idle voice that the title leaves listed traps on every scan, so the
+ * early wakes are limited per slice: past that, the timer alone. */
+#define IDLE_WAKES_PER_SLICE 16
+static volatile LONG s_fix_idle_wake = -1;
+static unsigned s_idle_wakes, s_early_frames;
+
+static int apu_core_fix(volatile LONG *slot, const char *name)
+{
+    LONG v = InterlockedCompareExchange(slot, 0, 0);
+    if (v < 0) {
+        v = xbox_RecompFix(name) ? 1 : 0;
+        InterlockedExchange(slot, v);
+    }
+    return (int)v;
+}
+
+void mcpx_apu_idle_wake(MCPXAPUState *d)
+{
+#ifdef _WIN32
+    if (d->idle_wake)
+        SetEvent((HANDLE)d->idle_wake);
+#else
+    (void)d;
+#endif
+}
+
+/* RECOMP_FIX_APU_GP_PROMPT=1 (off by default: no gain has been measured in
+ * the game).
+ *
+ * DirectSound hands the GP its effect parameters through one mailbox and
+ * spins until the previous command has been taken (sub_003AD1A8). The GP of
+ * the MCPX runs every 32 samples, so that is 667 us at the most. This thread
+ * renders the eight frames of a period in a burst and then sleeps for the
+ * rest of it, so a command posted after the burst waited up to 5.3 ms.
+ *
+ * With a command waiting, the next frames of the period run now instead of
+ * in the burst. The last one stays for the period's own time: that one hands
+ * the device its buffer, so the queue, the pacing and the number of frames
+ * are the same as before. Not while the front end is trapped or halted, when
+ * no frame can run. */
+static int apu_early_frames_on(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = apu_env_on("RECOMP_FIX_APU_GP_PROMPT");
+    return on;
+}
+
+static int apu_early_frame_wanted(MCPXAPUState *d)
+{
+    uint32_t fectl, sectl;
+
+    if (!apu_early_frames_on() ||
+        d->ep_frame_div % 8 == 7 || g_test_tone.active)
+        return 0;
+    fectl = qatomic_read(&d->regs[NV_PAPU_FECTL]);
+    sectl = qatomic_read(&d->regs[NV_PAPU_SECTL]);
+    if ((sectl & NV_PAPU_SECTL_XCNTMODE) == NV_PAPU_SECTL_XCNTMODE_OFF ||
+        (fectl & NV_PAPU_FECTL_FEMETHMODE_TRAPPED))
+        return 0;
+    return mcpx_apu_dsp_command_waiting(d);
+}
+
 static void apu_idle_scan(MCPXAPUState *d)
 {
     if (!mcpx_apu_vp_idle_scan(d))
         return;
     s_idle_scan_traps++;
-    if (d->set_irq) {
-        update_irq(d);
-        d->set_irq = false;
-    }
+    update_irq_pending(d);
     apu_deliver_irq(d);
 }
 
@@ -1133,12 +1273,25 @@ static void apu_wait_period(MCPXAPUState *d, HANDLE timer, int64_t wait_us)
         due.QuadPart = -slice_us * 10;
         if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
             DWORD result;
+            HANDLE on[2];
+            DWORD n = 1;
+            on[0] = timer;
+            on[1] = (HANDLE)d->idle_wake;
+            if (scan && on[1] && d->idle_wakes_left > 0)
+                n = 2;
             qemu_mutex_unlock(&d->lock);
-            result = WaitForSingleObject(timer, INFINITE);
+            result = WaitForMultipleObjects(n, on, FALSE, INFINITE);
             qemu_mutex_lock(&d->lock);
+            if (result == WAIT_OBJECT_0) {
+                d->idle_wakes_left = IDLE_WAKES_PER_SLICE;
+            } else if (result == WAIT_OBJECT_0 + 1) {
+                d->idle_wakes_left--;
+                s_idle_wakes++;
+            }
             if (scan)
                 apu_idle_scan(d);
-            if (result == WAIT_OBJECT_0) return;
+            if (result == WAIT_OBJECT_0 || result == WAIT_OBJECT_0 + 1)
+                return;
         }
     }
 #else
@@ -1147,8 +1300,10 @@ static void apu_wait_period(MCPXAPUState *d, HANDLE timer, int64_t wait_us)
     qemu_cond_timedwait(&d->cond, &d->lock, (int)((wait_us + 999) / 1000));
 }
 
-static void throttle(MCPXAPUState *d, HANDLE timer)
+/* 1 when the frame to run now comes before its period's time. */
+static int throttle(MCPXAPUState *d, HANDLE timer)
 {
+    int early = 0;
     int64_t start_us = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
 
     while (!d->pause_requested && !qatomic_read(&d->exiting)) {
@@ -1156,15 +1311,100 @@ static void throttle(MCPXAPUState *d, HANDLE timer)
             d, qemu_clock_get_us(QEMU_CLOCK_REALTIME));
         if (wait_us <= 0)
             break;
+        if (apu_early_frame_wanted(d)) {
+            early = 1;
+            break;
+        }
         apu_wait_period(d, timer, wait_us);
     }
 
     d->sleep_acc_us += (int)(qemu_clock_get_us(QEMU_CLOCK_REALTIME) - start_us);
+    return early;
 }
 
 /* ============================================================
  * se_frame - Process one audio frame (VP -> GP -> EP pipeline)
  * ============================================================ */
+
+/* (0.5.6) RECOMP_APU_GP_DUMP=1: write the GP's program and data memories to
+ * %LOCALAPPDATA%\ObiWanRecomp-dev\logs\gp-<hash>.bin once each distinct
+ * program has been in PRAM, unchanged, for a second of audio. The file is
+ * the input for translating the effects program (dsstdfx) to C ahead of
+ * time, as the title's x86 code was; it comes from the player's own disc
+ * and stays on that machine. Read on the frame thread, after the GP ran, so
+ * the memories are not changing under the copy. Layout (little endian):
+ * "OBGPDMP1", u32 P words, u32 X words, u32 Y words, u32 hash of P, then
+ * P, X and Y as 32-bit words (24 bits used). Off by default; costs nothing
+ * when off. At most 8 files per session. */
+#include "dsp/dsp.h"
+static void apu_gp_dump_poll(MCPXAPUState *d)
+{
+    static int on = -1;
+    static unsigned frames, written;
+    static uint32_t last_hash, dumped[8];
+    uint32_t h = 2166136261u;
+    unsigned i;
+
+    if (on < 0)
+        on = apu_env_on("RECOMP_APU_GP_DUMP");
+    if (!on || !d->gp.dsp || written >= 8)
+        return;
+    if (!(d->gp.regs[NV_PAPU_GPRST] & NV_PAPU_GPRST_GPRST)
+            || !(d->gp.regs[NV_PAPU_GPRST] & NV_PAPU_GPRST_GPDSPRST))
+        return;
+    if (++frames < 1500)                    /* ~1 s of 32-sample frames */
+        return;
+    frames = 0;
+    for (i = 0; i < 4096; i++) {
+        h ^= dsp_read_memory(d->gp.dsp, 'P', i);
+        h *= 16777619u;
+    }
+    if (h != last_hash) {                   /* still loading: wait a second */
+        last_hash = h;
+        return;
+    }
+    for (i = 0; i < written; i++)
+        if (dumped[i] == h)
+            return;
+#ifdef _WIN32
+    {
+        char path[600];
+        const char *la = getenv("LOCALAPPDATA");
+        FILE *f;
+        uint32_t hdr[4] = { 4096, 4096, 2048, h };
+        snprintf(path, sizeof(path), "%s\\ObiWanRecomp-dev",
+                 la && *la ? la : ".");
+        CreateDirectoryA(path, NULL);
+        snprintf(path + strlen(path), sizeof(path) - strlen(path), "\\logs");
+        CreateDirectoryA(path, NULL);
+        snprintf(path + strlen(path), sizeof(path) - strlen(path),
+                 "\\gp-%08X.bin", h);
+        f = fopen(path, "wb");
+        if (!f) {
+            fprintf(stderr, "[APU] GP dump: cannot write %s\n", path);
+            on = 0;
+            return;
+        }
+        fwrite("OBGPDMP1", 1, 8, f);
+        fwrite(hdr, 4, 4, f);
+        for (i = 0; i < 4096; i++) {
+            uint32_t w = dsp_read_memory(d->gp.dsp, 'P', i);
+            fwrite(&w, 4, 1, f);
+        }
+        for (i = 0; i < 4096; i++) {
+            uint32_t w = dsp_read_memory(d->gp.dsp, 'X', i);
+            fwrite(&w, 4, 1, f);
+        }
+        for (i = 0; i < 2048; i++) {
+            uint32_t w = dsp_read_memory(d->gp.dsp, 'Y', i);
+            fwrite(&w, 4, 1, f);
+        }
+        fclose(f);
+        fprintf(stderr, "[APU] GP dump: program %08X written to %s\n", h, path);
+    }
+#endif
+    dumped[written++] = h;
+}
 
 static void se_frame(MCPXAPUState *d)
 {
@@ -1192,6 +1432,7 @@ static void se_frame(MCPXAPUState *d)
     d->frame_t0_us = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
     mcpx_apu_vp_frame(d, mixbins);
     mcpx_apu_dsp_frame(d, mixbins);
+    apu_gp_dump_poll(d);
     mcpx_apu_monitor_frame(d);
 
     d->ep_frame_div++;
@@ -1229,10 +1470,11 @@ static void apu_irq_stats_line(void)
     if (now < s_irq_next_ns)
         return;
     if (s_irq_next_ns)
-        fprintf(stderr, "[APU-IRQ] traps %u se_frames %u fe-trapped-frames %u underruns %u idle-scan-traps %u\n",
+        fprintf(stderr, "[APU-IRQ] traps %u se_frames %u fe-trapped-frames %u underruns %u idle-scan-traps %u"
+                        " idle-wakes %u early-frames %u\n",
                 apu_irq_stats.traps, apu_irq_stats.se_frames,
                 apu_irq_stats.fe_trapped_frames, xa2_underruns(),
-                s_idle_scan_traps);
+                s_idle_scan_traps, s_idle_wakes, s_early_frames);
     s_irq_next_ns = now + 5000000000ull;
 }
 
@@ -1272,6 +1514,74 @@ static int apu_panic_tick_allowed(void)
     return 0;
 }
 
+/* (0.5.6) The frame thread runs the VP and the GP interpreter: ~450-600 us of
+ * work for each 667 us of audio. It was created at normal priority with no
+ * hint, and on a hybrid CPU (Intel 12th gen and later: P and E cores) Windows
+ * may schedule a normal thread that sleeps every period on an E core, or
+ * throttle it as background work (EcoQoS). There the interpreter runs at
+ * roughly half speed, the frame no longer fits its period, and the thread
+ * stops sleeping. Three hints, each optional, none of them changes the
+ * sound:
+ *   - MMCSS "Pro Audio" (avrt.dll), what audio applications register their
+ *     mixing thread with: the scheduler then treats it as real-time audio;
+ *   - otherwise THREAD_PRIORITY_HIGHEST;
+ *   - power throttling (EcoQoS) off for this thread (Windows 10 1709+), so
+ *     it is not steered to the efficiency cores.
+ * The DLL and the call are looked up at run time: an older Windows simply
+ * skips that hint. RECOMP_FIX_APU_THREAD_PRIO=0 leaves the thread as it was. */
+#ifdef _WIN32
+#ifndef THREAD_POWER_THROTTLING_CURRENT_VERSION
+#define THREAD_POWER_THROTTLING_CURRENT_VERSION 1
+#define THREAD_POWER_THROTTLING_EXECUTION_SPEED 0x1
+typedef struct _THREAD_POWER_THROTTLING_STATE {
+    ULONG Version;
+    ULONG ControlMask;
+    ULONG StateMask;
+} THREAD_POWER_THROTTLING_STATE;
+#endif
+static void apu_frame_thread_hints(void)
+{
+    typedef HANDLE (WINAPI *AvSetMmFn)(LPCWSTR, LPDWORD);
+    typedef BOOL (WINAPI *SetThreadInfoFn)(HANDLE, int, LPVOID, DWORD);
+    HMODULE avrt, k32;
+    HANDLE mm = NULL;
+    DWORD task = 0;
+    int prio_ok = 0, eco_ok = 0;
+
+    if (!xbox_RecompFix("APU_THREAD_PRIO"))
+        return;
+    avrt = LoadLibraryW(L"avrt.dll");
+    if (avrt) {
+        AvSetMmFn av = (AvSetMmFn)(void *)GetProcAddress(
+            avrt, "AvSetMmThreadCharacteristicsW");
+        if (av)
+            mm = av(L"Pro Audio", &task);
+    }
+    if (!mm)
+        prio_ok = SetThreadPriority(GetCurrentThread(),
+                                    THREAD_PRIORITY_HIGHEST) != 0;
+    k32 = GetModuleHandleW(L"kernel32.dll");
+    if (k32) {
+        SetThreadInfoFn sti = (SetThreadInfoFn)(void *)GetProcAddress(
+            k32, "SetThreadInformation");
+        if (sti) {
+            THREAD_POWER_THROTTLING_STATE st;
+            memset(&st, 0, sizeof(st));
+            st.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+            st.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+            st.StateMask = 0;               /* controlled, and not throttled */
+            /* 3 = ThreadPowerThrottling in THREAD_INFORMATION_CLASS */
+            eco_ok = sti(GetCurrentThread(), 3, &st, sizeof(st)) != 0;
+        }
+    }
+    fprintf(stderr, "[APU] frame thread: %s, power throttling %s"
+                    " (RECOMP_FIX_APU_THREAD_PRIO=0 to leave it as it was)\n",
+            mm ? "MMCSS Pro Audio"
+               : (prio_ok ? "priority HIGHEST" : "priority unchanged"),
+            eco_ok ? "off" : "unchanged");
+}
+#endif
+
 static void *mcpx_apu_frame_thread(void *arg)
 {
     MCPXAPUState *d = MCPX_APU_DEVICE(arg);
@@ -1283,6 +1593,7 @@ static void *mcpx_apu_frame_thread(void *arg)
 #endif
     pace_timer = CreateWaitableTimerExW(NULL, NULL,
         CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    apu_frame_thread_hints();
 #endif
     qemu_mutex_lock(&d->lock);
 
@@ -1320,7 +1631,7 @@ static void *mcpx_apu_frame_thread(void *arg)
         /* Always run the audio output loop — the software mixer and test tone
          * need continuous frame delivery regardless of APU register state.
          * The VP/DSP pipeline (se_frame) only runs when registers allow it. */
-        throttle(d, pace_timer);
+        int early = throttle(d, pace_timer);
         if (qatomic_read(&d->exiting))
             break;
         int div0 = d->ep_frame_div;
@@ -1371,8 +1682,15 @@ static void *mcpx_apu_frame_thread(void *arg)
             d->ep_frame_div++;
         }
 
-        if (div0 % 8 == 0 && d->ep_frame_div != div0)
-            mcpx_apu_pace_rendered(d);
+        if (d->ep_frame_div != div0) {
+            if (early) {
+                d->period_early = true;     /* charged when it is admitted */
+                s_early_frames++;
+            } else if (div0 % 8 == 0 || d->period_early) {
+                d->period_early = false;
+                mcpx_apu_pace_rendered(d);
+            }
+        }
 
         /* The SSL tick: the sequencer's periodic sample-limit interrupt.
          *
@@ -1402,10 +1720,7 @@ static void *mcpx_apu_frame_thread(void *arg)
          * notification (set by the voice processor or a trapped method) into
          * the interrupt line. Nothing here ever did, so the line never rose
          * even before there was anything to deliver it to. */
-        if (d->set_irq) {
-            update_irq(d);
-            d->set_irq = false;
-        }
+        update_irq_pending(d);
         apu_deliver_irq(d);
         apu_irq_stats_line();
 
@@ -1523,6 +1838,11 @@ MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr)
     qemu_mutex_lock(&d->lock);
     qemu_cond_init(&d->cond);
     qemu_cond_init(&d->idle_cond);
+#ifdef _WIN32
+    if (xbox_IrqSafePointsOn() &&
+        apu_core_fix(&s_fix_idle_wake, "APU_IDLE_WAKE"))
+        d->idle_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+#endif
 
     /* Init VP (voice processor) */
     mcpx_apu_vp_init(d);
@@ -1587,6 +1907,9 @@ void mcpx_apu_shutdown(MCPXAPUState *d)
     qemu_cond_destroy(&d->idle_cond);
     qemu_cond_destroy(&d->cond);
     qemu_mutex_destroy(&d->lock);
+#ifdef _WIN32
+    if (d->idle_wake) CloseHandle((HANDLE)d->idle_wake);
+#endif
     free(d);
     fprintf(stderr, "[APU] Shutdown complete\n");
 }

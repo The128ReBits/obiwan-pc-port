@@ -194,20 +194,23 @@ static void filas_arreglos(int solo_sombras)
     }
 }
 
-static const char *const k_calidad[] = { "escala_interna", "antialias", "anisotropico", "mipmaps" };
+static const char *const k_calidad[] = { "escala_interna", "antialias", "anisotropico", "mipmaps",
+                                       "sombras_contacto", "resplandor", "luz_rebotada", "reflejos_suelo" };
+#define K_LUZ 4   /* k_calidad: from here on, the new lighting */
 static const struct {
     const char *id;
     const char *val[ARRAYSIZE(k_calidad)];
     const char *aspecto;
 } k_perfiles_rapidos[] = {
-    { "original",    { "1",   "no",         "1",  "si" }, NULL },
-    { "rendimiento", { "1.5", "fxaa",       "8",  "si" }, NULL },
-    { "calidad",     { "2",   "msaa4",      "16", "si" }, NULL },
-    { "1440p",       { "3",   "msaa4",      "16", "si" }, "16:9" },
-    { "4k",          { "4.5", "fxaa",       "16", "si" }, "16:9" },
-    { "maximo",      { "4.5", "msaa8_fxaa", "16", "si" }, "16:9" },
-    { "5k",          { "6",   "fxaa",       "16", "si" }, "16:9" },
-    { "8k",          { "9",   "fxaa",       "16", "si" }, "16:9" },
+    { "original",    { "1",   "no",         "1",  "si", "no", "no", "no", "no" }, NULL },
+    { "rendimiento", { "1.5", "fxaa",       "8",  "si", "no", "no", "no", "no" }, NULL },
+    { "calidad",     { "2",   "msaa4",      "16", "si", "no", "no", "no", "no" }, NULL },
+    { "1440p",       { "3",   "msaa4",      "16", "si", "no", "no", "no", "no" }, "16:9" },
+    { "4k",          { "4.5", "fxaa",       "16", "si", "no", "no", "no", "no" }, "16:9" },
+    { "maximo",      { "4.5", "msaa8_fxaa", "16", "si", "no", "no", "no", "no" }, "16:9" },
+    { "5k",          { "6",   "fxaa",       "16", "si", "no", "no", "no", "no" }, "16:9" },
+    { "8k",          { "9",   "fxaa",       "16", "si", "no", "no", "no", "no" }, "16:9" },
+    { "ultimate",    { "4.5", "msaa4_fxaa", "16", "si", "media", "medio", "media", "medios" }, "16:9" },
 };
 
 static const char *perfil_visible(void)
@@ -243,4 +246,15 @@ static int es_ajuste_de_perfil(const AjDef *d)
     for (k = 0; k < ARRAYSIZE(k_calidad); k++)
         if (!strcmp(d->clave, k_calidad[k])) return 1;
     return 0;
+}
+static int es_ajuste_de_luz(const AjDef *d)
+{
+    size_t k;
+    for (k = K_LUZ; k < ARRAYSIZE(k_calidad); k++)
+        if (!strcmp(d->clave, k_calidad[k])) return 1;
+    return 0;
+}
+static int es_ajuste_de_calidad(const AjDef *d)
+{
+    return es_ajuste_de_perfil(d) && !es_ajuste_de_luz(d);
 }

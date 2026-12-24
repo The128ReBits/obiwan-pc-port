@@ -7,8 +7,9 @@ own code is translated to C and compiled for x86-64. Graphics are low-level: the
 recompiled code and writes real NV2A pushbuffer commands, which a runtime thread executes on Direct3D 11. Audio runs
 through the emulated MCPX APU.
 
-**Status:** playable. Measured on one PC with 0.5.1 (not measured again for 0.5.2 and 0.5.5): about 306–320 fps on average in a combat test run (0.5.0: about
-151–158). Measurements and notes are in `docs/` (Spanish).
+**Status:** playable. Measured on one PC (Ryzen 7 5700X3D, RTX 5070 Ti) with 0.6.0, repeating the same recorded play:
+281 fps on average in the swamp and 455 in the mines (0.5.5: 211 and 346). In 4K, the swamp gives about 278 with the Ultimate preset (0.5.5: 207).
+Measurements and notes are in [docs/NOTAS_0.6.0.md](docs/NOTAS_0.6.0.md).
 
 **Made by The128ReBits** · [YouTube](https://www.youtube.com/@The128ReBits) ·
 [ModDB](https://www.moddb.com/members/the128rebits) · [Ko-fi](https://ko-fi.com/the128rebits) ·
@@ -17,6 +18,10 @@ through the emulated MCPX APU.
 🎬 **Video: stability test of 0.4.0 across many levels, picked at random (4K, 60+ FPS):**
 
 [![Star Wars: Obi-Wan native PC port 0.4.0 - stability test video](https://img.youtube.com/vi/vvkBOKREKyI/maxresdefault.jpg)](https://youtu.be/vvkBOKREKyI)
+
+**0.6.0** (pre-alpha): new optional lighting (light from sabers and fires, light glow, ambient occlusion and
+reflections on polished floors) with an *Ultimate* preset, fewer frame-rate drops, a hang during play fixed, and an
+on-screen FPS counter. See [`docs/NOTAS_0.6.0.md`](docs/NOTAS_0.6.0.md).
 
 **0.5.5** (pre-alpha): the game's own reverb and sound effects (the Xbox sound chip's effects processor is now
 emulated; it can be turned off in the settings tool), and fixes for everything reported in the Jin'ha swamp (HUD,
@@ -181,8 +186,9 @@ Port a Windows de *Star Wars: Obi-Wan* (Xbox, 2001) por **recompilación estáti
 y se compila para PC. Los gráficos son de bajo nivel: la biblioteca Direct3D 8 del propio juego escribe órdenes reales
 de la GPU NV2A y un hilo del runtime las ejecuta sobre Direct3D 11. El sonido pasa por el APU emulado.
 
-**Estado:** jugable. Medido en un PC con la 0.5.1 (sin volver a medir en la 0.5.2 y la 0.5.5): una media de unos 306-320 fps en una prueba de combate (0.5.0: unos
-151-158). Las notas están en `docs/`.
+**Estado:** jugable. Medido en un PC (Ryzen 7 5700X3D, RTX 5070 Ti) con la 0.6.0, repitiendo la misma partida grabada:
+281 fps de media en el pantano y 455 en las minas (0.5.5: 211 y 346). En 4K, el pantano da unos 278 con el perfil Ultimate (0.5.5: 207).
+Las notas están en [docs/NOTAS_0.6.0.md](docs/NOTAS_0.6.0.md).
 
 **Hecho por The128ReBits** · [YouTube](https://www.youtube.com/@The128ReBits) ·
 [ModDB](https://www.moddb.com/members/the128rebits) · [Ko-fi](https://ko-fi.com/the128rebits) ·
@@ -191,6 +197,10 @@ de la GPU NV2A y un hilo del runtime las ejecuta sobre Direct3D 11. El sonido pa
 🎬 **Vídeo: prueba de estabilidad de la 0.4.0 en muchos niveles elegidos al azar (4K, más de 60 FPS):**
 
 [![Star Wars: Obi-Wan native PC port 0.4.0 - stability test video](https://img.youtube.com/vi/vvkBOKREKyI/maxresdefault.jpg)](https://youtu.be/vvkBOKREKyI)
+
+**0.6.0** (pre-alfa): iluminación nueva opcional (luz de sables y fuegos, resplandor, oclusión ambiental y reflejos en
+los suelos pulidos) con un perfil *Ultimate*, menos bajones de FPS, un cuelgue en partida arreglado y un contador de FPS
+en pantalla. Ver [`docs/NOTAS_0.6.0.md`](docs/NOTAS_0.6.0.md).
 
 **0.5.5** (pre-alfa): la reverb y los efectos de sonido del propio juego (ahora se emula el procesador de efectos del
 chip de sonido de la Xbox; se puede apagar en el configurador), y arreglos de todo lo reportado en el pantano de Jin'ha

@@ -687,6 +687,59 @@ struct tcase {
     int settle;                  /* frames more the change may take to show (see s_tex_rewrite) */
 };
 
+/* ---- --light: the optional lighting (nv2a_d3d11_light.inc) ----
+ * A room drawn with a fixed-function perspective: a grey floor, a grey wall
+ * across it 10 units away, a grey box standing on the floor, a white lamp on
+ * the wall and a dark HUD square over the corner. What the options may and may
+ * not change is checked with the values of RECOMP_GFX_CONTACT, _GLOW and _BOUNCE. */
+
+enum { LIGHT_SLOT = 40 };
+static void light_quad(unsigned slot, const float v[4][3], uint32_t argb)
+{
+    struct cv q[4];
+    for (int i = 0; i < 4; ++i) {
+        q[i].x = v[i][0]; q[i].y = v[i][1]; q[i].z = v[i][2];
+        q[i].color = argb; q[i].u = q[i].v = 0.5f;
+    }
+    memcpy(guest + slot_base(slot), q, sizeof q);
+    quad16(slot);
+}
+static void light_room(void)
+{
+    static const float floor_[4][3] = { {-20, -1.5f, 2}, {20, -1.5f, 2}, {20, -1.5f, 10}, {-20, -1.5f, 10} };
+    static const float wall[4][3] = { {-20, 3, 10}, {20, 3, 10}, {20, -1.5f, 10}, {-20, -1.5f, 10} };
+    static const float front[4][3] = { {-1, 0, 6}, {1, 0, 6}, {1, -1.5f, 6}, {-1, -1.5f, 6} };
+    static const float top[4][3] = { {-1, 0, 6}, {1, 0, 6}, {1, 0, 8}, {-1, 0, 8} };
+    static const float lamp[4][3] = { {3, 2, 9.9f}, {4, 2, 9.9f}, {4, 1, 9.9f}, {3, 1, 9.9f} };
+    const float a = 16777215.0f * 200.0f / (200.0f - 0.1f);
+    uint32_t m[16] = { fbits(400), 0, 0, 0, 0, fbits(-400), 0, 0, 0, 0, fbits(a), fbits(-a * 0.1f), 0, 0, fbits(1), 0 };
+    uint32_t mv[16] = { fbits(1), 0, 0, 0, 0, fbits(1), 0, 0, 0, 0, fbits(1), 0, 0, 0, 0, fbits(1) };
+    uint32_t off[16] = {0};
+    float hud[4][7] = { {100, 280, 0, 1}, {160, 280, 0, 1}, {160, 320, 0, 1}, {100, 320, 0, 1} };
+    m1(0x1E94, 0);
+    m1(0x0314, 0);
+    m1(0x02A4, 0);
+    mn(0x0480, mv, 16);
+    mn(0x0680, m, 16);          /* the viewport centre comes from 0x0A20 (frame_setup) */
+    light_quad(LIGHT_SLOT, floor_, 0xFF808080u);
+    light_quad(LIGHT_SLOT + 1, wall, 0xFF808080u);
+    light_quad(LIGHT_SLOT + 2, front, 0xFF808080u);
+    light_quad(LIGHT_SLOT + 3, top, 0xFF808080u);
+    light_quad(LIGHT_SLOT + 4, lamp, 0xFFFFFFFFu);
+    m1(0x1E94, 2);
+    m1(0x1EA0, VP_C);
+    m1(0x030C, 0);
+    m1(0x035C, 0);
+    set_formats(1);
+    for (int i = 0; i < 4; ++i) { uint32_t c = 0xFF404040u; memcpy(&hud[i][4], &c, 4); hud[i][5] = hud[i][6] = 0.5f; }
+    memcpy(guest + CASE_VB2, hud, sizeof hud);
+    off[0] = CASE_VB2; off[3] = CASE_VB2 + 16; off[9] = CASE_VB2 + 20;
+    mn(0x1720, off, 16);
+    d_begin(8); d_arrays(0, 4); d_end();
+    m1(0x030C, 1);
+    m1(0x035C, 1);
+}
+
 static const struct tcase k_cases[] = {
     { "q_ref", "quad", q_ref, NULL, 0, { QUAD_PROBES } },
     { "q_idx32", "quad", q_idx32, NULL, 0, { QUAD_PROBES } },
@@ -756,6 +809,8 @@ static const struct tcase k_cases[] = {
     { "o_prim_bad", NULL, o_prim_bad, NULL, 0, { REF_PROBES } },
     { "o_const_bad", NULL, o_const_bad, NULL, 0, { REF_PROBES } },
     { "o_prog_bad", NULL, o_prog_bad, NULL, 0, { REF_PROBES } },
+    { "light_room", "light", light_room, NULL, 0,
+      { P(120, 200, 0x808080), P(200, 200, 0x808080), P(462, 180, 0xFFFFFF), P(130, 301, 0x404040) } },
 };
 
 static const struct tcase *case_find(const char *name)
@@ -912,6 +967,62 @@ static int cases_run_all(const char *prefix)
     return fail ? 1 : 0;
 }
 
+/* ---- --light ---- */
+
+static int light_grey(int x, int y)
+{
+    uint32_t v = cap_px(x * (int)g_cap_w / 640, y * (int)g_cap_h / 480);
+    return v == 0xFFFFFFFFu ? -1 : (int)(((v >> 16 & 255) + (v >> 8 & 255) + (v & 255)) / 3);
+}
+static int light_test(void)
+{
+    const char *ec = getenv("RECOMP_GFX_CONTACT"), *eg = getenv("RECOMP_GFX_GLOW"), *eb = getenv("RECOMP_GFX_BOUNCE");
+    const char *er = getenv("RECOMP_GFX_REFLECT"), *ef = getenv("RECOMP_LIGHT_FLOOR");
+    int contact = ec ? atoi(ec) : 0, glow = eg ? atoi(eg) : 0, bounce = eb ? atoi(eb) : 0, refl = er && ef && atoi(ef) ? atoi(er) : 0, bad = 0, shown = 0;
+    int g[8];
+    case_build(case_find("light_room"));
+    for (int f = 0; f < 40; ++f) { shown = case_walk(); Sleep(5); }   /* shaders may compile on a thread */
+    if (!shown) { printf("FAIL light: no picture presented\n"); return 1; }
+    g[0] = light_grey(560, 400);   /* open floor */
+    g[1] = light_grey(200, 200);   /* open wall */
+    g[2] = light_grey(200, 298);   /* the wall, in the corner with the floor */
+    g[3] = light_grey(320, 343);   /* the floor at the foot of the box */
+    g[4] = light_grey(492, 180);   /* the wall next to the lamp */
+    g[5] = light_grey(462, 180);   /* the lamp */
+    g[6] = light_grey(130, 301);   /* the HUD square, over the corner */
+    g[7] = light_grey(320, 60);    /* no geometry */
+    printf("light contact=%d glow=%d bounce=%d reflect=%d: floor %d wall %d corner %d foot %d by-lamp %d lamp %d hud %d sky %d\n",
+           contact, glow, bounce, refl, g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7]);
+#define LT(c, what) do { if (!(c)) { bad++; printf("FAIL light: %s\n", what); } } while (0)
+    LT(g[6] == 64, "the HUD is not the original");
+    LT(g[7] == 48, "the empty background is not the original");
+    if (refl) LT(g[0] >= 134, "the polished floor does not reflect the wall");
+    else LT(abs(g[0] - 128) <= 3, "the open floor changed");
+    LT(abs(g[1] - 128) <= 3, "the open wall changed");
+    if (refl) LT(!contact || g[2] <= 124, "no contact shadow in the corner");
+    else if (contact) LT(g[2] <= 120 && g[3] <= 120, "no contact shadow in the corner or under the box");
+    else LT(abs(g[2] - 128) <= (bounce ? 3 : 0) && abs(g[3] - 128) <= (bounce ? 3 : 0), "the corners changed with the option off");
+    if (bounce) LT(g[4] >= 134, "the lamp does not light the wall next to it");
+    if (glow) {
+        LT(g[4] >= 132, "no glow next to the lamp");
+        /* round: the four diagonals alike. The bounced light stands a little in
+         * front of the wall, so it is seen shifted to the middle of the picture. */
+        int off = bounce ? 16 : 2;
+        for (int d = 24; d <= 40; d += 8) {
+            int a = light_grey(462 - 20 - d, 180 - 20 - d), b = light_grey(462 + 20 + d, 180 - 20 - d);
+            int c = light_grey(462 - 20 - d, 180 + 20 + d), e = light_grey(462 + 20 + d, 180 + 20 + d);
+            if (getenv("RECOMP_LIGHT_LOG")) printf("ring %d: %d %d %d %d\n", d, a, b, c, e);
+            if (d == 24) LT(abs(a - b) <= off && abs(c - e) <= off && abs(a - c) <= off, "the glow is lopsided");
+            else LT(abs(c - e) <= off, "the glow is lopsided");   /* the background shows above the wall */
+        }
+    }
+    else if (!bounce) LT(g[4] >= 118 && g[4] <= 128, "the wall by the lamp changed with the option off");
+    LT(g[5] >= 253, "the lamp changed");
+#undef LT
+    if (!bad) printf("PASS light contact=%d glow=%d bounce=%d reflect=%d\n", contact, glow, bounce, refl);
+    return bad ? 1 : 0;
+}
+
 /* ---- --lose-device ---- */
 
 static uint32_t guest_px(uint32_t surface, int x, int y)
@@ -987,6 +1098,7 @@ static int lose_device_test(void)
 static const char *const k_scenario[] = {
     "q_ref", "q_idx32", "q_inline", "q_arrays", "q_many16_bulk", "s_tex_switch", "s_tex_dxt", "s_ps_switch",
     "s_shader_switch", "s_color_const", "s_blend", "s_depth", "s_rt_switch", "s_rt_other", "q_quadstrip",
+    "light_room",
 };
 
 static int scenario_pass(int check, char *why, size_t whysz)
@@ -1090,7 +1202,11 @@ static int fail_sweep(const char *dev, const char *only)
     /* the children's log in %TEMP%: Windows' controlled folder access may
      * refuse a new program writing under Documents (error 2) */
     CHECK(GetTempPathW(MAX_PATH, log) && wcslen(log) < MAX_PATH - 40);
-    wcscat_s(log, MAX_PATH, L"perf_offline_sweep_child.txt");
+    {   /* one per process: the sweeps may run side by side */
+        wchar_t name[60];
+        swprintf(name, ARRAYSIZE(name), L"perf_offline_sweep_child_%lu.txt", GetCurrentProcessId());
+        wcscat_s(log, MAX_PATH, name);
+    }
     /* the count: this process does what a child does, with nothing failed */
     scenario_pass(0, why, sizeof why);
     total[0] = g_fc.n; total[1] = g_fm.n; total[2] = g_fa.n;

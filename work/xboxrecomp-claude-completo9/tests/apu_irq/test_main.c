@@ -32,6 +32,62 @@ static uint32_t reg(MCPXAPUState *d, uint32_t r) { return d->regs[r]; }
 static int line(MCPXAPUState *d) { return !!(reg(d, NV_PAPU_ISTS) & NV_PAPU_ISTS_GINTSTS); }
 static void settle(MCPXAPUState *d) { mcpx_apu_mmio_write(d, NV_PAPU_ISTS, 0, 4); }
 
+/* 6. The title acknowledges ISTS from its own thread, without the APU's lock,
+ *    while the frame thread turns a trap into the line. Each round one side
+ *    traps an idle voice and runs the frame thread's update, the other acks
+ *    the notification bits (not the trap) at the same moment. Whoever comes
+ *    last, a latched trap has to leave the line up: with it down nobody asks
+ *    again and the front end stays trapped for good.
+ *    RECOMP_FIX_APU_IRQ_LINE=0 shows how often the old update lost it. */
+int mcpx_apu_irq_line(void);
+#ifdef _WIN32
+#define ROUNDS 400000
+static MCPXAPUState *r_d;
+static volatile LONG r_go, r_done;
+
+static DWORD WINAPI acker(LPVOID arg)
+{
+    LONG i;
+    (void)arg;
+    for (i = 1; i <= ROUNDS; i++) {
+        while (r_go != i) YieldProcessor();
+        mcpx_apu_mmio_write(r_d, NV_PAPU_ISTS, NV_PAPU_ISTS_FENINTSTS, 4);
+        InterlockedExchange(&r_done, i);
+    }
+    return 0;
+}
+
+static long race(MCPXAPUState *d)
+{
+    long lost = 0;
+    LONG i;
+    volatile int spin;
+    HANDLE t;
+
+    r_d = d;
+    r_go = r_done = 0;
+    mcpx_apu_mmio_write(d, NV_PAPU_FETFORCE1,
+                        NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE, 4);
+    t = CreateThread(NULL, 0, acker, NULL, 0, NULL);
+    if (!t) return -1;
+    for (i = 1; i <= ROUNDS; i++) {
+        mcpx_apu_mmio_write(d, NV_PAPU_ISTS, 0xFFFFFFFFu, 4);
+        mcpx_apu_mmio_write(d, NV_PAPU_FECTL,
+                            NV_PAPU_FECTL_FEMETHMODE_FREE_RUNNING, 4);
+        InterlockedExchange(&r_go, i);
+        for (spin = 0; spin < i % 64; spin++) { }
+        mcpx_apu_mmio_write(d, VP(SE2FE_IDLE_VOICE), 66, 4);
+        settle(d);
+        while (r_done != i) YieldProcessor();
+        if (!mcpx_apu_irq_line() || !line(d))
+            lost++;
+    }
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+    return lost;
+}
+#endif
+
 int main(void)
 {
     MCPXAPUState *d = (MCPXAPUState *)calloc(1, sizeof(*d));
@@ -112,6 +168,14 @@ int main(void)
           (reg(d, NV_PAPU_FECTL) & NV_PAPU_FECTL_FEMETHMODE)
               == NV_PAPU_FECTL_FEMETHMODE_FREE_RUNNING);
     CHECK("unarmed: line low", !line(d));
+
+#ifdef _WIN32
+    {
+        long lost = race(d);
+        printf("apu_irq: line lost in %ld of %d rounds\n", lost, ROUNDS);
+        CHECK("an ack beside a trap leaves the line up", lost == 0);
+    }
+#endif
 
     if (failures) { printf("apu_irq: %d failure(s)\n", failures); return 1; }
     printf("apu_irq: all passed\n");

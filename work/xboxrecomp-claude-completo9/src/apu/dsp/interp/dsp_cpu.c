@@ -49,7 +49,12 @@
  *  Functions
  **********************************/
 
-static void dsp_postexecute_update_pc(dsp_core_t* dsp);
+#if defined(_MSC_VER)
+#define DSP_FORCEINLINE __forceinline
+#else
+#define DSP_FORCEINLINE inline __attribute__((always_inline))
+#endif
+static DSP_FORCEINLINE void dsp_postexecute_update_pc(dsp_core_t* dsp);
 static void dsp_postexecute_interrupts(dsp_core_t* dsp);
 
 static uint32_t read_memory_p(dsp_core_t* dsp, uint32_t address);
@@ -125,6 +130,34 @@ static const int registers_mask[64] = {
     0, 16, 8, 6,
     16, 16, 16, 16
 };
+
+/* port: plain X/Y RAM inline; everything else (mix buffer, peripherals,
+ * P space, out of range) through the full accessors, unchanged. */
+static DSP_FORCEINLINE uint32_t dsp_read_fast(dsp_core_t* dsp, int space, uint32_t address)
+{
+    if (space == DSP_SPACE_X && address < DSP_XRAM_SIZE) {
+        return dsp->xram[address];
+    }
+    if (space == DSP_SPACE_Y && address < DSP_YRAM_SIZE) {
+        return dsp->yram[address];
+    }
+    return dsp56k_read_memory(dsp, space, address);
+}
+
+static DSP_FORCEINLINE void dsp_write_fast(dsp_core_t* dsp, int space, uint32_t address, uint32_t value)
+{
+    if (!TRACE_DSP_DISASM_MEM) {
+        if (space == DSP_SPACE_X && address < DSP_XRAM_SIZE) {
+            dsp->xram[address] = value & 0x00FFFFFF;
+            return;
+        }
+        if (space == DSP_SPACE_Y && address < DSP_YRAM_SIZE) {
+            dsp->yram[address] = value & 0x00FFFFFF;
+            return;
+        }
+    }
+    dsp56k_write_memory(dsp, space, address, value);
+}
 
 #include "dsp_emu.c.inc"
 #include "dsp_emu_ext.c.inc"   /* port: instructions xemu leaves undefined */
@@ -590,7 +623,14 @@ static const char* disasm_get_instruction_text(dsp_core_t* dsp)
     return dsp->disasm_str_instr2;
 }
 
+static DSP_FORCEINLINE void dsp56k_execute_step(dsp_core_t* dsp);
+
 void dsp56k_execute_instruction(dsp_core_t* dsp)
+{
+    dsp56k_execute_step(dsp);
+}
+
+static DSP_FORCEINLINE void dsp56k_execute_step(dsp_core_t* dsp)
 {
     trace_dsp56k_execute_instruction(dsp->is_gp, dsp->pc);
 
@@ -622,10 +662,16 @@ void dsp56k_execute_instruction(dsp_core_t* dsp)
     }
 
     if (dsp->cur_inst < 0x100000) {
-        const OpcodeEntry *op = dsp->pram_opcache[dsp->pc & (DSP_PRAM_SIZE - 1)];
-        if (op == NULL) {
+        /* port: the cache entry is trusted only for the opword it was
+         * decoded from. P RAM can change outside write_memory_raw (DMA,
+         * bootstrap, host writes), and a stale entry ran the wrong
+         * instruction. */
+        uint32_t slot = dsp->pc & (DSP_PRAM_SIZE - 1);
+        const OpcodeEntry *op = dsp->pram_opcache[slot];
+        if (op == NULL || dsp->pram_opword[slot] != dsp->cur_inst) {
             op = lookup_opcode(dsp->cur_inst);
-            dsp->pram_opcache[dsp->pc & (DSP_PRAM_SIZE - 1)] = op;
+            dsp->pram_opcache[slot] = op;
+            dsp->pram_opword[slot] = dsp->cur_inst;
         }
         if (op == NULL) {
             emu_undefined(dsp);         /* flags the fault */
@@ -661,7 +707,13 @@ void dsp56k_execute_instruction(dsp_core_t* dsp)
     dsp_postexecute_update_pc(dsp);
 
     /* Process Interrupts */
-    dsp_postexecute_interrupts(dsp);
+    /* port: skip the call when it would do nothing (no REP, no interrupt
+     * in its pipeline, none pending): the common case on every step. */
+    if (!dsp->loop_rep &&
+        (dsp->interrupt_state == DSP_INTERRUPT_DISABLED ||
+         dsp->interrupt_counter != 0)) {
+        dsp_postexecute_interrupts(dsp);
+    }
 
 
     dsp->num_inst += dsp->instr_cycle;
@@ -680,20 +732,41 @@ void dsp56k_execute_instruction(dsp_core_t* dsp)
 #endif
 }
 
+void dsp56k_run_budget(dsp_core_t* dsp, int *budget)
+{
+    int left = *budget;
+
+    while (left > 0) {
+        dsp56k_execute_step(dsp);
+        left -= dsp->instr_cycle;
+        dsp->cycle_count += dsp->instr_cycle;
+
+        if (dsp->fault || dsp->is_idle) {
+            /* port: a faulted program is not run on, and the budget left
+             * when the program idles is not carried into the next frame. */
+            left = 0;
+            break;
+        }
+    }
+    *budget = left;
+}
+
 /**********************************
  *  Update the PC
 **********************************/
 
-static void dsp_postexecute_update_pc(dsp_core_t* dsp)
+static DSP_FORCEINLINE void dsp_postexecute_update_pc(dsp_core_t* dsp)
 {
     /* When running a REP, PC must stay on the current instruction */
     if (dsp->loop_rep) {
         /* Is PC on the instruction to repeat ? */
         if (dsp->pc_on_rep==0) {
-            --dsp->registers[DSP_REG_LC];
-            dsp->registers[DSP_REG_LC] &= BITMASK(16);
+            /* port: one store; the old decrement + 16-bit mask was two
+             * overlapping stores and stalled the reload below. */
+            uint32_t lc = (dsp->registers[DSP_REG_LC] - 1) & BITMASK(16);
+            dsp->registers[DSP_REG_LC] = lc;
 
-            if (dsp->registers[DSP_REG_LC] > 0) {
+            if (lc > 0) {
                 dsp->cur_inst_len = 0;   /* Stay on this instruction */
             } else {
                 dsp->loop_rep = 0;
@@ -717,10 +790,10 @@ static void dsp_postexecute_update_pc(dsp_core_t* dsp)
 
         /* Did we execute the last instruction in loop ? */
         if (dsp->pc == dsp->registers[DSP_REG_LA] + 1) {
-            --dsp->registers[DSP_REG_LC];
-            dsp->registers[DSP_REG_LC] &= BITMASK(16);
+            uint32_t lc = (dsp->registers[DSP_REG_LC] - 1) & BITMASK(16);
+            dsp->registers[DSP_REG_LC] = lc;
 
-            if (dsp->registers[DSP_REG_LC] == 0) {
+            if (lc == 0) {
                 /* end of loop */
                 uint32_t saved_pc, saved_sr;
 
@@ -1235,15 +1308,17 @@ static uint16_t dsp_add56(uint32_t *source, uint32_t *dest)
     flg_d = (dest[0]>>7) & 1;
 
     /* Add source to dest: D = D+S */
-    dest[2] += source[2];
-    dest[1] += source[1]+((dest[2]>>24) & 1);
-    dest[0] += source[0]+((dest[1]>>24) & 1);
+    /* port: in locals, one store each. Masking dest[] in place compiled to
+     * partial (byte) stores, and the reload that followed stalled. */
+    uint32_t d2 = dest[2] + source[2];
+    uint32_t d1 = dest[1] + source[1] + ((d2>>24) & 1);
+    uint32_t d0 = dest[0] + source[0] + ((d1>>24) & 1);
 
-    carry = (dest[0]>>8) & 1;
+    carry = (d0>>8) & 1;
 
-    dest[2] &= BITMASK(24);
-    dest[1] &= BITMASK(24);
-    dest[0] &= BITMASK(8);
+    dest[2] = d2 & BITMASK(24);
+    dest[1] = d1 & BITMASK(24);
+    dest[0] = d0 & BITMASK(8);
 
     flg_r = (dest[0]>>7) & 1;
 
@@ -1260,15 +1335,16 @@ static uint16_t dsp_sub56(uint32_t *source, uint32_t *dest)
     dest_save = dest[0];
 
     /* Subtract source from dest: D = D-S */
-    dest[2] -= source[2];
-    dest[1] -= source[1]+((dest[2]>>24) & 1);
-    dest[0] -= source[0]+((dest[1]>>24) & 1);
+    /* port: in locals, see dsp_add56. */
+    uint32_t d2 = dest[2] - source[2];
+    uint32_t d1 = dest[1] - (source[1] + ((d2>>24) & 1));
+    uint32_t d0 = dest[0] - (source[0] + ((d1>>24) & 1));
 
-    carry = (dest[0]>>8) & 1;
+    carry = (d0>>8) & 1;
 
-    dest[2] &= BITMASK(24);
-    dest[1] &= BITMASK(24);
-    dest[0] &= BITMASK(8);
+    dest[2] = d2 & BITMASK(24);
+    dest[1] = d1 & BITMASK(24);
+    dest[0] = d0 & BITMASK(8);
 
     flg_s = (source[0]>>7) & 1;
     flg_d = (dest_save>>7) & 1;
@@ -1282,9 +1358,11 @@ static uint16_t dsp_sub56(uint32_t *source, uint32_t *dest)
 
 static void dsp_mul56(uint32_t source1, uint32_t source2, uint32_t *dest, uint8_t signe)
 {
-    uint32_t part[4], zerodest[3], value;
+    /* port: one 64-bit multiply. Same result as xemu's 12-bit partial
+     * products + asl56(1) + sub56 from zero: |S1|*|S2| fits in 48 bits,
+     * shifted left once, negated modulo 2^56 when the signs differ. */
+    uint64_t p;
 
-    /* Multiply: D = S1*S2 */
     if (source1 & (1<<23)) {
         signe ^= 1;
         source1 = (1<<24) - source1;
@@ -1293,53 +1371,13 @@ static void dsp_mul56(uint32_t source1, uint32_t source2, uint32_t *dest, uint8_
         signe ^= 1;
         source2 = (1<<24) - source2;
     }
-
-    /* bits 0-11 * bits 0-11 */
-    part[0]=(source1 & BITMASK(12))*(source2 & BITMASK(12));
-    /* bits 12-23 * bits 0-11 */
-    part[1]=((source1>>12) & BITMASK(12))*(source2 & BITMASK(12));
-    /* bits 0-11 * bits 12-23 */
-    part[2]=(source1 & BITMASK(12))*((source2>>12)  & BITMASK(12));
-    /* bits 12-23 * bits 12-23 */
-    part[3]=((source1>>12) & BITMASK(12))*((source2>>12) & BITMASK(12));
-
-    /* Calc dest 2 */
-    dest[2] = part[0];
-    dest[2] += (part[1] & BITMASK(12)) << 12;
-    dest[2] += (part[2] & BITMASK(12)) << 12;
-
-    /* Calc dest 1 */
-    dest[1] = (part[1]>>12) & BITMASK(12);
-    dest[1] += (part[2]>>12) & BITMASK(12);
-    dest[1] += part[3];
-
-    /* Calc dest 0 */
-    dest[0] = 0;
-
-    /* Add carries */
-    value = (dest[2]>>24) & BITMASK(8);
-    if (value) {
-        dest[1] += value;
-        dest[2] &= BITMASK(24);
-    }
-    value = (dest[1]>>24) & BITMASK(8);
-    if (value) {
-        dest[0] += value;
-        dest[1] &= BITMASK(24);
-    }
-
-    /* Get rid of extra sign bit */
-    dsp_asl56(dest, 1);
-
+    p = ((uint64_t)(source1 & BITMASK(24)) * (source2 & BITMASK(24))) << 1;
     if (signe) {
-        zerodest[0] = zerodest[1] = zerodest[2] = 0;
-
-        dsp_sub56(dest, zerodest);
-
-        dest[0] = zerodest[0];
-        dest[1] = zerodest[1];
-        dest[2] = zerodest[2];
+        p = (0 - p) & ((UINT64_C(1) << 56) - 1);
     }
+    dest[2] = (uint32_t)(p & BITMASK(24));
+    dest[1] = (uint32_t)((p >> 24) & BITMASK(24));
+    dest[0] = (uint32_t)((p >> 48) & BITMASK(8));
 }
 
 static void dsp_rnd56(dsp_core_t* dsp, uint32_t *dest)

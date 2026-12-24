@@ -45,6 +45,10 @@ static uint32_t s_tot_calls;
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 extern void nv2a_pb_exec_report(void);
 extern int nv2a_pb_exec_stream(uint32_t method, const uint32_t *words, uint32_t count, int noninc);
+#if defined(_WIN32)
+extern uint8_t tt_same_ok[0x800];
+extern uint32_t tt_mlast[0x800];
+#endif
 extern void nv2a_pb_exec_walk_begin(void);
 static int s_exec_enabled = -1;
 static int s_scan_enabled = -1;
@@ -649,6 +653,11 @@ static void pb_segment_params_body(const uint32_t *data, uint32_t count,
         if (s_exec_enabled) {
             for (uint32_t i = 0; i < count; ++i, method += step) {
                 pb_ack_tick();
+#if defined(_WIN32)
+                /* RECOMP_FIX_PB_SAME_VALUE (gpu_tt/kernel/nv2a_pb_exec.c) */
+                if (!subch && tt_same_ok[(method >> 2) & 0x7FFu] &&
+                    tt_mlast[(method >> 2) & 0x7FFu] == data[i]) continue;
+#endif
                 nv2a_pb_exec_method(subch, method, data[i]);
             }
         }
@@ -679,7 +688,10 @@ static unsigned s_pk_n[2056], s_pk_w[2056], s_pk_all, s_pk_words;
 static void pb_segment_params(const uint32_t *data, uint32_t count,
                               uint32_t subch, uint32_t method, int noninc)
 {
-    if (s_pk_on < 0) { const char *e = getenv("RECOMP_PERFRT"); s_pk_on = e && *e && *e != '0'; }
+    if (s_pk_on < 0) {
+        const char *e = getenv("RECOMP_PERFRT"), *g = getenv("RECOMP_PERFRT_GUIADA");
+        s_pk_on = (e && *e && *e != '0') || (g && *g && *g != '0');
+    }
     if (s_pk_on > 0) {
         s_pk_all++; s_pk_words += count;
         s_pk_rng ^= s_pk_rng << 13; s_pk_rng ^= s_pk_rng >> 17; s_pk_rng ^= s_pk_rng << 5;

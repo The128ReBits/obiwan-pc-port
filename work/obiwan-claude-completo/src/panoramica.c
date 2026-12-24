@@ -63,6 +63,11 @@ void sub_00118540(void);
 static RECOMP_TLS int pan_on = -1, pan_log, pan_cutscene_fill, pan_menu_fix;
 static RECOMP_TLS float pan_r, fov_scale, distance_scale;
 
+/* Development only, while a recording is played back (tas.c). What the camera
+ * counts as visible also decides which characters move, so a game recorded at
+ * 4:3 drifts on a wide picture. RECOMP_TAS_VISTA=1 widens only what is drawn. */
+static RECOMP_TLS int pan_view;
+
 static float camera_scale(const char *name, unsigned min, unsigned max)
 {
     const char *value = getenv(name);
@@ -88,6 +93,7 @@ static void pan_init(void)
     fov_scale = camera_scale("RECOMP_FOV_PERCENT", 60, 150);
     distance_scale = camera_scale("RECOMP_DRAW_DISTANCE_PERCENT", 50, 200);
     pan_menu_fix = xbox_RecompFix("MENU_CAMERA");
+    if (getenv("RECOMP_TAS_REPRODUCIR") && (f = getenv("RECOMP_TAS_VISTA")) != NULL) pan_view = !strcmp(f, "1");
 }
 
 /* Claude completo-9 (2026-12-07), issue #9 (the menu and the LucasArts logo
@@ -141,7 +147,7 @@ void sub_0002F7A0(void)
                 (unsigned)cam, (unsigned)MEM32(g_esp), (double)h, (double)MEMF(g_esp + 8), (double)k, (double)pan_r);
     obiwan_fov_orig();
     if ((pan_on || fov_scale != 1.0f) && pan_ok(h, k)) {
-        float horizontal_scale = fov_scale * (pan_on ? pan_r : 1.0f);
+        float horizontal_scale = fov_scale * (pan_on && !pan_view ? pan_r : 1.0f);
         MEMF(cam + 0x3C) /= horizontal_scale;
         MEMF(cam + 0x44) /= horizontal_scale;
     }

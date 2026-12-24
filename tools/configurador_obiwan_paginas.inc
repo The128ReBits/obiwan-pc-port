@@ -723,7 +723,9 @@ static void pagina_graficos(void)
     fila(AJ("Graphics", "preset"));
     nota(T(T_PROFILE_LEVELS), C_GRIS);
     seccion(T(T_SEC_CALIDAD));
-    filas_de(AJP_GRAFICOS, es_ajuste_de_perfil);
+    filas_de(AJP_GRAFICOS, es_ajuste_de_calidad);
+    seccion(T(T_SEC_LUZ));
+    filas_de(AJP_GRAFICOS, es_ajuste_de_luz);
     seccion(T(T_SEC_IMAGEN));
     filas_de(AJP_GRAFICOS, es_ajuste_de_imagen);
 }

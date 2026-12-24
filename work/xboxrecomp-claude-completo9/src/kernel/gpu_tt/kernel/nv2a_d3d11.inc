@@ -3445,21 +3445,246 @@ static uint32_t gpu_vertex_slot(uint32_t index, uint32_t *nverts)
     return (*nverts)++;
 }
 
+static void gpu_xform_store(uint32_t k, int ok, SwVert *v)
+{
+    GVert *g = &g_verts[k];
+    if (!ok) { g_vok[k] = 0; memset(g, 0, sizeof *g); return; }
+    if (v->p[3] == 0.0f) v->p[3] = 1e-30f;
+    else if (isinf(v->p[3]) && v->p[3] > 0.0f) v->p[3] = 1.0f;   /* (0.5.5) RHW 0, PR 343 */
+    g_vok[k] = 1;
+    memcpy(g->p, v->p, 16);
+    memcpy(g->d0, &v->a[SA_D0], 16);
+    memcpy(g->d1, &v->a[SA_D1], 16);
+    g->fog[0] = v->a[SA_FOG]; g->fog[1] = g->fog[2] = g->fog[3] = 0;
+    memcpy(g->t, &v->a[SA_T0], 64);
+}
+
+/* (Claude, 2026-12-21) RECOMP_FIX_FF_FAST_XFORM, on unless =0. The slow
+ * scenes (L03_8a and L05_7, about 600 fixed-function draws a frame)
+ * spend most of the render thread here: sw3d_transform asked, for each
+ * vertex, which of its nine inputs exist, which fetch plan serves each one
+ * and through which decoder, and which stages generate coordinates or have
+ * a texture matrix -- the same answers for the whole draw. ffx_prepare asks
+ * once per draw (on the caller, before the workers) and ffx_transform does
+ * sw3d_transform_loaded's fixed-function work with those answers: the same
+ * float operations in the same order, so the vertices are identical to the
+ * bit (perf_offline --ff N --digest checks the image, --selftest-ffx each
+ * vertex on random state). Offline bench, 600 fixed-function draws a frame
+ * in the L03_8a mix: transform 5.0 -> 3.3 ms, walk 9.6 -> 7.9 ms a frame.
+ * Anything else -- a vertex
+ * program, inline arrays, a present input without a validated fetch plan,
+ * RECOMP_FF_FULL_FETCH, an index outside the plan's range -- keeps the
+ * generic path. =0: the generic path always, as before. */
+#define FFX_N 9
+typedef struct {
+    const uint8_t *base;
+    const VertexAttr *va;
+    VertexFetchDecode dec;
+    uint32_t stride, bytes, n, kind;   /* kind: 1 float, 2 D3DCOLOR, 0 the plan's decoder */
+    uint32_t attr;
+} FfxIn;
+static struct {
+    int on, snap, rcc, lit, have3, have4, tm[4];
+    int fog;          /* 0 the fog input, 1 specular alpha, 2 radial, 3 planar, 4 abs planar */
+    int eye;          /* the eye position is needed (fog or generated coordinates) */
+    int tg[4];        /* 0 none, 1 linear modes alone (inline), 2 sw3d_texgen */
+    uint32_t tgk[4][4];
+    uint32_t nin;
+    float M[16], mv[16], fogpl[4], tgpl[4][4][4], T[4][16];
+    FfxIn in[FFX_N];
+} g_ffx;
+static int g_ffx_fix = -1, g_ffx_rcc = -1;
+static unsigned g_ffx_draws, g_ffx_generic;   /* RECOMP_PERFRT counts */
+
+static void ffx_prepare(void)
+{
+    static const uint8_t ins[FFX_N] = { 0, 2, 3, 4, 5, 9, 10, 11, 12 };
+    static int full = -1;
+    uint32_t k;
+    g_ffx.on = 0;
+    if (g_ffx_fix < 0) g_ffx_fix = xbox_RecompFix("FF_FAST_XFORM");
+    if (!g_ffx_fix || s_3d.mode == 2) return;
+    if (full < 0) full = getenv("RECOMP_FF_FULL_FETCH") != NULL;
+    if (g_ffx_rcc < 0) g_ffx_rcc = xbox_RecompFix("FF_RCC");
+    if (full || !s_fetch_active || s_gpu.inline_active) { g_ffx_generic++; return; }
+    if (s_fix_texgen < 0) sw3d_texgen_init();
+    g_ffx.nin = 0;
+    for (k = 0; k < FFX_N; k++) {
+        uint32_t a = ins[k];
+        const VertexAttr *at = &s_gpu.attr[a];
+        const VertexFetchPlan *d = &s_fetch_plan[a];
+        FfxIn *f;
+        if (!at->size || !at->stride) continue;          /* the defaults alone */
+        if (!d->valid) { g_ffx_generic++; return; }      /* per-vertex bounds checks */
+        f = &g_ffx.in[g_ffx.nin++];
+        f->attr = a;
+        f->base = d->base;
+        f->va = &d->attr;
+        f->dec = d->decode;
+        f->stride = d->attr.stride;
+        f->bytes = d->bytes;
+        f->n = d->attr.size < 4 ? d->attr.size : 4;
+        f->kind = d->attr.type == 2 ? 1 : d->attr.type == 0 ? 2 : 0;
+    }
+    g_ffx.snap = s_snapshot_reading;
+    g_ffx.rcc = g_ffx_rcc;
+    g_ffx.lit = s_ffr[0x0314 / 4] && s_gpu.attr[2].size && s_gpu.attr[2].stride;
+    g_ffx.have3 = s_gpu.attr[3].size != 0;
+    g_ffx.have4 = s_gpu.attr[4].size != 0;
+    /* Copies of the matrices and planes (memcpy: the same bits). */
+    memcpy(g_ffx.M, s_3d.composite, sizeof g_ffx.M);
+    memcpy(g_ffx.mv, &s_ffr[0x0480 / 4], sizeof g_ffx.mv);
+    g_ffx.eye = 0;
+    for (k = 0; k < 4; k++) {
+        uint32_t j, lin = 1, any = 0;
+        for (j = 0; j < 4; j++) {
+            uint32_t g = s_ffr[(0x03C0 + 0x10 * k) / 4 + j];
+            g_ffx.tgk[k][j] = g;
+            any |= g;
+            if (g && g != 0x2400 && g != 0x2401) lin = 0;
+            memcpy(g_ffx.tgpl[k][j], &s_ffr[(0x0840 + 0x40 * k + 0x10 * j) / 4], sizeof g_ffx.tgpl[k][j]);
+        }
+        g_ffx.tg[k] = !s_fix_texgen || !any ? 0 : lin ? 1 : 2;
+        if (g_ffx.tg[k]) g_ffx.eye = 1;
+        g_ffx.tm[k] = s_ffr[0x0420 / 4 + k] != 0;
+        if (g_ffx.tm[k]) memcpy(g_ffx.T[k], &s_ffr[(0x06C0 + 0x40 * k) / 4], sizeof g_ffx.T[k]);
+    }
+    /* sw3d_ff_fog_dist's choice, and its one [FOGGEN] line */
+    if (s_fix_foggen < 0) s_fix_foggen = xbox_RecompFix("FF_FOGGEN");
+    g_ffx.fog = 0;
+    if (s_fix_foggen && s_3d.fog_enable) {
+        uint32_t gm = s_ffr[0x02A0 / 4];
+        if (!s_foggen_said && InterlockedExchange(&s_foggen_said, 1) == 0)
+            fprintf(stderr, "[FOGGEN] first fogged FF draw: gen mode %u, fog mode 0x%X\n",
+                    (unsigned)gm, (unsigned)s_ffr[0x029C / 4]);
+        g_ffx.fog = gm == 0 ? 1 : gm == 1 ? 2 : gm == 2 ? 3 : gm == 3 ? 4 : 0;
+        if (g_ffx.fog >= 2) g_ffx.eye = 1;
+        memcpy(g_ffx.fogpl, &s_ffr[0x09D0 / 4], sizeof g_ffx.fogpl);
+    }
+    g_ffx.on = 1;
+    g_ffx_draws++;
+}
+
+/* sw3d_transform + sw3d_transform_loaded (fixed function) for one vertex. */
+static int ffx_transform(uint32_t index, SwVert *v)
+{
+    static const uint8_t ins[FFX_N] = { 0, 2, 3, 4, 5, 9, 10, 11, 12 };
+    float in[16][4], c[4], w, sx, sy, sz, eye[4];
+    const float *M = g_ffx.M, *P = in[0];
+    uint32_t k, a;
+    int i, lit, have_eye = 0;
+    for (k = 0; k < FFX_N; k++) {
+        float *o = in[ins[k]];
+        o[0] = o[1] = o[2] = 0.0f; o[3] = 1.0f;
+    }
+    for (k = 0; k < g_ffx.nin; k++) {
+        const FfxIn *f = &g_ffx.in[k];
+        const uint8_t *p = f->base + (size_t)((uint64_t)index * f->stride);
+        float *o = in[f->attr];
+        uint32_t snapshot[4];
+        if (g_ffx.snap) p = blockres_snapshot_vertex(p, f->bytes, snapshot);
+        if (f->kind == 1) {
+            uint32_t j;
+            for (j = 0; j < f->n; j++) o[j] = ((const float *)p)[j];
+        } else if (f->kind == 2) {
+            o[0] = (float)p[2] / 255.0f;
+            o[1] = (float)p[1] / 255.0f;
+            o[2] = (float)p[0] / 255.0f;
+            o[3] = (float)p[3] / 255.0f;
+        } else
+            f->dec(f->va, p, o);
+    }
+    for (i = 0; i < 4; i++)
+        c[i] = M[4*i+0]*P[0] + M[4*i+1]*P[1] + M[4*i+2]*P[2] + M[4*i+3]*P[3];
+    w = c[3];
+    if (w == 0.0f) w = 1.0f;
+    if (g_ffx.rcc) {
+        const float r = sw3d_rcc(w);
+        sx = c[0] * r + s_3d.vp_off[0]; sy = c[1] * r + s_3d.vp_off[1]; sz = c[2] * r + s_3d.vp_off[2];
+    } else {
+        sx = c[0] / w + s_3d.vp_off[0]; sy = c[1] / w + s_3d.vp_off[1]; sz = c[2] / w + s_3d.vp_off[2];
+    }
+    lit = g_ffx.lit ? sw3d_lit_color((const float (*)[4])in, &v->a[SA_D0], &v->a[SA_D1]) : 0;
+    if (lit) {}
+    else if (g_ffx.have3) memcpy(&v->a[SA_D0], in[3], 4 * sizeof(float));
+    else v->a[SA_D0] = v->a[SA_D0 + 1] = v->a[SA_D0 + 2] = v->a[SA_D0 + 3] = 1.0f;
+    if (lit != 2) {
+        memcpy(&v->a[SA_D1], in[4], 4 * sizeof(float));
+        if (!g_ffx.have4) v->a[SA_D1] = v->a[SA_D1 + 1] = v->a[SA_D1 + 2] = v->a[SA_D1 + 3] = 0.0f;
+    }
+    /* The eye position as sw3d_texgen and sw3d_ff_fog_dist both compute it. */
+    if (g_ffx.eye) {
+        const float *mv = g_ffx.mv;
+        for (i = 0; i < 4; i++) eye[i] = mv[4*i] * P[0] + mv[4*i+1] * P[1] + mv[4*i+2] * P[2] + mv[4*i+3] * P[3];
+        have_eye = 1;
+    }
+    switch (g_ffx.fog) {
+    case 0: v->a[SA_FOG] = in[5][0]; break;
+    case 1: {
+        float s = v->a[SA_D1 + 3];
+        v->a[SA_FOG] = s < 0.0f ? 0.0f : (s > 1.0f ? 1.0f : s);
+        break;
+    }
+    default: {
+        float e[3];
+        e[0] = eye[0]; e[1] = eye[1]; e[2] = eye[2];
+        if (eye[3] != 0.0f && eye[3] != 1.0f) { e[0] /= eye[3]; e[1] /= eye[3]; e[2] /= eye[3]; }
+        if (g_ffx.fog == 2) v->a[SA_FOG] = sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+        else {
+            const float *pl = g_ffx.fogpl;
+            float d = pl[0] * e[0] + pl[1] * e[1] + pl[2] * e[2] + pl[3];
+            v->a[SA_FOG] = g_ffx.fog == 4 ? fabsf(d) : d;
+        }
+    }
+    }
+    for (a = 0; a < 4; a++) {
+        if (g_ffx.tg[a] == 1) {        /* EYE_LINEAR / OBJECT_LINEAR, sw3d_texgen's sums */
+            float *tc = in[9 + a];
+            uint32_t j;
+            for (j = 0; j < 4; j++) {
+                const float *pl = g_ffx.tgpl[a][j];
+                if (g_ffx.tgk[a][j] == 0x2400) tc[j] = pl[0] * eye[0] + pl[1] * eye[1] + pl[2] * eye[2] + pl[3] * eye[3];
+                else if (g_ffx.tgk[a][j] == 0x2401) tc[j] = pl[0] * P[0] + pl[1] * P[1] + pl[2] * P[2] + pl[3] * P[3];
+            }
+        } else if (g_ffx.tg[a]) {
+            float tg[4];
+            memcpy(tg, in[9 + a], sizeof tg);
+            sw3d_texgen(a, (const float (*)[4])in, eye, &have_eye, tg);
+            memcpy(in[9 + a], tg, sizeof tg);
+        }
+        if (g_ffx.tm[a]) {
+            const float *T = g_ffx.T[a], *t = in[9 + a];
+            int r;
+            for (r = 0; r < 4; r++)
+                v->a[SA_T0 + 4 * a + r] = T[4*r] * t[0] + T[4*r+1] * t[1] + T[4*r+2] * t[2] + T[4*r+3] * t[3];
+        } else
+            memcpy(&v->a[SA_T0 + 4 * a], in[9 + a], 4 * sizeof(float));
+    }
+    for (a = 0; a < 8; a++) {
+        if (v->a[a] < 0.0f) v->a[a] = 0.0f;
+        if (v->a[a] > 1.0f) v->a[a] = 1.0f;
+    }
+    if (!isfinite(w) || !isfinite(sx) || !isfinite(sy)) return 0;
+    v->p[0] = sx * w; v->p[1] = sy * w; v->p[2] = sz * w; v->p[3] = w;
+    return 1;
+}
+
 static void gpu_xform_range(uint32_t lo, uint32_t hi)
 {
     uint32_t k;
+    if (g_ffx.on) {
+        for (k = lo; k < hi; k++) {
+            SwVert v;
+            uint32_t index = g_vidx[k];
+            int ok = index >= s_fetch_min && index <= s_fetch_max
+                ? ffx_transform(index, &v) : sw3d_transform(index, &v);
+            gpu_xform_store(k, ok, &v);
+        }
+        return;
+    }
     for (k = lo; k < hi; k++) {
         SwVert v;
-        GVert *g = &g_verts[k];
-        if (!sw3d_transform(g_vidx[k], &v)) { g_vok[k] = 0; memset(g, 0, sizeof *g); continue; }
-        if (v.p[3] == 0.0f) v.p[3] = 1e-30f;
-        else if (isinf(v.p[3]) && v.p[3] > 0.0f) v.p[3] = 1.0f;   /* (0.5.5) RHW 0, PR 343 */
-        g_vok[k] = 1;
-        memcpy(g->p, v.p, 16);
-        memcpy(g->d0, &v.a[SA_D0], 16);
-        memcpy(g->d1, &v.a[SA_D1], 16);
-        g->fog[0] = v.a[SA_FOG]; g->fog[1] = g->fog[2] = g->fog[3] = 0;
-        memcpy(g->t, &v.a[SA_T0], 64);
+        gpu_xform_store(k, sw3d_transform(g_vidx[k], &v), &v);
     }
 }
 
@@ -3589,10 +3814,22 @@ static int gpu_transform_all(uint32_t nverts)
     }
     s_3d.verts += nverts;
     if (s_fix_texgen < 0) sw3d_texgen_init();   /* (Claude completo-5) here, before the workers */
+    ffx_prepare();
     if (g_vx_n < 0) gpu_vx_init();
     /* Serial when small, or when the program writes constants (the
-     * vertices would then depend on each other's order). */
-    if (g_vx_n <= 0 || nverts < 2 * VX_CHUNK || (s_3d.mode == 2 && (s_vp_slow || s_vpd_cwrite))) {
+     * vertices would then depend on each other's order).
+     * (Claude, 2026-12-21) RECOMP_FIX_FF_PAR_MIN: a fixed-function draw on
+     * the fast transform above (about 50 ns a vertex) stays serial below 512
+     * vertices instead of 128. Waking the workers for a 400-vertex draw cost
+     * more than it saved, and between scattered jobs the workers spin beside
+     * the render thread (the round C log: the "vertices" threads at about
+     * 350 % CPU in L03_8a). Offline bench, 600 fixed-function draws a frame
+     * in the L03_8a mix: walk 7.8 -> 6.0 ms a frame; draws of 600 vertices
+     * and up are still shared. Each vertex is computed alone, so the result
+     * is the same either way. RECOMP_FIX_FF_PAR_MIN=0: the old threshold. */
+    static int ff_par = -1;
+    if (ff_par < 0) ff_par = xbox_RecompFix("FF_PAR_MIN");
+    if (g_vx_n <= 0 || nverts < (g_ffx.on && ff_par ? 8u * VX_CHUNK : 2u * VX_CHUNK) || (s_3d.mode == 2 && (s_vp_slow || s_vpd_cwrite))) {
         gpu_xform_range(0, nverts);
         if (g_pt_on > 0) {
             unsigned long long d = __rdtsc() - transform_started;
@@ -3973,7 +4210,7 @@ static void pt_why_report(FILE *f)
             g_ptj_n[PTJ_ABSENT], g_ptj_n[PTJ_POOLED], g_ptj_n[PTJ_ACTION], g_ptj_n[PTJ_STATE], g_ptj_n[PTJ_CONST], g_ptj_n[PTJ_ICAP], g_ptj_n[PTJ_VCAP],
             g_pto_n[PTO_MODE], g_pto_n[PTO_RAW_OFF], g_pto_n[PTO_DBG], g_pto_n[PTO_HUD], g_pto_n[PTO_CPU_RANGE], g_pto_n[PTO_NO_HV], g_pto_n[PTO_RAW_REJECT],
             buf[0] ? buf : " -");
-    if (g_pto_n[PTO_RAW_REJECT]) {
+    if (g_pto_n[PTO_RAW_REJECT] || g_rff_n[RFF_REJECT]) {
         char fb[256];
         int fa = 0;
         fb[0] = 0;
@@ -4004,12 +4241,24 @@ static void pt_why_report(FILE *f)
     }
     if (g_tf_calls) {
         fprintf(f, "  [PORTPERF-XFORM] calls %u verts %u (lit %u); serial calls %u verts %u = %.0f%% of the transform time,"
-                   " %.0f ticks/vertex; sizes <8 %u <32 %u <128 %u more %u\n",
+                   " %.0f ticks/vertex; sizes <8 %u <32 %u <128 %u more %u; fast FF draws %u, generic %u\n",
                 g_tf_calls, g_tf_verts, g_tf_lit, g_tf_scalls, g_tf_sverts,
                 g_tf_ticks ? 100.0 * g_tf_sticks / g_tf_ticks : 0.0, g_tf_sverts ? (double)g_tf_sticks / g_tf_sverts : 0.0,
-                g_tf_size[0], g_tf_size[1], g_tf_size[2], g_tf_size[3]);
+                g_tf_size[0], g_tf_size[1], g_tf_size[2], g_tf_size[3], g_ffx_draws, g_ffx_generic);
+        g_ffx_draws = g_ffx_generic = 0;
         g_tf_calls = g_tf_verts = g_tf_scalls = g_tf_sverts = g_tf_lit = 0;
         memset(g_tf_size, 0, sizeof g_tf_size); g_tf_ticks = g_tf_sticks = 0;
+    }
+    {   /* fixed-function draws: read by the card (RAW_FF), or why not */
+        unsigned k, t = 0;
+        for (k = 0; k < RFF_N; k++) t += g_rff_n[k];
+        if (t)
+            fprintf(f, "  [PORTPERF-RAWFF] done %u (constants %u); cpu: off %u mode %u lit %u skin %u texgen %u hook %u hud %u"
+                       " pending %u failed %u resource %u reject %u; cpu with depth EQUAL %u; shaders %ld\n",
+                    g_rff_n[RFF_DONE], g_rff_uploads, g_rff_n[RFF_OFF], g_rff_n[RFF_MODE], g_rff_n[RFF_LIT], g_rff_n[RFF_SKIN],
+                    g_rff_n[RFF_TEXGEN], g_rff_n[RFF_HOOK], g_rff_n[RFF_HUD], g_rff_n[RFF_PENDING], g_rff_n[RFF_FAILED],
+                    g_rff_n[RFF_RESOURCE], g_rff_n[RFF_REJECT], g_rff_equal, (long)g_ff_n);
+        memset(g_rff_n, 0, sizeof g_rff_n); g_rff_uploads = g_rff_equal = 0;
     }
     if (g_rrp_draws) {
         static unsigned last_d, last_v;
@@ -4556,6 +4805,7 @@ static int gpu_batch_raw(HwVp *hv)
     uint32_t sig[16], nvert, vbytes, nidx = 0, packed_inputs = 0;
     const uint8_t *src;
     int absent = 0, pooled;
+    const uint32_t skip = hv->skip;   /* inputs its shader never reads */
     ID3D11InputLayout *il;
     g_prr_why = PRR_OTHER;
     if (!hv->nin || !hv->blob || n < 3) RAW_REJ(PRR_NIN);
@@ -4563,7 +4813,7 @@ static int gpu_batch_raw(HwVp *hv)
     /* the inputs: one stream (the title's interleaved vertex), plus the constant one */
     for (i = 0; i < hv->nin; i++) {
         const VertexAttr *a = &s_gpu.attr[hv->inreg[i]];
-        if (!a->size || !a->stride) { absent = 1; continue; }
+        if (!a->size || !a->stride || (skip >> i & 1)) { absent = 1; continue; }
         if (!stride) stride = a->stride; else if (a->stride != stride) RAW_REJ(PRR_STRIDE_MIX);
         if (s_gpu.inline_active ? 0 : !a->offset) RAW_REJ(PRR_NO_OFFSET);
         if (a->offset < lo) lo = a->offset;
@@ -4576,7 +4826,7 @@ static int gpu_batch_raw(HwVp *hv)
             if (s_gpu.inline_active) g_prr_sinl++;
             for (i = 0; i < hv->nin; i++) {
                 const VertexAttr *a = &s_gpu.attr[hv->inreg[i]];
-                if (!a->size || !a->stride) continue;
+                if (!a->size || !a->stride || (skip >> i & 1)) continue;
                 g_prr_sfmt[a->type & 7][a->size & 15]++;
                 g_prr_soff[(a->offset - lo) & 3]++;
             }
@@ -4593,7 +4843,7 @@ static int gpu_batch_raw(HwVp *hv)
         DXGI_FORMAT f; uint32_t b, db, o, j; uint8_t pad = 0;
         regs[i] = (uint8_t)hv->inreg[i];
         fi[i] = 0;
-        if (!a->size || !a->stride) { sig[i] = (1u << 31) | DXGI_FORMAT_R32G32B32A32_FLOAT; continue; }
+        if (!a->size || !a->stride || (skip >> i & 1)) { sig[i] = (1u << 31) | DXGI_FORMAT_R32G32B32A32_FLOAT; continue; }
         if (raw_format(a, &f, &b)) db = b;
         else if (raw_repack_on() && raw_format3(a, &f, &b, &db, &pad)) repack = 1;
         else {
@@ -4662,7 +4912,7 @@ static int gpu_batch_raw(HwVp *hv)
     if (packed_inputs) {
         static int packed_on = -1;
         if (packed_on < 0) packed_on = xbox_RecompFix("RAW_CMP");
-        if (!packed_on) RAW_REJ(PRR_CMP);
+        if (!packed_on || hv->ff) RAW_REJ(PRR_CMP);
         hv = hwvp_lookup(packed_inputs);
         if (!hv) RAW_REJ(PRR_CMP);
     }
@@ -4723,7 +4973,12 @@ static int gpu_batch_raw(HwVp *hv)
                 il = raw_layout(hv, sig);
                 if (!il) return 0;
             }
-            if (!pooled) {   PT_T0(pt_c0); gpu_vp_constants(); PT_ADD(PT_VPC, pt_c0); }
+            if (!pooled) {
+                PT_T0(pt_c0);
+                if (!hv->ff) gpu_vp_constants();
+                else if (!rawff_constants()) return 0;
+                PT_ADD(PT_VPC, pt_c0);
+            }
             if (shadow_hook()) return 1;
             { PT_T0(pt_s0); kept = gpu_stages(); PT_ADD(PT_STAGES, pt_s0); }
             {
@@ -4780,7 +5035,7 @@ static int gpu_batch_raw(HwVp *hv)
     s_gpu.tris_drawn += nidx / 3;
     s_gpu.drawn_offset = s_gpu.color_offset;
     s_3d.verts += nvert;
-    g_hwvp_stat_hw++;
+    if (!hv->ff) g_hwvp_stat_hw++;
     if (packed_inputs) g_hwvp_stat_packed++;
     g_pt_raw_n++;
     return 1;
@@ -5014,6 +5269,54 @@ static int gpu_points(uint32_t *nverts_out)
     return nv != 0;
 }
 
+/* Obi-Wan's HUD also uses the fixed-function screen-space matrix: its basis
+ * and the depth state, checked before touching any 2D vertices. */
+static int gpu_ff_screen_space(int need_depth)
+{
+    const float *m = s_3d.composite;
+    return s_3d.mode == 0 && !need_depth && !s_ffr[0x0314 / 4] &&
+           m[0] == 1.0f && m[5] == 1.0f && m[1] == 0.0f && m[2] == 0.0f && m[4] == 0.0f && m[6] == 0.0f &&
+           m[12] == 0.0f && m[13] == 0.0f && m[14] == 0.0f && m[15] == 1.0f;
+}
+
+#include "nv2a_d3d11_light.inc" /* (Claude completo-9, 2026-12-22) optional lighting */
+
+/* (Claude completo-9, 2026-12-21) RECOMP_FIX_RAW_FF: fixed-function draws by
+ * the route of the vertex programs. The card reads the title's own vertices
+ * with a generated shader (rawff_lookup) and equal neighbours are joined,
+ * instead of fetching, transforming and re-uploading each vertex here
+ * (~13 us a draw in mission 19, ~2 us by this route). What it does not
+ * cover -- lit draws, skinning, normal/reflection/sphere texgen, the widened
+ * HUD, the test hooks -- keeps the CPU path. =0: every one of them does.
+ * Returns 1 when the draw is done. */
+static int rawff_wanted(void)
+{
+    if (g_rff_on < 0) g_rff_on = xbox_RecompFix("RAW_FF");
+    return g_rff_on;
+}
+static int gpu_batch_rawff(int need_depth)
+{
+    static int hud = -1, hook = -1;
+    int why = RFF_DONE;
+    HwVp *hv = NULL;
+    uint32_t va0 = s_gpu.attr[0].offset | 0x80000000u;
+    if (hud < 0) hud = getenv("RECOMP_HUD_STRETCH") == NULL;
+    if (hook < 0) hook = getenv("RECOMP_BIGTRI") || getenv("RECOMP_GPU_MARK") || getenv("RECOMP_GPU_NULL") ||
+                         getenv("RECOMP_REPLAY") || getenv("RECOMP_GPU_SPLIT_VI") || gpu_cached_option(10) || gpu_overlay_trace();
+    if (!rawff_wanted()) why = RFF_OFF;
+    else if (s_3d.mode != 0) why = RFF_MODE;
+    else if (hook || (xbox_gpu_cpu_hi && va0 >= xbox_gpu_cpu_lo && va0 < xbox_gpu_cpu_hi)) why = RFF_HOOK;
+    else if (hud && gpu_ff_screen_space(need_depth) && gpu_wide_hud()) why = RFF_HUD;
+    else hv = rawff_lookup(&why);
+    if (hv) {
+        if (gpu_batch_raw(hv)) { if (g_pt_on > 0) g_rff_n[RFF_DONE]++; return 1; }
+        why = RFF_REJECT;
+        if (g_pt_on > 0) g_prr_n[g_prr_why < PRR_N ? g_prr_why : PRR_OTHER]++;
+    }
+    if (g_pt_on > 0) { g_rff_n[why]++; if (s_3d.depth_test && (s_3d.depth_func & 0xF) == 2) g_rff_equal++; }
+    return 0;
+}
+
 static void gpu_batch(void)
 {
     uint32_t i, n = s_gpu.idx_count, nverts = 0;
@@ -5046,6 +5349,15 @@ static void gpu_batch(void)
                     s_3d.shader_prog, r0[1], r0[0], r0[2] & 0xFFFF, r1[1], r1[0], s_gpu.blend_enable, s_gpu.blend_sfactor & 0xFFF,
                     s_gpu.blend_dfactor & 0xFFF, s_3d.blend_eq, s_3d.depth_test, s_3d.depth_func & 0xF, s_3d.depth_mask, s_3d.stencil_test, s_3d.alpha_test,
                     s_3d.color_mask, s_3d.fog_enable);
+            if (n <= 64) {   /* (2026-12-22) a small draw's corners: index, position, first texture */
+                fprintf(stderr, "  [FVERT]");
+                for (i = 0; i < n; i++) {
+                    float p[4], t[4];
+                    fetch_attr(&s_gpu.attr[0], s_gpu.idx[i], p); fetch_attr(&s_gpu.attr[9], s_gpu.idx[i], t);
+                    fprintf(stderr, " %u(%.6g %.6g %.6g|%.4g %.4g)", s_gpu.idx[i], p[0], p[1], p[2], t[0], t[1]);
+                }
+                fprintf(stderr, "\n");
+            }
             /* 2026-11-29 (Codex completo-9): identify fog, cutouts and geometry in the captured frame. */
             {
                 static int s_fix_state_diag = -1;
@@ -5089,7 +5401,8 @@ static void gpu_batch(void)
         }
         if (lo >= 0 && (int)fb >= lo && (int)fb <= hi) return;
     }
-    if (g_mb.on && gpu_mb_state_compatible(s_last_chg, g_mb.pooled) && s_3d.mode == 2) {
+    if (g_mb.on && gpu_mb_state_compatible(s_last_chg, g_mb.pooled) &&
+        (s_3d.mode == 2 || (s_3d.mode == 0 && rawff_wanted()))) {
         g_mb_skip_targets = 1;   /* this draw may join without rebinding targets */
     }
     else {
@@ -5097,6 +5410,8 @@ static void gpu_batch(void)
         PTF_WHY(PTF_DRAW);
         gpu_mb_flush();
         if (!gpu_bind_targets(need_depth)) return;
+        /* (Claude completo-9, 2026-12-22) optional lighting, see nv2a_d3d11_light.inc */
+        if (light_draw(need_depth) && !gpu_bind_targets(need_depth)) return;
         if (!gpu_set_raster()) return;
         PT_ADD(PT_TARGETS, pt_tg0);
     }
@@ -5116,7 +5431,8 @@ static void gpu_batch(void)
                 if (g_pt_on > 0) g_prr_n[g_prr_why < PRR_N ? g_prr_why : PRR_OTHER]++;
             } else PTO_COUNT(cpu_range ? PTO_CPU_RANGE : PTO_NO_HV);
         } else PTO_COUNT(dbg || nul ? PTO_DBG : PTO_HUD);
-    } else PTO_COUNT(s_3d.mode != 2 ? PTO_MODE : PTO_RAW_OFF);
+    } else if (s_3d.mode != 2 && raw_enabled() && gpu_batch_rawff(need_depth)) return;
+    else PTO_COUNT(s_3d.mode != 2 ? PTO_MODE : PTO_RAW_OFF);
     if (g_mb.on || g_mb_skip_targets) {   /* (not one for the gathered draws after all) */
         int st = g_mb_skip_targets;
         PTF_WHY(PTF_DRAW);
@@ -5139,15 +5455,7 @@ static void gpu_batch(void)
     g_pt_old_n++;
     if (!g_nidx) return;
     if (s_3d.mode == 2 && s_vpd_len > 3) g_frame_3d = 1;
-    /* Obi-Wan's HUD also uses the fixed-function screen-space matrix.
-     * Check its basis and the depth state before touching any 2D vertices. */
-    if (((s_3d.mode == 2 && s_vpd_len <= 3) ||
-         (s_3d.mode == 0 && !need_depth && !s_ffr[0x0314 / 4] &&
-          s_3d.composite[0] == 1.0f && s_3d.composite[5] == 1.0f &&
-          s_3d.composite[1] == 0.0f && s_3d.composite[2] == 0.0f &&
-          s_3d.composite[4] == 0.0f && s_3d.composite[6] == 0.0f &&
-          s_3d.composite[12] == 0.0f && s_3d.composite[13] == 0.0f &&
-          s_3d.composite[14] == 0.0f && s_3d.composite[15] == 1.0f)) && gpu_wide_hud()) {
+    if (((s_3d.mode == 2 && s_vpd_len <= 3) || gpu_ff_screen_space(need_depth)) && gpu_wide_hud()) {
         static int hud = -1;
         if (hud < 0) hud = getenv("RECOMP_HUD_STRETCH") == NULL;
         if (hud) {
@@ -6121,6 +6429,7 @@ static void gpu_present(uint32_t base, uint32_t pitch, GSurf *view)
         stage_probe_surface(probe, STAGE_BEFORE_SYNC, s);
     }
     gsurf_sync_from_mem(s);
+    light_present(s);
     gsurf_resolve(s);   /* (MSAA: the picture from its samples) */
     if (probe) stage_probe_surface(probe, STAGE_AFTER_RESOLVE, s);
     gpu_zprobe(s);

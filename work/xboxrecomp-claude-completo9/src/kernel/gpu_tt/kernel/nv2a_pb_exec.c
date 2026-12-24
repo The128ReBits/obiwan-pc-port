@@ -3248,6 +3248,52 @@ void nv2a_pb_exec_consts(const uint32_t *w, uint32_t n) { PT_T0(t0); nv2a_pb_exe
 /* Set by the first method through tt_pb_exec_method (its one-time setup);
  * tt_pb_exec_regs waits for it. */
 static int s_tt_exec_inited;
+/* (Claude completo-9, 2026-12-22) RECOMP_FIX_PB_SAME_VALUE. On a real frame of
+ * the first mission the title sends tens of thousands of single orders, most of
+ * them a register written with the value it already holds, and each went
+ * through both executors' tests to store that same value again. tt_same_ok
+ * says that a method's last write, tt_mlast, went all the way through and
+ * that writing it again changes nothing: the walk then drops the order after
+ * its acknowledgement tick. Only methods whose handler stores its own
+ * parameter where no other method (nor a draw) writes are listed. Left out:
+ * every action, load position, program, constant, index and vertex word;
+ * 0x09D0, 0x0A20, 0x0A50 and 0x0AF0, whose copy in the constant file a constant
+ * load overwrites; the vertex-array and stage 0 texture offsets, resolved
+ * again on each write because the page map may have moved; stage 0's format
+ * and image rectangle, which both set the size (the last one wins); and the
+ * clear rectangle. A capture, a trace or a histogram sees every order. */
+uint8_t tt_same_ok[0x800];
+static uint8_t s_same_pure[0x800];
+static int same_value_pure(uint32_t m)
+{
+    if (m >= 0x0200 && m < 0x0218) return 1;                     /* surface */
+    if (m >= 0x0260 && m < 0x0280) return 1;                     /* combiner alpha in */
+    if (m >= 0x0288 && m < 0x0300) return 1;                     /* final combiner, control, fog, window clip */
+    if (m >= 0x0300 && m < 0x0800) return 1;                     /* tests, blend, stencil, matrices */
+    if (m >= 0x0840 && m < 0x0940) return 1;                     /* texgen planes */
+    if (m >= 0x09C0 && m < 0x09CC) return 1;                     /* fog parameters */
+    if (m >= 0x09E0 && m < 0x0A20) return 1;                     /* specular, scene ambient */
+    if (m >= 0x0A30 && m < 0x0A50) return 1;                     /* point parameters */
+    if (m >= 0x0A60 && m < 0x0AE0) return 1;                     /* combiner factors, alpha out, colour in */
+    if (m >= 0x1000 && m < 0x1400) return 1;                     /* lights */
+    if (m >= NV097_SET_VERTEX_DATA_ARRAY_FORMAT &&
+        m < NV097_SET_VERTEX_DATA_ARRAY_FORMAT + NV_VERTEX_ATTRS * 4) return 1;
+    if (m == 0x17F8) return 1;
+    if (m >= NV_TEX_FIRST && m <= NV_TEX_LAST)
+        return m >= NV_TEX_FIRST + 0x40 ||
+               (m != NV097_SET_TEXTURE_OFFSET && m != NV097_SET_TEXTURE_FORMAT && m != NV097_SET_TEXTURE_IMAGE_RECT);
+    if (m == 0x1E20 || m == 0x1E24 || (m >= 0x1E40 && m <= 0x1E60)) return 1;
+    return m == 0x1E70 || m == 0x1E74 || m == 0x1E78 || m == 0x1E94 || m == 0x1E98 || m == 0x1EA0;
+}
+static void same_value_init(void)
+{
+    uint32_t m;
+    if (!xbox_RecompFix("PB_SAME_VALUE") || pb_exec_verbose() || s_mhist_on != 0 ||
+        getenv("RECOMP_FRAME_TRACE_METHODS") != NULL) return;
+    for (m = 0; m < 0x2000; m += 4) s_same_pure[m / 4] = (uint8_t)same_value_pure(m);
+}
+/* after the method has been carried out */
+#define SAME_NOTE(mi) (tt_same_ok[mi] = (uint8_t)(s_cap_fp ? 0 : s_same_pure[mi]))
 static int tt_pb_exec_regs(uint32_t method, const uint32_t *words, uint32_t count, int noninc);
 /* Only these methods are streams of data with no intermediate host side
  * effects. All other live methods, including BEGIN/END and fences, stay in
@@ -3332,6 +3378,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     }
     if (!s_tt_exec_inited) {
         s_tt_exec_inited = 1;
+        same_value_init();
         s_gpu.min_x = s_gpu.min_y = 1e30f;
         s_gpu.max_x = s_gpu.max_y = -1e30f;
     }
@@ -3404,9 +3451,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 a->size   = (param >> 4)  & 0x0F;
                 a->stride = (param >> 8)  & 0xFF;
             }
+            SAME_NOTE(mi);
             return;
         }
     }
+    if (subch == 0 && method < 0x2000 && !(method & 3)) SAME_NOTE(method >> 2);   /* (nothing below returns to the walk before it is done) */
     if (pb_note_change1(subch, method, param)) {   /* submit before a state change or ordering method */
         if (g_pt_on > 0 && g_mb.on) { g_ptf_method[(method >> 2) & 0x7FFu]++; g_ptf_why = PTF_METHOD; }
         gpu_mb_flush();
@@ -3860,6 +3909,7 @@ static int tt_pb_exec_regs(uint32_t method, const uint32_t *words, uint32_t coun
         for (i = 0; i < count; i++, method += step) {
             uint32_t param = words[i], mi = method >> 2;
             uint32_t a = (method - NV097_SET_VERTEX_DATA_ARRAY_OFFSET) / 4;
+            if (tt_same_ok[mi] && s_mlast[mi] == param) continue;
 #if defined(_WIN32)
             g_cnt_rt++;
 #endif
@@ -3877,6 +3927,7 @@ static int tt_pb_exec_regs(uint32_t method, const uint32_t *words, uint32_t coun
                 v->size   = (param >> 4)  & 0x0F;
                 v->stride = (param >> 8)  & 0xFF;
             }
+            SAME_NOTE(mi);
         }
         return 1;
     }
@@ -3897,6 +3948,8 @@ static int tt_pb_exec_regs(uint32_t method, const uint32_t *words, uint32_t coun
     }
     for (i = 0; i < count; i++, method += step) {
         uint32_t param = words[i];
+        if (tt_same_ok[method >> 2] && s_mlast[method >> 2] == param) continue;
+        SAME_NOTE(method >> 2);
 #if defined(_WIN32)
         g_cnt_rt++;
 #endif
@@ -4177,7 +4230,8 @@ void nv2a_pb_exec_report(void)
  * of a nine-minute run to reach it. RECOMP_REPLAY_STOP=<k> stops after the
  * k-th batch; the surface is written with RECOMP_FB_DUMP. */
 extern void xbox_ContiguousSetAllocatedBytes(uint32_t n);
-#define CAP_MAGIC 0x31504354u   /* "TCP1" */
+#define CAP_MAGIC 0x32504354u   /* "TCP2": and the state kept outside s_gpu and s_3d (cap_more) */
+#define CAP_SHOWN 0xFFFFFFFEu   /* record after the last method: the scan-out address of the flip */
 static const struct { uint32_t va, size; } *cap_regions(int *n)
 {
     static struct { uint32_t va, size; } r[3];
@@ -4188,6 +4242,29 @@ static const struct { uint32_t va, size; } *cap_regions(int *n)
     return (const void *)r;
 }
 #define CAP_BLOB(fp, op, x) op(&(x), sizeof(x), 1, fp)
+/* (Claude completo-9) What the title sets once and s_gpu/s_3d do not hold.
+ * On loading, everything derived from the state is made again. */
+static void cap_more(FILE *f, int save)
+{
+    struct { uint32_t ffr[0x2000 / 4]; float cmin, cmax; uint32_t zeta, zpitch, dot, other, axes; } *m = calloc(1, sizeof *m);
+    if (!m) return;
+    if (save) {
+        memcpy(m->ffr, s_ffr, sizeof s_ffr);
+        m->cmin = s_clip_min; m->cmax = s_clip_max; m->zeta = s_zeta_offset; m->zpitch = s_zeta_pitch;
+        m->dot = s_dot_map; m->other = s_other_in; m->axes = s_clear_axes;
+        fwrite(m, sizeof *m, 1, f);
+    } else if (fread(m, sizeof *m, 1, f) == 1) {
+        memcpy(s_ffr, m->ffr, sizeof s_ffr);
+        s_clip_min = m->cmin; s_clip_max = m->cmax; s_zeta_offset = m->zeta; s_zeta_pitch = m->zpitch;
+        s_dot_map = m->dot; s_other_in = m->other; s_clear_axes = m->axes;
+        s_ff_gpu_gen++; s_vp_prog_wgen++; s_vp_gen++; s_vpc_dirty = 1;
+        s_chg = CHG_STATE | CHG_ACTION | CHG_CONST;
+        memset(s_mseen, 0, sizeof s_mseen);
+        memset(tt_same_ok, 0, sizeof tt_same_ok);
+        GRP_SET(GRP_TEX | GRP_COMB | GRP_OTHER);
+    }
+    free(m);
+}
 static void cap_state(FILE *f, int save)
 {
     uint32_t zw = s_zbuf_w, zh = s_zbuf_h, contig = xbox_ContiguousAllocatedBytes();
@@ -4198,14 +4275,17 @@ static void cap_state(FILE *f, int save)
         CAP_BLOB(f, fwrite, s_semaphore_dma); CAP_BLOB(f, fwrite, contig);
         CAP_BLOB(f, fwrite, zw); CAP_BLOB(f, fwrite, zh);
         if (zw && zh && s_zbuf) { fwrite(s_zbuf, sizeof(float), (size_t)zw * zh, f); fwrite(s_sbuf, 1, (size_t)zw * zh, f); }
+        cap_more(f, 1);
     } else {
         size_t rd = 0;
+        uint32_t *own = s_gpu.inline_buf, own_n = s_gpu.inline_capacity;
         rd += CAP_BLOB(f, fread, s_gpu); rd += CAP_BLOB(f, fread, s_3d);
         rd += CAP_BLOB(f, fread, s_tex_reg); rd += CAP_BLOB(f, fread, s_tex_set);
         rd += CAP_BLOB(f, fread, s_cb_scratch); rd += CAP_BLOB(f, fread, s_semaphore_offset);
         rd += CAP_BLOB(f, fread, s_semaphore_dma); rd += CAP_BLOB(f, fread, contig);
         rd += CAP_BLOB(f, fread, zw); rd += CAP_BLOB(f, fread, zh);
         (void)rd;
+        s_gpu.inline_buf = own; s_gpu.inline_capacity = own_n; s_gpu.inline_count = 0;   /* (the address was the game's) */
         xbox_ContiguousSetAllocatedBytes(contig);
         s_cur_tex = &s_gpu.tex;
         if (zw && zh) {
@@ -4215,6 +4295,7 @@ static void cap_state(FILE *f, int save)
             if (fread(s_zbuf, sizeof(float), (size_t)zw * zh, f) != (size_t)zw * zh) {}
             if (fread(s_sbuf, 1, (size_t)zw * zh, f) != (size_t)zw * zh) {}
         }
+        cap_more(f, 0);
     }
 }
 static void cap_on_flip(void)
@@ -4248,6 +4329,7 @@ static void cap_on_flip(void)
         snprintf(name, sizeof name, "%s_%d.bin", path ? path : "capture", taken++);
         s_cap_fp = fopen(name, "wb");
         if (!s_cap_fp) return;
+        memset(tt_same_ok, 0, sizeof tt_same_ok);   /* the file holds every order */
         fwrite(&magic, 4, 1, s_cap_fp);
         cap_state(s_cap_fp, 1);
         fwrite(&nr, 4, 1, s_cap_fp);
@@ -4293,7 +4375,7 @@ int nv2a_replay(const char *path)
         QueryPerformanceFrequency(&fq); QueryPerformanceCounter(&q0);
         for (r = 0; r < reps; r++) {
             fseek(f, pos, SEEK_SET);
-            while (fread(rec, sizeof rec, 1, f) == 1 && rec[0] != 0xFFFFFFFFu)
+            while (fread(rec, sizeof rec, 1, f) == 1 && rec[0] < CAP_SHOWN)
                 if (rec[1] != NV097_FLIP_STALL) nv2a_pb_exec_method(rec[0], rec[1], rec[2]);
         }
         QueryPerformanceCounter(&q1);
@@ -4306,7 +4388,7 @@ int nv2a_replay(const char *path)
         fseek(f, pos, SEEK_SET);
     }
     while (fread(rec, sizeof rec, 1, f) == 1) {
-        if (rec[0] == 0xFFFFFFFFu) break;
+        if (rec[0] >= CAP_SHOWN) break;
         if (rec[1] == NV097_FLIP_STALL) continue;
         {
             static int tl = -2; static uint32_t lo, hi;

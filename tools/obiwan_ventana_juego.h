@@ -45,6 +45,7 @@ static RECT ventana_marco(const wchar_t *value, int scale, unsigned monitor)
     VentanaMonitor pick = { monitor, NULL };
     MONITORINFO mi = { sizeof mi };
     RECT desktop, frame;
+    int dpi;
     if (*value) {
         float width = (float)wcstod(value, &end);
         float height = *end == L':' ? (float)wcstod(end + 1, &end) : 1.0f;
@@ -58,10 +59,11 @@ static RECT ventana_marco(const wchar_t *value, int scale, unsigned monitor)
     }
     if (GetMonitorInfoW(pick.found, &mi)) desktop = mi.rcWork;
     else SetRect(&desktop, 0, 0, 1920, 1080);
+    dpi = obiwan_dpi(pick.found);
     for (;;) {
-        LONG h = 480 * scale, w = (LONG)(h * aspect + 0.5f);
+        LONG h = MulDiv(480 * scale, dpi, 96), w = (LONG)(h * aspect + 0.5f);
         SetRect(&frame, 0, 0, w, h);
-        AdjustWindowRectEx(&frame, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, FALSE, 0);
+        obiwan_window_frame(&frame, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, dpi);
         if (scale <= 1 || (frame.right - frame.left <= desktop.right - desktop.left &&
                           frame.bottom - frame.top <= desktop.bottom - desktop.top))
             break;
@@ -142,6 +144,9 @@ static LRESULT CALLBACK ventana_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
         return 0;
     case WM_SIZE:
         ventana_ajustar_vista(hwnd, v->view);
+        return 0;
+    case WM_DPICHANGED:
+        obiwan_dpi_changed(hwnd, (const RECT *)l, v->fullscreen);
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(w) != WA_INACTIVE && v->view) PostMessageW(v->view, OBIWAN_HOST_FOCUS, 0, 0);

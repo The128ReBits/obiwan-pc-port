@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "recomp_types.h"
+#include "tas.h"
 
 void obiwan_quitado_orig(void);
 void obiwan_pad_read_orig(void);
@@ -36,7 +37,7 @@ void Xbe_XInputGetState(void)
     int active = 0;
 
     if (trace < 0) trace = mando_option("RECOMP_MANDO_TRACE");
-    if (!trace) {
+    if (!trace && !tas_active()) {
         obiwan_pad_read_orig();
         return;
     }
@@ -44,6 +45,8 @@ void Xbe_XInputGetState(void)
     handle = MEM32(g_esp + 4);
     state = MEM32(g_esp + 8);
     obiwan_pad_read_orig();
+    tas_pad(caller, state);
+    if (!trace) return;
     if (g_eax == 0) {
         unsigned i;
         active = MEM16(state + 4) != 0;

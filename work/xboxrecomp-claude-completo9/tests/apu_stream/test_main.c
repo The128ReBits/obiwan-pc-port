@@ -69,6 +69,7 @@ int apu_env_on(const char *name)
     return v && *v && *v != '0';
 }
 ApuIrqStats apu_irq_stats;
+void mcpx_apu_idle_wake(MCPXAPUState *d) { (void)d; }
 
 /* As kernel_bridge.c: on unless RECOMP_FIX_<name> starts with '0'. */
 int xbox_RecompFix(const char *name)

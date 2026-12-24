@@ -404,6 +404,11 @@ struct MCPXAPUState {
     int frame_count;
     int64_t frame_count_time_ms;
     int64_t next_frame_time_us;
+    bool period_early;          /* this EP period began before pace_step
+                                 * admitted it (RECOMP_FIX_APU_GP_PROMPT) */
+    void *idle_wake;            /* auto-reset event: a voice was switched off
+                                 * (RECOMP_FIX_APU_IDLE_WAKE), or NULL */
+    int idle_wakes_left;        /* early wakes left in this timer slice */
     int pace_q_seen;            /* device queue at the last pacing decision */
     int64_t pace_drain_us;      /* when that queue last fell or sat below high */
     bool pace_stalled;          /* device stopped consuming: host-clock pacing,
@@ -440,6 +445,12 @@ void mcpx_apu_vp_init(MCPXAPUState *d);
 void mcpx_apu_vp_finalize(MCPXAPUState *d);
 void mcpx_apu_vp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME]);
 int mcpx_apu_vp_idle_scan(MCPXAPUState *d);
+/* A scan is owed: a voice was switched off, or the last scan trapped. */
+int mcpx_apu_vp_idle_scan_owed(void);
+/* End the frame thread's pacing wait so that it scans now. Any thread. */
+void mcpx_apu_idle_wake(MCPXAPUState *d);
+/* The title posted the GP a command that it has not taken yet. */
+int mcpx_apu_dsp_command_waiting(MCPXAPUState *d);
 void mcpx_apu_vp_reset(MCPXAPUState *d);
 
 /* DSP functions (apu_dsp.c) */

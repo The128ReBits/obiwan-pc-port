@@ -632,7 +632,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
                 return 1;
             }
             sal("[WINDOW] host integrado %p\r\n", (void *)host);
-        } else if (ventana_arrancar(&ventana, job)) {
+        } else if (obiwan_dpi_init(), ventana_arrancar(&ventana, job)) {
             sal("[WINDOW] host %p\r\n", (void *)ventana.hwnd);
         }
         if (!CreateProcessW(exe, cmdline, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED,

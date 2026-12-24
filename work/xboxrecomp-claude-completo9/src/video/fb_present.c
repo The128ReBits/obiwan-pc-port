@@ -691,6 +691,10 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     switch (m) {
+    case WM_DPICHANGED:
+        if (!s_fb_host) obiwan_dpi_changed(h, (const RECT *)l, s_fb_fullscreen);
+        return 0;
+
     case WM_CLOSE:
     case WM_DESTROY:
         mkb_update_capture(h, 0);
@@ -1022,6 +1026,12 @@ static HWND fb_relaunch_create_window(void)
     return hwnd;
 }
 
+/* First thing in main(): the picture in real pixels (fb_host_window.h). */
+void xbox_DpiInit(void)
+{
+    obiwan_dpi_init();
+}
+
 static DWORD WINAPI fb_thread(LPVOID unused)
 {
     HWND hwnd = NULL;
@@ -1080,7 +1090,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
          * client height is the frame height times this. Use the selected
          * aspect for the width, then fit the window on the selected monitor. */
         const char *e = getenv("RECOMP_WINDOW_SCALE");
-        int scale = e ? atoi(e) : 2;
+        int scale = e ? atoi(e) : 2, dpi;
         float aspect = getenv("RECOMP_ASPECT") ? xbox_GfxAspect()
                                                : (float)s_fb_width / s_fb_height;
         RECT work;
@@ -1089,11 +1099,12 @@ static DWORD WINAPI fb_thread(LPVOID unused)
         if (!fb_monitor_work(&work) && !SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0)) {
             work.left = work.top = 0; work.right = 1920; work.bottom = 1080;
         }
+        dpi = obiwan_dpi(MonitorFromRect(&work, MONITOR_DEFAULTTOPRIMARY));
         for (;; scale--) {
             r.left = 0; r.top = 0;
-            r.bottom = (LONG)s_fb_height * scale;
+            r.bottom = MulDiv((int)s_fb_height * scale, dpi, 96);
             r.right = (LONG)(r.bottom * aspect + 0.5f);
-            AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+            obiwan_window_frame(&r, WS_OVERLAPPEDWINDOW, dpi);
             if (scale <= 1 || (r.right - r.left <= work.right - work.left
                                && r.bottom - r.top <= work.bottom - work.top))
                 break;

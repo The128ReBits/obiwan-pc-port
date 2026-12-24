@@ -118,10 +118,29 @@ static void fmt(wchar_t *o, size_t n, int id, ...)
     _vsnwprintf_s(o, n, _TRUNCATE, T(id), ap);
     va_end(ap);
 }
-/* textos de un ajuste: español en la columna 0; cualquier otra, inglés */
-static const char *aj_nombre(const AjDef *d) { return g_lang == 0 ? d->es : d->en; }
-static const char *aj_ayuda(const AjDef *d)  { return g_lang == 0 ? d->ayuda_es : d->ayuda_en; }
-static const char *aj_opcs(const AjDef *d)   { return g_lang == 0 ? d->opc_es : d->opc_en; }
+/* textos de un ajuste: español en la columna 0; cualquier otra, inglés,
+ * salvo los ajustes de aj_tr, que traen también francés, alemán e italiano
+ * en filas TX (las comprueba comprobar_textos.py). */
+static const struct { const char *clave; int nombre, ayuda, opcs; } aj_tr[] = {
+    { "contador_fps", T_AJ_FPS_NOMBRE, T_AJ_FPS_AYUDA, T_AJ_FPS_OPCS },
+    { "sombras_contacto", T_AJ_CONTACTO_NOMBRE, T_AJ_CONTACTO_AYUDA, T_AJ_CONTACTO_OPCS },
+    { "resplandor", T_AJ_RESPLANDOR_NOMBRE, T_AJ_RESPLANDOR_AYUDA, T_AJ_RESPLANDOR_OPCS },
+    { "luz_rebotada", T_AJ_REBOTE_NOMBRE, T_AJ_REBOTE_AYUDA, T_AJ_REBOTE_OPCS },
+    { "reflejos_suelo", T_AJ_REFLEJOS_NOMBRE, T_AJ_REFLEJOS_AYUDA, T_AJ_REFLEJOS_OPCS },
+};
+static const char *aj_tx(const AjDef *d, int campo, const char *es, const char *en)
+{
+    size_t i;
+    if (g_lang == 0) return es;
+    if (g_lang > 1)
+        for (i = 0; i < sizeof aj_tr / sizeof aj_tr[0]; i++)
+            if (!strcmp(d->clave, aj_tr[i].clave))
+                return g_tx[campo == 0 ? aj_tr[i].nombre : campo == 1 ? aj_tr[i].ayuda : aj_tr[i].opcs][g_lang];
+    return en;
+}
+static const char *aj_nombre(const AjDef *d) { return aj_tx(d, 0, d->es, d->en); }
+static const char *aj_ayuda(const AjDef *d)  { return aj_tx(d, 1, d->ayuda_es, d->ayuda_en); }
+static const char *aj_opcs(const AjDef *d)   { return aj_tx(d, 2, d->opc_es, d->opc_en); }
 /* n-ésimo texto de la lista "a;b;c" */
 static void campo_n(const char *lista, int n, wchar_t *o, size_t on)
 {

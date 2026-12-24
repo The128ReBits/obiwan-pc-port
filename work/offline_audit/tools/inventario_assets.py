@@ -564,7 +564,10 @@ expected = {}
 try:
     ej = json.load(open(os.path.join(ROOT, 'EXTRACCION.json'), encoding='utf-8'))
     for f in ej.get('files', []):
-        expected[f['path'].replace('\\', '/').lower()] = (f['size'], f['sha256'])
+        # Older extraction manifests contain the byte count but no digest.
+        # Keep the inventory useful with those manifests and verify the hash
+        # when a newer manifest provides one.
+        expected[f['path'].replace('\\', '/').lower()] = (f.get('size'), f.get('sha256'))
     iso_name = ej.get('iso_name')
 except (OSError, ValueError):
     iso_name = None
@@ -597,9 +600,9 @@ for dp, dn, fn in os.walk(ROOT):
         if expected and r != 'EXTRACCION.json':
             if exp is None:
                 problem('aviso', 'no_en_extraccion', r, 'el archivo no esta en EXTRACCION.json')
-            elif exp != (len(b), sha):
+            elif exp[0] != len(b) or (exp[1] is not None and exp[1].lower() != sha):
                 problem('error', 'corrupto', r, 'no coincide con la ISO (EXTRACCION.json): %d bytes %s, esperado %d %s'
-                        % (len(b), sha[:12], exp[0], exp[1][:12]))
+                        % (len(b), sha[:12], exp[0], (exp[1] or 'sin hash')[:12]))
         try:
             if kind == 'dds':
                 parse_dds(b, rec, r)

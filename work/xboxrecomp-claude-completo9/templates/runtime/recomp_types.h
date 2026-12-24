@@ -319,7 +319,7 @@ extern RECOMP_TLS uint32_t g_mxcsr;
 #define RECOMP_FP_INLINE_NEVER __declspec(noinline) inline
 #else
 #define RECOMP_FP_INLINE_ALWAYS inline __attribute__((always_inline))
-#define RECOMP_FP_INLINE_NEVER inline __attribute__((noinline))
+#define RECOMP_FP_INLINE_NEVER __attribute__((noinline, unused))
 #endif
 static RECOMP_FP_INLINE_NEVER double recomp_fp_round24_wide(double x) {
     int e;

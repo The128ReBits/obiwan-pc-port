@@ -83,25 +83,11 @@ static void dsp_c_run(DSPState *dsp, int cycles)
     if (dsp->save_cycles <= 0)
         return;
 
-    while (dsp->save_cycles > 0) {
-        dsp56k_execute_instruction(core);
-        dsp->save_cycles -= core->instr_cycle;
-        core->cycle_count += core->instr_cycle;
-
-        if (core->fault) {
-            /* port: a faulted program is not run on; the caller sees
-             * dsp_get_fault() and plays the passthrough mix. */
-            dsp->save_cycles = 0;
-            break;
-        }
-        if (core->is_idle) {
-            /* port: the budget left when the program idles is not carried
-             * into the next frame. xemu kept it, and over idle frames it
-             * grew until one run executed far more than its share. */
-            dsp->save_cycles = 0;
-            break;
-        }
-    }
+    /* port: a faulted program is not run on (the caller sees dsp_get_fault()
+     * and plays the passthrough mix), and the budget left when the program
+     * idles is not carried into the next frame: xemu kept it, and over idle
+     * frames it grew until one run executed far more than its share. */
+    dsp56k_run_budget(core, &dsp->save_cycles);
 }
 
 static void dsp_c_bootstrap(DSPState *dsp)

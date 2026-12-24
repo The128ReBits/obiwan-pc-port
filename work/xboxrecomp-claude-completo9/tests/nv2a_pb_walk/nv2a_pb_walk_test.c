@@ -15,6 +15,7 @@
 #define MEM_BYTES 0x10000u
 
 static uint8_t s_mem[MEM_BYTES];
+size_t g_xbox_total_ram = MEM_BYTES;
 
 ptrdiff_t xbox_GetMemoryOffset(void)
 {
@@ -47,6 +48,24 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     if (method == s_title_moves_get_at)
         s_get_reg = s_title_get;
 }
+/* The mock executor accepts individual methods so the test can check order. */
+int nv2a_pb_exec_stream(uint32_t method, const uint32_t *words, uint32_t count, int noninc)
+{
+    (void)method;
+    (void)words;
+    (void)count;
+    (void)noninc;
+    return 0;
+}
+int xbox_RecompFix(const char *name) { (void)name; return 1; }
+#ifdef _WIN32
+/* RECOMP_FIX_PB_SAME_VALUE: the executor's note of the last value each method
+ * stored, and whether writing it again changes nothing. */
+uint8_t tt_same_ok[0x800];
+uint32_t tt_mlast[0x800];
+#endif
+void xbox_pb_hist_dump(void) {}
+
 void nv2a_pb_exec_report(void) {}
 void xbox_Nv2aAckBusyBits(void)
 {
@@ -232,6 +251,38 @@ int main(void)
         CHECK(s_n == n0 + 1);
         expect(n0, 0x0710, 61);
     }
+
+#ifdef _WIN32
+    /* Segment walk: an order that writes the value its method already holds is
+     * dropped when the executor marked the method; it still counts for the ack
+     * tick. A new value, an unmarked method and another subchannel all get
+     * through. */
+    {
+        int n0 = s_n, acks = s_ack_n;
+
+        tt_same_ok[0x0720 >> 2] = 1; tt_mlast[0x0720 >> 2] = 81;
+        tt_mlast[0x0724 >> 2] = 82;                        /* not marked */
+        put(0xF00, hdr(1, 0, 0x0720)); put(0xF04, 81);     /* dropped */
+        put(0xF08, hdr(1, 0, 0x0724)); put(0xF0C, 82);
+        put(0xF10, hdr(1, 1, 0x0720)); put(0xF14, 81);     /* subchannel 1 */
+        put(0xF18, hdr(1, 0, 0x0720)); put(0xF1C, 83);     /* new value */
+        nv2a_pb_scan_segment(0x80000F00u, 0x80000F20u);
+        CHECK(s_n == n0 + 3);
+        expect(n0, 0x0724, 82);
+        expect(n0 + 1, 0x0720, 81);
+        CHECK(s_seen[n0 + 1].subch == 1);
+        expect(n0 + 2, 0x0720, 83);
+
+        /* Dropped orders still count towards the ack (one every 256). */
+        put(0xF20, 0x40000000u | hdr(3, 0, 0x0720));
+        for (uint32_t i = 0; i < 3; i++) put(0xF24 + i * 4, 83);
+        tt_mlast[0x0720 >> 2] = 83;
+        for (int k = 0; k < 90; k++) nv2a_pb_scan_segment(0x80000F20u, 0x80000F30u);
+        CHECK(s_n == n0 + 3);
+        CHECK(s_ack_n > acks);
+        tt_same_ok[0x0720 >> 2] = 0;
+    }
+#endif
 
     /* A long non-increasing packet needs an ack inside its parameter loop
      * in both readers. The ack leaves GET and every parameter alone. */

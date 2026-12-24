@@ -347,6 +347,16 @@ static int guest_main(void) {
 #else
     setenv("RECOMP_CONTIG_RECLAIM","1",0);
 #endif
+    /* The game's CRT heap reserves segments that double in size (up to 64 MB
+     * and more in L03_2a). On the Xbox those reservations were only address
+     * space; here they need mapped room above RAM, or the heap runs out and
+     * the game exits. 384 MB was played through every level part.
+     * RECOMP_MAP_MB=64 gives the old map. */
+#ifdef _WIN32
+    if(!getenv("RECOMP_MAP_MB"))_putenv("RECOMP_MAP_MB=384");
+#else
+    setenv("RECOMP_MAP_MB","384",0);
+#endif
     if(!xbox_MemoryLayoutInit(image,image_size)){fprintf(stderr,"[BOOT] memory initialization failed\n");return 3;}
     fprintf(stderr,"[BOOT] memory layout initialized\n");
     /* The same switch arms the codec and APU MMIO traps in the runtime.
@@ -432,6 +442,7 @@ static int guest_main(void) {
  * removed on the relaunched one, the way a developer would have deleted it.
  * The title itself never writes Options.script. */
 void profile_start(void); /* perfil.c, RECOMP_PROFILE */
+void tas_start(void); /* tas.c, RECOMP_TAS_GRABAR / RECOMP_TAS_REPRODUCIR */
 void obiwan_frontend_boot(void); /* desbloqueo.c, issue #9 */
 
 static void level_shortcut(void) {
@@ -472,6 +483,9 @@ static void level_shortcut(void) {
     fprintf(stderr,"[NIVEL] first boot: NextLevel %s\n",level);
 }
 int main(int argc,char **argv) {
+#ifdef _WIN32
+    { extern void xbox_DpiInit(void); xbox_DpiInit(); }   /* before any window */
+#endif
     setvbuf(stderr,NULL,_IONBF,0);
     if(argc<3 || argc>4 || (argc==4 && strcmp(argv[3],"--check-input") && strcmp(argv[3],"--init-only"))){
         fprintf(stderr,"Usage: %s GAME_DIRECTORY SAVE_DIRECTORY [--check-input|--init-only]\n",argv[0]);return 2;}
@@ -485,7 +499,7 @@ int main(int argc,char **argv) {
     if(argc==4 && !strcmp(argv[3],"--check-input")){free(image);return 0;}
     init_only=argc==4;
     if(!install_handlers()){perror("fault handlers");free(image);return 3;}
-    if(!init_only){level_shortcut();profile_start();obiwan_frontend_boot();}
+    if(!init_only){level_shortcut();profile_start();tas_start();obiwan_frontend_boot();}
 #ifdef _WIN32
     /* fb_present.c opens its window on its own thread once the title sets a
      * display mode (RECOMP_FB_WINDOW=1); the guest runs on this thread. */

@@ -507,6 +507,22 @@ void xbox_DiagNameSelf(const char *name)
     snprintf(dg_names[i].name, sizeof dg_names[i].name, "%s", name);
     MemoryBarrier();
     dg_names[i].tid = GetCurrentThreadId();
+    /* (Claude, 0.5.6) Also the Windows thread name, which [IO-SLOW]
+     * (kernel_file.c) reads back without linking to this file, and which
+     * the crash report and debuggers show. Only with RECOMP_DIAG on. */
+    {
+        typedef HRESULT (WINAPI *PFN_STD)(HANDLE, PCWSTR);
+        static PFN_STD std_fn;
+        static volatile LONG std_loaded;
+        WCHAR w[24];
+        if (!std_loaded) {
+            std_fn = (PFN_STD)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription");
+            MemoryBarrier();
+            InterlockedExchange(&std_loaded, 1);
+        }
+        if (std_fn && MultiByteToWideChar(CP_UTF8, 0, dg_names[i].name, -1, w, 24) > 0)
+            std_fn(GetCurrentThread(), w);
+    }
 }
 
 /* GPU timestamps: a small ring, so the GPU may be a few frames behind. */
@@ -1048,6 +1064,10 @@ void nv2a_gpu_tt_present(void)
     GSurf *view = NULL;
     uint32_t scanout = g_scanout_offset;
     g_scanout_offset = 0;
+    if (s_cap_fp) {   /* what the captured frame shows, for perf_offline --replay */
+        uint32_t shown[3] = { CAP_SHOWN, scanout, 0 };
+        fwrite(shown, sizeof shown, 1, s_cap_fp);
+    }
     cap_on_flip();
     g_nv2a_flips++;
     unsigned frame = g_present_n;

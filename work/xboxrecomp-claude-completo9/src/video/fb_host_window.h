@@ -45,6 +45,63 @@ static inline int obiwan_fullscreen_shortcut(UINT message, WPARAM key, LPARAM fl
             (message == WM_SYSKEYDOWN && key == VK_RETURN && (flags & (1L << 29))));
 }
 
+static inline int obiwan_dpi_on(void)
+{
+    wchar_t value[4];
+    return GetEnvironmentVariableW(L"RECOMP_FIX_DPI", value, ARRAYSIZE(value)) != 1 || value[0] != L'0';
+}
+
+/* 2026-12-23: with Windows' display scale above 100 % (200 % is usual at 4K)
+ * the window of a program that says nothing about it is made smaller, and
+ * Windows stretches it: at 200 % a 4K screen got a 1920x1080 picture. The game
+ * and its launcher both say they work in real pixels, so the picture has as
+ * many as the screen; the size of the window is what takes the scale into
+ * account (obiwan_dpi). To be called before the process makes any window; a
+ * process whose manifest says it already keeps that. RECOMP_FIX_DPI=0: off.
+ * Looked up when it runs: Windows before 10 1703 do not have it. */
+static inline void obiwan_dpi_init(void)
+{
+    typedef BOOL (WINAPI *SetContext)(HANDLE);
+    SetContext set = (SetContext)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"),
+                                                        "SetProcessDpiAwarenessContext");
+    if (!obiwan_dpi_on()) return;
+    if (set) set((HANDLE)(LONG_PTR)-4);   /* per monitor, version 2 */
+}
+
+/* The scale this process has to apply itself on that screen, 96 = 100 %;
+ * always 96 in a process Windows stretches, and with the switch off. */
+static inline int obiwan_dpi(HMONITOR monitor)
+{
+    typedef HRESULT (WINAPI *GetDpi)(HMONITOR, int, UINT *, UINT *);
+    HMODULE shcore = obiwan_dpi_on() ? LoadLibraryW(L"shcore.dll") : NULL;
+    GetDpi get = shcore ? (GetDpi)(void *)GetProcAddress(shcore, "GetDpiForMonitor") : NULL;
+    UINT x = 96, y = 96;
+    if (!get || get(monitor, 0 /* effective */, &x, &y) < 0) y = 96;
+    if (shcore) FreeLibrary(shcore);
+    return y >= 96 && y <= 960 ? (int)y : 96;
+}
+
+/* AdjustWindowRect for a window of that scale; as before with the switch off. */
+static inline void obiwan_window_frame(RECT *r, DWORD style, int dpi)
+{
+    typedef BOOL (WINAPI *Adjust)(RECT *, DWORD, BOOL, DWORD, UINT);
+    Adjust adjust = obiwan_dpi_on()
+        ? (Adjust)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "AdjustWindowRectExForDpi") : NULL;
+    if (!adjust || !adjust(r, style, FALSE, 0, (UINT)dpi)) AdjustWindowRect(r, style, FALSE);
+}
+
+/* WM_DPICHANGED, the window is now on a screen of another scale: the size
+ * Windows proposes, which keeps the one it had to the eye, or all of that
+ * screen when it covers it. */
+static inline void obiwan_dpi_changed(HWND hwnd, const RECT *proposed, int fullscreen)
+{
+    MONITORINFO mi = { sizeof mi };
+    RECT r = *proposed;
+    if (!obiwan_dpi_on()) return;
+    if (fullscreen && GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi)) r = mi.rcMonitor;
+    SetWindowPos(hwnd, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 static inline HWND obiwan_host_from_env(void)
 {
     wchar_t value[32], cls[64], *end;

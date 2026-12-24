@@ -15,9 +15,9 @@ Measurements and notes are in [docs/NOTAS_0.6.0.md](docs/NOTAS_0.6.0.md).
 [ModDB](https://www.moddb.com/members/the128rebits) · [Ko-fi](https://ko-fi.com/the128rebits) ·
 [Patreon](https://www.patreon.com/The128ReBits)
 
-🎬 **Video: stability test of 0.4.0 across many levels, picked at random (4K, 60+ FPS):**
+🎬 **Video: 0.5.5 and 0.6.0 side by side with the same recorded play, and the original 640x480 next to 4K:**
 
-[![Star Wars: Obi-Wan native PC port 0.4.0 - stability test video](https://img.youtube.com/vi/vvkBOKREKyI/maxresdefault.jpg)](https://youtu.be/vvkBOKREKyI)
+[![Star Wars: Obi-Wan native PC port 0.6.0 - comparison video](https://img.youtube.com/vi/vzdbIxdfQ3A/maxresdefault.jpg)](https://youtu.be/vzdbIxdfQ3A)
 
 **0.6.0** (pre-alpha): new optional lighting (light from sabers and fires, light glow, ambient occlusion and
 reflections on polished floors) with an *Ultimate* preset, fewer frame-rate drops, a hang during play fixed, and an
@@ -194,9 +194,9 @@ Las notas están en [docs/NOTAS_0.6.0.md](docs/NOTAS_0.6.0.md).
 [ModDB](https://www.moddb.com/members/the128rebits) · [Ko-fi](https://ko-fi.com/the128rebits) ·
 [Patreon](https://www.patreon.com/The128ReBits)
 
-🎬 **Vídeo: prueba de estabilidad de la 0.4.0 en muchos niveles elegidos al azar (4K, más de 60 FPS):**
+🎬 **Vídeo: la 0.5.5 y la 0.6.0 lado a lado con la misma partida grabada, y los 640x480 originales junto al 4K:**
 
-[![Star Wars: Obi-Wan native PC port 0.4.0 - stability test video](https://img.youtube.com/vi/vvkBOKREKyI/maxresdefault.jpg)](https://youtu.be/vvkBOKREKyI)
+[![Star Wars: Obi-Wan native PC port 0.6.0 - comparison video](https://img.youtube.com/vi/vzdbIxdfQ3A/maxresdefault.jpg)](https://youtu.be/vzdbIxdfQ3A)
 
 **0.6.0** (pre-alfa): iluminación nueva opcional (luz de sables y fuegos, resplandor, oclusión ambiental y reflejos en
 los suelos pulidos) con un perfil *Ultimate*, menos bajones de FPS, un cuelgue en partida arreglado y un contador de FPS

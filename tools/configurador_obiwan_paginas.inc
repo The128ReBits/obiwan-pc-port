@@ -224,7 +224,7 @@ enum { A_ELEGIR, A_JUGAR_MEDIR, A_COMPROBAR, A_ABRIR_LOG, A_ABRIR_LOGS, A_PROBAR
        A_IMPORTAR, A_ABRIR_PARTIDAS, A_ABRIR_JUEGO, A_COPIAR, A_RESTAURAR, A_MEDIR, A_DIAG, A_VERIFICAR,
        A_CACHE, A_GUARDAR_PERFIL, A_CARGAR_PERFIL, A_RESET_PAGE, A_VER_ENTORNO,
        A_CREDITOS_MODDB, A_CREDITOS_YOUTUBE, A_CREDITOS_INSTAGRAM, A_CREDITOS_KOFI, A_CREDITOS_PATREON,
-       A_CREDITOS_FUENTES };
+       A_CREDITOS_GITHUB, A_CREDITOS_FUENTES };
 
 static int g_x0, g_y, g_ancho, g_bx;
 static void empezar(void)
@@ -596,6 +596,11 @@ static void filas_de(int pagina, int (*filtro)(const AjDef *))
         if (aj_defs[i].pestana == pagina && (!filtro || filtro(&aj_defs[i]))) fila(i);
 }
 static int f_mando(const AjDef *d) { return !strcmp(d->clave, "vibracion") || !strncmp(d->clave, "mando_", 6); }
+static int f_secretos(const AjDef *d)
+{
+    return !strcmp(d->clave, "contenido_cortado") || !strcmp(d->clave, "menu_secreto") ||
+           !strcmp(d->clave, "desbloquear_niveles");
+}
 static int f_raton(const AjDef *d) { return !strncmp(d->clave, "raton_", 6); }
 static int f_teclas(const AjDef *d) { return d->tipo == AJ_TECLA; }
 
@@ -1033,9 +1038,72 @@ static const struct { int texto; const wchar_t *url; } k_creditos_enlaces[] = {
     { T_CREDITOS_INSTAGRAM, L"https://www.instagram.com/the128rebits" },
     { T_CREDITOS_KOFI,   L"https://ko-fi.com/the128rebits" },
     { T_CREDITOS_PATREON, L"https://www.patreon.com/The128ReBits" },
+    { T_CREDITOS_GITHUB, L"https://github.com/The128ReBits/obiwan-pc-port" },
     { T_CREDITOS_FUENTES, L"https://github.com/The128ReBits/obiwan-pc-port#credits" },
 };
 
+static void filas_texto(const int (*filas)[2], int n)
+{
+    int i;
+    for (i = 0; i < n; i++) kv(T(filas[i][0]), T(filas[i][1]), C_TEXTO);
+}
+/* Contenido apagado, menú de pruebas y notas de los programadores del disco.
+ * Los tres ajustes son los mismos que están en Jugar. */
+static void pagina_secretos(void)
+{
+    static const int misiones[][2] = {
+        { T_SX_M_ARENA, T_SX_M_ARENA_T },
+        { T_SX_M_INFORM, T_SX_M_INFORM_T },
+        { T_SX_M_HETH, T_SX_M_HETH_T },
+        { T_SX_M_CIENAGA, T_SX_M_CIENAGA_T },
+        { T_SX_M_FUGA, T_SX_M_FUGA_T },
+        { T_SX_M_TRAICION, T_SX_M_TRAICION_T },
+        { T_SX_M_POLIZON, T_SX_M_POLIZON_T },
+        { T_SX_M_PALACIO, T_SX_M_PALACIO_T },
+        { T_SX_M_REINA, T_SX_M_REINA_T },
+        { T_SX_M_TUSKEN, T_SX_M_TUSKEN_T },
+        { T_SX_M_CAUTIVOS, T_SX_M_CAUTIVOS_T },
+        { T_SX_M_ENCALL, T_SX_M_ENCALL_T },
+        { T_SX_M_AYUDA, T_SX_M_AYUDA_T },
+    };
+    static const int menu[][2] = {
+        { T_SX_K_ABRIR, T_SX_K_ABRIR_T },
+        { T_SX_K_TRUCOS, T_SX_K_TRUCOS_T },
+        { T_SX_K_CREAR, T_SX_K_CREAR_T },
+        { T_SX_K_DEMOS, T_SX_K_DEMOS_T },
+        { T_SX_K_NADIE, T_SX_K_NADIE_T },
+    };
+    static const int notas[][2] = {
+        { T_SX_C_TIGRE, T_SX_C_TIGRE_T },
+        { T_SX_C_XIANG, T_SX_C_XIANG_T },
+        { T_SX_C_DARREN, T_SX_C_DARREN_T },
+        { T_SX_C_ROCAS, T_SX_C_ROCAS_T },
+        { T_SX_C_JARJAR, T_SX_C_JARJAR_T },
+        { T_SX_C_DIOS, T_SX_C_DIOS_T },
+        { T_SX_C_CERA, T_SX_C_CERA_T },
+        { T_SX_C_LUNA, T_SX_C_LUNA_T },
+        { T_SX_C_TE, T_SX_C_TE_T },
+        { T_SX_C_WEB, T_SX_C_WEB_T },
+    };
+    titulo_pagina(T_SX_TITULO);
+    nota(T(T_SX_INTRO), C_TEXTO);
+    seccion(T(T_SX_ACTIVAR));
+    nota(T(T_SX_ACTIVAR_N), C_GRIS);
+    filas_de(AJP_JUGAR, f_secretos);
+    seccion(T(T_SX_MISIONES));
+    nota(T(T_SX_MISIONES_N), C_GRIS);
+    filas_texto(misiones, (int)_countof(misiones));
+    seccion(T(T_SX_MENU));
+    filas_texto(menu, (int)_countof(menu));
+    nota(T(T_SX_MENU_N), C_AVISO);
+    seccion(T(T_SX_NORMAL));
+    kv(T(T_SX_M_POLIZON), T(T_SX_NORMAL_T), C_TEXTO);
+    seccion(T(T_SX_NOTAS));
+    nota(T(T_SX_NOTAS_N), C_GRIS);
+    filas_texto(notas, (int)_countof(notas));
+    seccion(T(T_SX_NO));
+    nota(T(T_SX_NO_T), C_TEXTO);
+}
 static void pagina_creditos(void)
 {
     int k;
@@ -1054,6 +1122,7 @@ static void pagina_creditos(void)
     SendMessageW(g_h_lic, CB_SETCURSEL, (WPARAM)g_lic_sel, 0);
     g_y += S(40);
     g_h_lic_txt = edit_en(L"", g_x0, g_y, g_ancho, S(380), ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL, K_OTRO, -1, O_LIC_TXT, g_f_mono);
+    if (g_h_lic_txt) tema_control(g_h_lic_txt, L"DarkMode_Explorer", L"Explorer");   /* barra oscura */
     if (g_h_lic_txt) { SendMessageW(g_h_lic_txt, EM_SETLIMITTEXT, 0, 0); poner_licencia(); }
     g_y += S(380) + S(12);
 }
@@ -1074,6 +1143,7 @@ static void construir_pagina(void)
     case AJP_HERRAMIENTAS: pagina_herramientas(); break;
     case AJP_DEV: pagina_dev(); break;
     case AJP_DIAGNOSTICO: pagina_diagnostico(); break;
+    case AJP_SECRETOS: pagina_secretos(); break;
     default: pagina_creditos(); break;
     }
     g_alto = g_y + S(24);
@@ -1157,6 +1227,8 @@ static void abrir(const wchar_t *ruta)
     if ((INT_PTR)ShellExecuteW(g_main, L"open", ruta, NULL, NULL, SW_SHOWNORMAL) <= 32) { fmt(s, MAX_PATH + 64, T_NO_ENCUENTRO, c); poner_estado(C_ERROR, L"%s", s); }
     else { fmt(s, MAX_PATH + 64, T_ABIERTO_OK, c); poner_estado(C_GRIS, L"%s", s); }
 }
+/* Botones fijos bajo el menú: los N_ENLACES primeros de Créditos. */
+static void abrir_enlace(int k) { abrir(k_creditos_enlaces[k].url); }
 
 /* ------------------------------------------------------------------ */
 /* tareas en segundo plano (una a la vez)                              */
@@ -1806,7 +1878,7 @@ static void accion(int sub, int aj)
     case A_RESET_PAGE: restablecer_pagina(); break;
     case A_VER_ENTORNO: accion_entorno(); break;
     case A_CREDITOS_MODDB: case A_CREDITOS_YOUTUBE: case A_CREDITOS_INSTAGRAM: case A_CREDITOS_KOFI:
-    case A_CREDITOS_PATREON: case A_CREDITOS_FUENTES:
+    case A_CREDITOS_PATREON: case A_CREDITOS_GITHUB: case A_CREDITOS_FUENTES:
         abrir(k_creditos_enlaces[sub - A_CREDITOS_MODDB].url);
         break;
     default: break;
@@ -2037,7 +2109,7 @@ static int guardar_png(HBITMAP bmp, int w, int h, const wchar_t *ruta)
 static int capturar(const wchar_t *dir)
 {
     static const wchar_t *const slug[AJP_N] = { L"jugar", L"graficos", L"pantalla", L"rendimiento", L"sombras",
-        L"controles", L"audio", L"desarrollador", L"diagnostico", L"idioma", L"herramientas", L"creditos" };
+        L"controles", L"audio", L"desarrollador", L"diagnostico", L"idioma", L"herramientas", L"secretos", L"creditos" };
     int p, n = 0, pct = MulDiv(g_dpi, 100, 96);
     if (!crear_dirs(dir)) return 0;
     for (p = 0; p <= AJP_N; p++) {
@@ -2064,7 +2136,9 @@ static int capturar(const wchar_t *dir)
         dc = GetDC(g_main); mdc = CreateCompatibleDC(dc); bmp = CreateCompatibleBitmap(dc, w, h); old = SelectObject(mdc, bmp);
         PrintWindow(g_main, mdc, PW_CLIENTONLY | PW_RENDERFULLCONTENT);
         {   /* la lista de la izquierda se repinta encima: lo que queda fuera del monitor puede salir negro */
-            RECT rn = { 0, hh(), nw(), h - bh() }; POINT o;
+            RECT rn, rm; POINT o;
+            GetClientRect(g_nav, &rm);
+            SetRect(&rn, 0, hh(), nw(), hh() + rm.bottom);
             FillRect(mdc, &rn, g_br[C_PANEL]);
             SetViewportOrgEx(mdc, 0, hh(), &o);
             SendMessageW(g_nav, WM_PRINTCLIENT, (WPARAM)mdc, PRF_CLIENT);

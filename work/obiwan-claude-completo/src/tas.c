@@ -58,7 +58,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "recomp_types.h"
+#include "guest_ram.h"
 #include "tas.h"
+#include "menu_secreto.h"
 
 void obiwan_frame_orig(void);
 void obiwan_qpc_orig(void);
@@ -483,7 +485,7 @@ static void trace_stack(const char *what, uint32_t a, uint32_t b)
     uint32_t sp = g_esp, i;
     int n, found = 0;
     n = snprintf(line, sizeof line, "[TAS-TRAZA] %u %s %08X %08X <-", tas_frames, what, a, b);
-    for (i = 0; i < 1024 && found < 18 && sp + i * 4 < 0x04000000u - 4; i++) {
+    for (i = 0; i < 1024 && found < 18 && sp + i * 4 < GUEST_RAM_END - 4; i++) {
         uint32_t v = MEM32(sp + i * 4);
         if (v < 0x11010u || v >= 0x3A0000u) continue;
         if (MEM8(v - 5) != 0xE8 && MEM8(v - 6) != 0xFF && MEM8(v - 3) != 0xFF && MEM8(v - 2) != 0xFF) continue;
@@ -507,7 +509,7 @@ static void trace_draw(void)
     if (draws_n[draws_now] >= DRAWS) return;
     d = draws[draws_now][draws_n[draws_now]++];
     memset(d, 0, sizeof draws[0][0]);
-    for (i = 0; i < 160 && found < DRAW_DEPTH && sp + i * 4 < 0x04000000u - 4; i++) {
+    for (i = 0; i < 160 && found < DRAW_DEPTH && sp + i * 4 < GUEST_RAM_END - 4; i++) {
         uint32_t v = MEM32(sp + i * 4);
         if (v < 0x11010u || v >= 0x3A0000u) continue;
         if (MEM8(v - 5) != 0xE8 && MEM8(v - 6) != 0xFF && MEM8(v - 3) != 0xFF && MEM8(v - 2) != 0xFF) continue;
@@ -735,7 +737,7 @@ static struct { uint32_t voice, answer, chan; unsigned frame; } voice_seen[1024]
 static void voice_dump(uint32_t at, unsigned n)
 {
     for (unsigned i = 0; i < n; i++)
-        fprintf(voice_log, " %08X", at >= 0x10000u && at < 0x04000000u - n * 4 ? MEM32(at + i * 4) : 0);
+        fprintf(voice_log, " %08X", at >= 0x10000u && at < GUEST_RAM_END - n * 4 ? MEM32(at + i * 4) : 0);
 }
 
 /* A line when a voice is first asked about, and when its answer changes. */
@@ -940,7 +942,7 @@ void tas_pad(uint32_t site, uint32_t state)
 static uint32_t world_time(void)
 {
     uint32_t w = MEM32(WORLD_PTR);
-    return w >= 0x10000u && w < 0x04000000u - 0x13Cu ? MEM32(w + 0x138) : 0;
+    return w >= 0x10000u && w < GUEST_RAM_END - 0x13Cu ? MEM32(w + 0x138) : 0;
 }
 
 /* CPU this thread burned in the frame's own work, not in the pacing wait. The
@@ -1060,7 +1062,11 @@ static void rec_begin(void)
 
 void sub_0021BFF0(void)
 {
-    if (!tas_mode) { obiwan_frame_orig(); return; }
+    if (!tas_mode) {
+        if (menu_secreto_on()) menu_secreto_frame(obiwan_frame_orig);
+        else obiwan_frame_orig();
+        return;
+    }
     if (!tas_main) tas_main = GetCurrentThreadId();
     if (tas_mode == TAS_REC) {
         rec_begin();
@@ -1083,5 +1089,9 @@ int tas_active(void) { return 0; }
 void tas_pad(uint32_t site, uint32_t state) { (void)site; (void)state; }
 void sub_002DEC4A(void) { obiwan_qpc_orig(); }
 void sub_002CAFA0(void) { obiwan_voice_orig(); }
-void sub_0021BFF0(void) { obiwan_frame_orig(); }
+void sub_0021BFF0(void)
+{
+    if (menu_secreto_on()) menu_secreto_frame(obiwan_frame_orig);
+    else obiwan_frame_orig();
+}
 #endif

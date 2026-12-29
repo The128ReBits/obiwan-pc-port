@@ -46,6 +46,9 @@ static void sesion_controles(int show)
                              g_b_jugar, g_b_reset, g_estado, g_sucio};
     size_t i;
     for (i = 0; i < ARRAYSIZE(controls); ++i) ShowWindow(controls[i], show);
+    /* Al volver a mostrarlos, colocar() decide si caben. */
+    if (show == SW_HIDE)
+        for (i = 0; i < ARRAYSIZE(g_b_enlace); ++i) ShowWindow(g_b_enlace[i], SW_HIDE);
 }
 
 static void sesion_adjuntar(HWND host, HWND view)

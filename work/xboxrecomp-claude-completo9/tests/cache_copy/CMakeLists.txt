@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.20)
+project(cache_copy_test C)
+# A title's copy of a disc file on Z: that was cut short is thrown away (#25).
+set(CMAKE_C_STANDARD 11)
+add_subdirectory(../.. runtime)
+add_executable(cache_copy_test test_main.c)
+target_include_directories(cache_copy_test PRIVATE ../../src/kernel)
+target_link_libraries(cache_copy_test PRIVATE xboxrecomp)
+enable_testing()
+add_test(NAME cache_copy_on COMMAND cache_copy_test 1)
+add_test(NAME cache_copy_off COMMAND cache_copy_test 0)
+set_tests_properties(cache_copy_off PROPERTIES ENVIRONMENT "RECOMP_FIX_CACHE_COPY_CHECK=0")

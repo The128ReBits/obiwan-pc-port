@@ -1,4 +1,5 @@
 #include "recomp_types.h"
+#include "guest_ram.h"
 
 /* (Claude, Jin'ha 5 h) RECOMP_SHADOW_TRACE=1: which characters cast a shadow,
  * and why the others do not. Off by default; with the variable unset the
@@ -57,7 +58,7 @@ static int shadow_trace_on(void)
 
 static int guest_ptr(uint32_t p)
 {
-    return p >= 0x00010000u && p < 0x04000000u - 0x100u;
+    return p >= 0x00010000u && p < GUEST_RAM_END - 0x100u;
 }
 
 void sub_00062AB0(void)

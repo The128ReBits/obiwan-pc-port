@@ -34,7 +34,7 @@ typedef enum { AJ_ELEGIR, AJ_NUM, AJ_TEXTO, AJ_TECLA, AJ_LISTA } AjTipo;
 
 enum { AJP_JUGAR, AJP_GRAFICOS, AJP_PANTALLA, AJP_RENDIMIENTO, AJP_SOMBRAS,
        AJP_CONTROLES, AJP_AUDIO, AJP_DEV, AJP_DIAGNOSTICO, AJP_IDIOMA,
-       AJP_HERRAMIENTAS, AJP_CREDITOS, AJP_N };
+       AJP_HERRAMIENTAS, AJP_SECRETOS, AJP_CREDITOS, AJP_N };
 
 typedef struct {
     const char *seccion, *clave;
@@ -461,6 +461,18 @@ AJ_TECLA_DEF("rt",    "62", "1",   "Gatillo derecho",           "Right trigger")
   "Sí: el perfil que cargues tendrá todos los niveles abiertos. El juego lo guarda en la partida la próxima vez que guarde y no se puede deshacer: usa un perfil nuevo si quieres conservar el tuyo.",
   "Yes: the profile you load gets every level unlocked. The game writes it into the save the next time it saves and it cannot be undone: use a new profile if you want to keep yours.",
   "No;Sí", "No;Yes", "no", "Apagado: partida normal." },
+{ "Game", "contenido_cortado", AJ_ELEGIR, "no;si>RECOMP_CONTENIDO_CORTADO=1", "no", NULL,
+  "src/recuperado.c (RECOMP_CONTENIDO_CORTADO)", AJP_JUGAR, 0,
+  "Lo que LucasArts dejó apagado", "Content LucasArts switched off",
+  "Devuelve a las misiones enemigos, frases, público y escenas que venían en el disco apagados. Algunas misiones son más difíciles. No cambia los archivos del juego.",
+  "Brings back enemies, lines, crowds and events that shipped on the disc switched off. Some missions get harder. The game files are not changed.",
+  "No;Sí", "No;Yes", "no", "Apagado: el juego tal como salió." },
+{ "Game", "menu_secreto", AJ_ELEGIR, "no;si>RECOMP_MENU_SECRETO=1", "no", NULL,
+  "src/menu_secreto.c (RECOMP_MENU_SECRETO)", AJP_JUGAR, 0,
+  "Menú secreto de pruebas", "Secret test menu",
+  "El menú que usaba LucasArts para probar el juego, con niveles de demostración. Se abre durante la partida pulsando las dos palancas a la vez medio segundo (en teclado, Mayús izquierda + Ctrl izquierda) y se maneja con la cruceta, A y B. Algunas entradas pueden romper la partida.",
+  "The menu LucasArts used to test the game, with demo levels. During play, press both sticks together for half a second to open it (keyboard: left Shift + left Ctrl), then use the D-pad, A and B. Some entries can break the current game.",
+  "No;Sí", "No;Yes", "no", "Apagado: el menú no se puede abrir." },
 /* ---------------- [Developer] (solo con activo = si) ---------------- */
 { "Developer", "activo", AJ_ELEGIR, "no;si", "no", NULL,
   "lanzador: sin esto se ignora toda la sección", AJP_DEV, 0,

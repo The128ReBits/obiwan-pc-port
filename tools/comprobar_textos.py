@@ -103,6 +103,89 @@ def check_c(path, name, has_identifier=False):
     return count
 
 
+def setting_texts(source):
+    """(key, texts) for every row of aj_defs, with its row macros expanded."""
+    source = source.replace('\r\n', '\n').replace('\\\n', ' ')
+    body = source[source.index('aj_defs[] = {'):]
+    body = body[body.index('{') + 1:body.index('\n};')]
+    macros = {}
+    for name, params, value in re.findall(r'(?m)^#define[ \t]+(AJ_\w+)\(([^)]*)\)([^\n]*)', body):
+        macros[name] = ([param.strip() for param in params.split(',')], c_tokens(value))
+    body = re.sub(r'(?m)^#[^\n]*', '', body)
+
+    def split(tokens):
+        fields, depth = [[]], 0
+        for token in tokens:
+            depth += (token.group() == '(') - (token.group() == ')')
+            if token.group() == ',' and not depth:
+                fields.append([])
+            else:
+                fields[-1].append(token)
+        return fields
+
+    def rows(tokens):
+        i = 0
+        while i < len(tokens):
+            opener = tokens[i].group()
+            macro = macros.get(opener)
+            if macro:
+                i += 1
+            elif opener != '{':
+                i += 1
+                continue
+            close = ')' if macro else '}'
+            depth, end = 1, i + 1
+            while depth:
+                depth += (tokens[end].group() == tokens[i].group()) - (tokens[end].group() == close)
+                end += 1
+            fields = split(tokens[i + 1:end - 1])
+            if macro:
+                arguments = dict(zip(macro[0], fields))
+                expanded = [item for token in macro[1] for item in arguments.get(token.group(), [token])]
+                yield from rows(expanded)
+            else:
+                yield fields
+            i = end
+
+    def text(field):
+        return ''.join(ast.literal_eval(token.group()) for token in field if token.lastgroup == 'string')
+
+    for row in rows(c_tokens(body)):
+        yield text(row[1]), [text(row[i]) for i in (9, 10, 11, 12, 13, 14)]
+
+
+def check_settings():
+    path = TOOLS / 'configurador_obiwan_ajustes_tr.h'
+    known = {}
+    for line, args in c_calls(path.read_text(encoding='utf-8'), 'TR'):
+        columns = [c_string(arg, {}) for arg in args]
+        if len(columns) != 4 or not all(columns):
+            raise ValueError(f'{path.name}:{line}: expected en, fr, de and it')
+        if columns[0] in known:
+            raise ValueError(f'{path.name}:{line}: repeated text {columns[0]!r}')
+        known[columns[0]] = columns
+    program = (TOOLS / 'configurador_obiwan.c').read_text(encoding='utf-8')
+    own = set(re.findall(r'\{ "(\w+)", T_AJ_', program))
+    used, count = set(), 0
+    for key, (_, name, _, help_text, options_es, options) in setting_texts(
+            (TOOLS / 'obiwan_ajustes.h').read_text(encoding='utf-8')):
+        count += 1
+        if options.count(';') != options_es.count(';'):
+            raise ValueError(f'{key}: es and en do not have the same options')
+        if key in own:
+            continue
+        for text in filter(None, (name, help_text, options)):
+            if text not in known:
+                raise ValueError(f'{key}: {text!r} has no row in {path.name}')
+            used.add(text)
+        if options and len({column.count(';') for column in known[options]}) != 1:
+            raise ValueError(f'{key}: {options!r} does not have the same options in every language')
+    unused = set(known) - used
+    if unused:
+        raise ValueError(f'{path.name}: rows not used by any setting: {sorted(unused)}')
+    return count
+
+
 def python_fields(node, *, format_spec=False):
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         if not node.value and not format_spec:
@@ -148,12 +231,14 @@ def check_python(path):
 def main():
     try:
         settings = check_c(TOOLS / 'configurador_obiwan_textos.h', 'TX', has_identifier=True)
+        options = check_settings()
         setup = check_c(TOOLS / 'setup_obiwan.c', 'T5')
         python = check_python(TOOLS / 'instalar_obiwan.py')
     except (OSError, SyntaxError, ValueError) as error:
         print(error, file=sys.stderr)
         return 1
     print(f'configurador_obiwan_textos.h: {settings} TX rows OK')
+    print(f'obiwan_ajustes.h: {options} settings with fr, de and it OK')
     print(f'setup_obiwan.c: {setup} T5 calls OK')
     print('instalar_obiwan.py: ' + ', '.join(f'{count} {name}' for name, count in python.items()) + ' messages OK')
     print('All messages have five language columns with matching format placeholders.')

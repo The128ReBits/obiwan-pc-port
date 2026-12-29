@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include "recomp_types.h"
 #include "tas.h"
+#include "menu_secreto.h"
 
 void obiwan_quitado_orig(void);
 void obiwan_pad_read_orig(void);
@@ -37,7 +38,7 @@ void Xbe_XInputGetState(void)
     int active = 0;
 
     if (trace < 0) trace = mando_option("RECOMP_MANDO_TRACE");
-    if (!trace && !tas_active()) {
+    if (!trace && !tas_active() && !menu_secreto_on()) {
         obiwan_pad_read_orig();
         return;
     }
@@ -46,6 +47,7 @@ void Xbe_XInputGetState(void)
     state = MEM32(g_esp + 8);
     obiwan_pad_read_orig();
     tas_pad(caller, state);
+    menu_secreto_pad(handle, state);
     if (!trace) return;
     if (g_eax == 0) {
         unsigned i;

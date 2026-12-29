@@ -2087,7 +2087,7 @@ static void bridge_HalReturnToFirmware(void)
         fprintf(stderr, "  [KERNEL] exit requested, guest esp=0x%08X:\n", g_esp);
         for (i = 0; i < 200; i++) {
             uint32_t a = g_esp + i * 4;
-            if (a < 0x00010000u || a >= 0x04000000u) break;
+            if (a < 0x00010000u || !bridge_va_mapped(a, 4)) break;
             fprintf(stderr, "    GS %08X %08X\n", a,
                     *(const uint32_t *)(mem + a));
         }
@@ -2371,9 +2371,9 @@ void xbox_FpsClampOnFlip(void)
         if (!said_cvar) { said_cvar = 1; fprintf(stderr, "[FIX] sys_fpsclamp 120 -> %d (cvar)\n", n); }
     }
     obj = BRIDGE_MEM32(0x00481684u);
-    if (obj < 0x10000u || obj > 0x04000000u - 0x48u) return;
+    if (obj < 0x10000u || !bridge_va_mapped(obj, 0x48u)) return;
     tmr = BRIDGE_MEM32(obj + 0x44u);
-    if (tmr < 0x10000u || tmr > 0x04000000u - 0x30u) return;
+    if (tmr < 0x10000u || !bridge_va_mapped(tmr, 0x30u)) return;
     if (BRIDGE_MEM32(tmr + 0x2Cu) == 0x42F00000u) {
         BRIDGE_MEM32(tmr + 0x2Cu) = want;
         if (!said_timer) {
@@ -2527,7 +2527,7 @@ static uint32_t gpuwait_event_va(void)
     if (!g_gpuwait_dev_ptr)
         return 0;
     dev = BRIDGE_MEM32(g_gpuwait_dev_ptr);
-    if (dev < 0x10000u || dev >= 0x04000000u)
+    if (dev < 0x10000u || !bridge_va_mapped(dev, 4))
         return 0;                                  /* no device yet */
     return dev + g_gpuwait_off;
 }
@@ -8505,7 +8505,7 @@ static HANDLE ke_guest_event(uint32_t guest_va, int *type)
         return NULL;
     if (guest_va < 0x10000u || (guest_va & 3u))
         return NULL;
-    if (guest_va >= 0x04000000u && (guest_va < 0x80000000u || guest_va >= 0x84000000u))
+    if (!bridge_va_mapped(guest_va, 4))
         return NULL;                               /* RAM or the contiguous window */
     hdr = BRIDGE_MEM32(guest_va);
     if (((hdr & 0xFFu) != 0 && (hdr & 0xFFu) != 1) || ((hdr >> 16) & 0xFFu) != 4)

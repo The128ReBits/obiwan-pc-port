@@ -33,6 +33,7 @@ volatile int xbox_frontend_hint = -1; /* as in nv2a_gpu_tt_shims.c */
 volatile int xbox_boot_logo;          /* as in nv2a_gpu_tt_shims.c */
 
 float xbox_GfxAspect(void) { return 16.0f / 9.0f; }
+size_t xbox_GetMappedSize(void) { return GUEST_SIZE; }
 
 int xbox_RecompFix(const char *name)
 {

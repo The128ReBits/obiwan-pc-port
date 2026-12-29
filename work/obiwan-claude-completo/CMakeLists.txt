@@ -155,7 +155,7 @@ set(_wrapped_symbols
   sub_0002F7A0 sub_00118540 sub_00036750 sub_0007F550
   LoadProfileSavegame sub_00370460 sub_00062AB0 sub_0036B1D0 sub_00233350
   sub_0009B700 Xbe_XInputGetState sub_0036AFA0 sub_000E31D0
-  sub_0021BFF0 sub_002DEC4A sub_002CAFA0)
+  sub_0021BFF0 sub_002DEC4A sub_002CAFA0 sub_001D21F0)
 list(JOIN _wrapped_symbols "|" _wrapped_pattern)
 foreach(_g IN LISTS GENERATED)
   file(STRINGS "${_g}" _wrapped_body REGEX "^void (${_wrapped_pattern})\\(void\\)$")
@@ -221,6 +221,7 @@ obiwan_force_include_gen(sub_0036AFA0 "${CMAKE_CURRENT_SOURCE_DIR}/src/submit_gp
 obiwan_force_include_gen(sub_00062AB0 "${CMAKE_CURRENT_SOURCE_DIR}/src/sombras_gen.h" "shadow caster draw")
 obiwan_force_include_gen(sub_00233350 "${CMAKE_CURRENT_SOURCE_DIR}/src/sombras_blob_gen.h" "blob shadow build")
 obiwan_force_include_gen(sub_000E31D0 "${CMAKE_CURRENT_SOURCE_DIR}/src/ambito_gen.h" "script scope variable lookup")
+obiwan_force_include_gen(sub_001D21F0 "${CMAKE_CURRENT_SOURCE_DIR}/src/postura_gen.h" "actor animation table index")
 if(MSVC AND DEFINED ENV{OBIWAN_BUILD_PYTHON} AND NOT "$ENV{RECOMP_FIX_BUILD_SPLIT}" STREQUAL "0")
   set(_chunk "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen/recomp_0048.c")
   if(_chunk IN_LIST GENERATED)
@@ -273,7 +274,7 @@ if(MSVC AND OBIWAN_MSVC_OPT_HUGE)
   list(LENGTH _huge_files _huge_count)
   message(STATUS "MSVC huge-function optimisation: ${_huge_count} generated files")
 endif()
-add_executable(obiwan_recomp src/main.c src/manual.c src/perfil.c src/panoramica.c src/desbloqueo.c src/apu_rapido.c src/mando.c src/submit_gpu.c src/sombras.c src/ambito.c src/tas.c ${GENERATED})
+add_executable(obiwan_recomp src/main.c src/manual.c src/perfil.c src/panoramica.c src/desbloqueo.c src/apu_rapido.c src/mando.c src/submit_gpu.c src/sombras.c src/ambito.c src/postura.c src/recuperado.c src/menu_secreto.c src/tas.c ${GENERATED})
 target_include_directories(obiwan_recomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen")
 if(WIN32)
   # UTF-8 process code page for non-ASCII install and save folders (see the file).

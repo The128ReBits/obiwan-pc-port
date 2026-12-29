@@ -9,7 +9,8 @@
  *      y su nombre en las dos columnas de opciones; amplía aj_defecto si
  *      el idioma se debe seleccionar automáticamente en Windows.
  * AjDef en tools/obiwan_ajustes.h solo tiene campos es/en para el nombre,
- * la ayuda y las opciones de cada ajuste. Para los demás idiomas se usa el inglés.
+ * la ayuda y las opciones de cada ajuste. Los demás idiomas están en
+ * tools/configurador_obiwan_ajustes_tr.h.
  * Los %ls, %d, %lu... son huecos que rellena el programa: mantenlos en el mismo orden. */
 
 #ifndef TX_IDIOMAS
@@ -22,10 +23,10 @@ TX(T_TITULO,            "Configurar Obi-Wan", "Configure Obi-Wan",
     "Configurer Obi-Wan",
     "Obi-Wan konfigurieren",
     "Configura Obi-Wan")
-TX(T_SUBTITULO,         "Star Wars: Obi-Wan · port de PC hecho por aficionados", "Star Wars: Obi-Wan · fan-made PC port",
-    "Star Wars: Obi-Wan · portage PC réalisé par des fans",
-    "Star Wars: Obi-Wan · PC-Portierung von Fans",
-    "Star Wars: Obi-Wan · porting per PC realizzato dai fan")
+TX(T_SUBTITULO,         "Star Wars: Obi-Wan · port de PC hecho por The128ReBits", "Star Wars: Obi-Wan · PC port by The128ReBits",
+    "Star Wars: Obi-Wan · portage PC par The128ReBits",
+    "Star Wars: Obi-Wan · PC-Portierung von The128ReBits",
+    "Star Wars: Obi-Wan · porting per PC di The128ReBits")
 TX(T_NAV_JUGAR,         "Jugar", "Play",
     "Jouer",
     "Spielen",
@@ -1290,6 +1291,30 @@ TX(T_AJ_RESPLANDOR_OPCS, "No;Suave;Medio;Fuerte", "No;Soft;Medium;Strong",
     "Non;Léger;Moyen;Fort",
     "Nein;Leicht;Mittel;Stark",
     "No;Leggero;Medio;Forte")
+TX(T_AJ_CORTADO_NOMBRE, "Lo que LucasArts dejó apagado", "Content LucasArts switched off",
+    "Contenu désactivé par LucasArts",
+    "Von LucasArts abgeschaltete Inhalte",
+    "Contenuti disattivati da LucasArts")
+TX(T_AJ_CORTADO_AYUDA, "Devuelve a las misiones enemigos, frases, público y escenas que venían en el disco apagados. Algunas misiones son más difíciles. No cambia los archivos del juego.", "Brings back enemies, lines, crowds and events that shipped on the disc switched off. Some missions get harder. The game files are not changed.",
+    "Rétablit dans les missions des ennemis, des répliques, du public et des événements présents sur le disque mais désactivés. Certaines missions sont plus difficiles. Les fichiers du jeu ne sont pas modifiés.",
+    "Bringt Gegner, Sätze, Publikum und Ereignisse zurück, die abgeschaltet auf der Disc liegen. Einige Missionen werden schwerer. Die Spieldateien werden nicht verändert.",
+    "Riporta nelle missioni nemici, battute, pubblico ed eventi presenti sul disco ma disattivati. Alcune missioni diventano più difficili. I file del gioco non vengono modificati.")
+TX(T_AJ_CORTADO_OPCS, "No;Sí", "No;Yes",
+    "Non;Oui",
+    "Nein;Ja",
+    "No;Sì")
+TX(T_AJ_MENUSEC_NOMBRE, "Menú secreto de pruebas", "Secret test menu",
+    "Menu de test secret",
+    "Geheimes Testmenü",
+    "Menu di prova segreto")
+TX(T_AJ_MENUSEC_AYUDA, "El menú que usaba LucasArts para probar el juego, con niveles de demostración. Se abre durante la partida pulsando las dos palancas a la vez medio segundo (en teclado, Mayús izquierda + Ctrl izquierda) y se maneja con la cruceta, A y B. Algunas entradas pueden romper la partida.", "The menu LucasArts used to test the game, with demo levels. During play, press both sticks together for half a second to open it (keyboard: left Shift + left Ctrl), then use the D-pad, A and B. Some entries can break the current game.",
+    "Le menu utilisé par LucasArts pour tester le jeu, avec des niveaux de démonstration. En jeu, appuyez sur les deux sticks pendant une demi-seconde pour l’ouvrir (clavier : Maj gauche + Ctrl gauche), puis utilisez la croix, A et B. Certaines entrées peuvent bloquer la partie en cours.",
+    "Das Menü, mit dem LucasArts das Spiel getestet hat, samt Demo-Levels. Im Spiel eine halbe Sekunde lang beide Sticks drücken (Tastatur: linke Umschalttaste + linke Strg-Taste), dann mit Steuerkreuz, A und B bedienen. Einige Einträge können das laufende Spiel beschädigen.",
+    "Il menu usato da LucasArts per provare il gioco, con livelli dimostrativi. Durante la partita premi insieme le due levette per mezzo secondo (tastiera: Maiusc sinistro + Ctrl sinistro), poi usa la croce direzionale, A e B. Alcune voci possono bloccare la partita in corso.")
+TX(T_AJ_MENUSEC_OPCS, "No;Sí", "No;Yes",
+    "Non;Oui",
+    "Nein;Ja",
+    "No;Sì")
 TX(T_AJ_REBOTE_NOMBRE, "Luz de sables y fuegos", "Light from sabers and fires",
     "Lumière des sabres et des feux",
     "Licht von Schwertern und Feuer",
@@ -1316,6 +1341,291 @@ TX(T_AJ_REFLEJOS_OPCS, "No;Suaves;Medios;Fuertes", "No;Soft;Medium;Strong",
     "Non;Légers;Moyens;Forts",
     "Nein;Leicht;Mittel;Stark",
     "No;Leggeri;Medi;Forti")
+TX(T_NAV_SECRETOS, "Secretos", "Secrets", "Secrets", "Geheimnisse", "Segreti")
+TX(T_SX_TITULO, "Secretos y curiosidades", "Secrets and curiosities",
+    "Secrets et curiosités",
+    "Geheimnisse und Kuriositäten",
+    "Segreti e curiosità")
+TX(T_SX_INTRO, "El disco de Obi-Wan guarda cosas que casi nadie ha visto: partes de misiones apagadas, voces que nunca suenan, un menú de pruebas y notas de quienes lo programaron. Aquí está todo lo encontrado y cómo verlo. Ojo: cuenta detalles de las misiones.", "The Obi-Wan disc holds things almost nobody has seen: parts of missions that were switched off, voices that never play, a test menu and notes left by the people who programmed it. This page lists what was found and how to see it. Beware: it contains spoilers.",
+    "Le disque d’Obi-Wan contient des choses que presque personne n’a vues : des parties de missions désactivées, des voix jamais entendues, un menu de test et des notes laissées par les programmeurs. Cette page présente ce qui a été trouvé et comment le voir. Attention : elle dévoile des passages du jeu.",
+    "Auf der Obi-Wan-Disc liegen Dinge, die fast niemand gesehen hat: abgeschaltete Missionsteile, nie abgespielte Stimmen, ein Testmenü und Notizen der Programmierer. Diese Seite zeigt, was gefunden wurde und wie man es sieht. Achtung: Sie verrät Einzelheiten der Missionen.",
+    "Il disco di Obi-Wan contiene cose che quasi nessuno ha visto: parti di missioni disattivate, voci mai riprodotte, un menu di prova e note lasciate dai programmatori. Questa pagina elenca ciò che è stato trovato e come vederlo. Attenzione: contiene anticipazioni.")
+TX(T_SX_ACTIVAR, "Cómo activarlo", "How to turn it on",
+    "Comment l’activer",
+    "So wird es eingeschaltet",
+    "Come attivarlo")
+TX(T_SX_ACTIVAR_N, "Cambia aquí lo que quieras, pulsa Guardar y empieza la misión. Para probar una misión suelta, desbloquea los niveles en un perfil de jugador nuevo: el desbloqueo queda escrito en la partida y no se puede deshacer.", "Change what you like here, press Save and start the mission. To try a single mission, unlock the levels on a new player profile: the unlock is written to the save and cannot be undone.",
+    "Modifiez ici ce que vous voulez, enregistrez, puis lancez la mission. Pour essayer une seule mission, débloquez les niveaux avec un nouveau profil de joueur : le déblocage est écrit dans la sauvegarde et ne peut pas être annulé.",
+    "Hier nach Wunsch ändern, speichern und die Mission starten. Um eine einzelne Mission zu testen, die Level mit einem neuen Spielerprofil freischalten: Die Freischaltung wird in den Spielstand geschrieben und lässt sich nicht rückgängig machen.",
+    "Cambia qui ciò che vuoi, salva e avvia la missione. Per provare una sola missione, sblocca i livelli con un nuovo profilo giocatore: lo sblocco viene scritto nel salvataggio e non si può annullare.")
+TX(T_SX_MISIONES, "Lo que vuelve en cada misión", "What comes back in each mission",
+    "Ce qui revient dans chaque mission",
+    "Was in den Missionen zurückkehrt",
+    "Cosa ritorna in ogni missione")
+TX(T_SX_MISIONES_N, "Todo esto aparece con «Lo que LucasArts dejó apagado» en Sí. Las voces recuperadas no llevan subtítulos.", "All of this appears with “Content LucasArts switched off” set to Yes. The restored voices have no subtitles.",
+    "Tout ceci apparaît quand « Contenu désactivé par LucasArts » est sur Oui. Les voix rétablies n’ont pas de sous-titres.",
+    "All das erscheint, wenn „Von LucasArts abgeschaltete Inhalte“ auf Ja steht. Die zurückgeholten Stimmen haben keine Untertitel.",
+    "Tutto questo appare con «Contenuti disattivati da LucasArts» su Sì. Le voci recuperate non hanno sottotitoli.")
+TX(T_SX_M_ARENA, "ARENA DE BATALLA", "SABER ARENA",
+    "ARÈNE DE COMBAT",
+    "LICHTSCHWERT-ARENA",
+    "ARENA SPADA")
+TX(T_SX_M_ARENA_T, "Al ganar la primera arena, el robot de entrenamiento anuncia tu victoria. En la de Depa Billaba, Qui-Gon te habla si pierdes.", "When you win the first arena, the training robot announces your victory. In Depa Billaba’s, Qui-Gon speaks to you if you lose.",
+    "Quand vous gagnez la première arène, le robot d’entraînement annonce votre victoire. Dans celle de Depa Billaba, Qui-Gon vous parle si vous perdez.",
+    "Nach dem Sieg in der ersten Arena verkündet der Trainingsroboter den Erfolg. In der Arena von Depa Billaba spricht Qui-Gon nach einer Niederlage.",
+    "Quando vinci la prima arena, il robot di addestramento annuncia la vittoria. In quella di Depa Billaba, Qui-Gon ti parla se perdi.")
+TX(T_SX_M_INFORM, "EL INFORMADOR", "THE INFORMANT",
+    "L’INFORMATEUR",
+    "DER INFORMANT",
+    "L’INFORMATORE")
+TX(T_SX_M_INFORM_T, "Dos parejas de barriles explosivos. Si te acercas, el matón que está al lado les dispara para hacerlos estallar.", "Two pairs of explosive barrels. If you get close, the thug next to them shoots them to blow them up.",
+    "Deux paires de barils explosifs. Si vous approchez, le voyou posté à côté leur tire dessus pour les faire exploser.",
+    "Zwei Paare explosiver Fässer. Wer näher kommt, erlebt, wie der Schläger daneben darauf schießt und sie sprengt.",
+    "Due coppie di barili esplosivi. Se ti avvicini, il teppista lì accanto spara per farli esplodere.")
+TX(T_SX_M_HETH, "EL SECRETO DE BLACK HETH", "SECRET OF THE BLACK HETH",
+    "LE SECRET DU HETH NOIR",
+    "DIE SCHWARZEN HETH",
+    "IL SEGRETO DELLO HETH NERO")
+TX(T_SX_M_HETH_T, "Tres matones más, que llegan montados en los vehículos.", "Three more thugs, who arrive riding in the vehicles.",
+    "Trois voyous de plus, qui arrivent à bord des véhicules.",
+    "Drei weitere Schläger, die in den Fahrzeugen ankommen.",
+    "Altri tre teppisti, che arrivano a bordo dei veicoli.")
+TX(T_SX_M_CIENAGA, "EN LA CIÉNAGA JIN’HA", "IN THE JIN’HA SWAMP",
+    "LE MARAIS DES JIN’HA",
+    "IM SUMPF DER JIN’HA",
+    "NELLA PALUDE JIN’HA")
+TX(T_SX_M_CIENAGA_T, "Qui-Gon te avisa de que puede haber más Jin’ha cerca.", "Qui-Gon warns you that more Jin’ha may be near.",
+    "Qui-Gon vous prévient que d’autres Jin’ha peuvent être proches.",
+    "Qui-Gon warnt vor weiteren Jin’ha in der Nähe.",
+    "Qui-Gon ti avverte che potrebbero esserci altri Jin’ha vicini.")
+TX(T_SX_M_FUGA, "¡FUGA!", "ESCAPE!",
+    "LA FUITE",
+    "FLUCHT!",
+    "FUGA!")
+TX(T_SX_M_FUGA_T, "En la sala de los ascensores despiertan y atacan cinco Jin’ha más, y cuatro elevadores de la mina se ponen en marcha.", "In the elevator hall, five more Jin’ha wake up and attack, and four mine lifts start moving.",
+    "Dans la salle des ascenseurs, cinq Jin’ha de plus se réveillent et attaquent, et quatre monte-charges de la mine se mettent en marche.",
+    "In der Aufzughalle erwachen fünf weitere Jin’ha und greifen an, und vier Grubenaufzüge setzen sich in Bewegung.",
+    "Nella sala degli ascensori altri cinque Jin’ha si svegliano e attaccano, e quattro montacarichi della miniera si mettono in moto.")
+TX(T_SX_M_TRAICION, "TRAICIÓN", "BETRAYAL",
+    "LA TRAHISON",
+    "VERRAT!",
+    "TRADIMENTO")
+TX(T_SX_M_TRAICION_T, "Una explosión más grande, dos droides más en cada oleada del puente y tres voces: Qui-Gon te cede el paso, avisa de que no podréis aguantar contra tantos droides y se oye otra sobre cortar el gas.", "A bigger explosion, two more droids in each wave on the bridge and three voices: Qui-Gon lets you lead, warns that you cannot hold out against so many droids, and another line is about shutting off the gas.",
+    "Une explosion plus grande, deux droïdes de plus par vague sur le pont et trois voix : Qui-Gon vous laisse passer devant, prévient que vous ne tiendrez pas contre autant de droïdes, et une autre parle de couper le gaz.",
+    "Eine größere Explosion, zwei weitere Droiden pro Welle auf der Brücke und drei Stimmen: Qui-Gon lässt dir den Vortritt, warnt vor der Übermacht der Droiden, und ein weiterer Satz handelt vom Abschalten des Gases.",
+    "Un’esplosione più grande, due droidi in più per ogni ondata sul ponte e tre voci: Qui-Gon ti lascia andare avanti, avverte che non potrete resistere a tanti droidi, e un’altra parla di chiudere il gas.")
+TX(T_SX_M_POLIZON, "POLIZÓN", "STOWAWAY",
+    "LE CLANDESTIN",
+    "BLINDER PASSAGIER",
+    "CLANDESTINO")
+TX(T_SX_M_POLIZON_T, "Tres premios escondidos juntos: salud completa, Fuerza ilimitada e invencibilidad.", "Three hidden rewards in one place: full health, unlimited Force and invincibility.",
+    "Trois récompenses cachées au même endroit : santé complète, Force illimitée et invincibilité.",
+    "Drei versteckte Belohnungen an einem Ort: volle Gesundheit, unbegrenzte Macht und Unverwundbarkeit.",
+    "Tre premi nascosti nello stesso punto: salute completa, Forza illimitata e invincibilità.")
+TX(T_SX_M_PALACIO, "DENTRO DEL PALACIO", "WITHIN THE PALACE",
+    "AU COEUR DU PALAIS",
+    "IM PALAST",
+    "ALL’INTERNO DEL PALAZZO")
+TX(T_SX_M_PALACIO_T, "Si muere la guía, Obi-Wan se lo cuenta a Qui-Gon. Si muere el soldado herido, reconoce que ha fallado.", "If the guide dies, Obi-Wan tells Qui-Gon. If the wounded soldier dies, he admits that he has failed.",
+    "Si la guide meurt, Obi-Wan l’annonce à Qui-Gon. Si le soldat blessé meurt, il reconnaît son échec.",
+    "Stirbt die Führerin, berichtet Obi-Wan es Qui-Gon. Stirbt der verwundete Soldat, gesteht er sein Versagen ein.",
+    "Se la guida muore, Obi-Wan lo dice a Qui-Gon. Se muore il soldato ferito, ammette di aver fallito.")
+TX(T_SX_M_REINA, "UNA REINA EN PELIGRO", "A QUEEN IN PERIL",
+    "UNE REINE EN PÉRIL",
+    "EINE KÖNIGIN IN GEFAHR",
+    "UNA REGINA IN PERICOLO")
+TX(T_SX_M_REINA_T, "El civil que te da granadas habla al entregarlas (solo con el disco de EE. UU.).", "The civilian who gives you grenades speaks as he hands them over (USA disc only).",
+    "Le civil qui vous donne des grenades parle en vous les remettant (disque américain uniquement).",
+    "Der Zivilist, der dir Granaten gibt, spricht bei der Übergabe (nur mit der US-Disc).",
+    "Il civile che ti dà le granate parla mentre te le consegna (solo con il disco USA).")
+TX(T_SX_M_TUSKEN, "EL JEFE TUSKEN", "THE TUSKEN CHIEF",
+    "LE CHEF TUSKEN",
+    "DER TUSKEN-HÄUPTLING",
+    "IL CAPO DEI TUSKEN")
+TX(T_SX_M_TUSKEN_T, "Se oye al público de Tusken durante el combate.", "The Tusken crowd can be heard during the fight.",
+    "On entend le public tusken pendant le combat.",
+    "Während des Kampfes ist das Tusken-Publikum zu hören.",
+    "Durante il combattimento si sente il pubblico dei Tusken.")
+TX(T_SX_M_CAUTIVOS, "CAUTIVOS DE LA FEDERACIÓN", "CAPTIVES OF THE FEDERATION",
+    "PRISONNIERS DE LA FÉDÉRATION",
+    "GEFANGENE DER FÖDERATION",
+    "PRIGIONIERI DELLA FEDERAZIONE")
+TX(T_SX_M_CAUTIVOS_T, "Asha te da tres avisos por radio, el jefe del pelotón te anima a seguir y, al final, seis pilotos corren hacia la salida y lo celebran.", "Asha gives you three radio messages, the squad leader urges you on and, at the end, six pilots run for the exit and celebrate.",
+    "Asha vous envoie trois messages radio, le chef d’escouade vous encourage et, à la fin, six pilotes courent vers la sortie et fêtent leur évasion.",
+    "Asha meldet sich dreimal per Funk, der Truppführer treibt dich an, und am Ende rennen sechs Piloten jubelnd zum Ausgang.",
+    "Asha ti manda tre messaggi radio, il caposquadra ti incita e, alla fine, sei piloti corrono verso l’uscita ed esultano.")
+TX(T_SX_M_ENCALL, "¡ENCALLADOS!", "GROUNDED!",
+    "CLOUÉS AU SOL",
+    "DER HANGAR",
+    "A TERRA!")
+TX(T_SX_M_ENCALL_T, "Asha explica por qué hay que destruir los radares, un soldado de Naboo más se une al ataque del patio, cuatro rehenes te dan las gracias y un droide ordena disparar a los prisioneros. En la segunda parte, un cañón de la terraza te dispara.", "Asha explains why the radar dishes must be destroyed, one more Naboo soldier joins the courtyard attack, four hostages thank you and a droid orders the prisoners shot. In part two, a cannon on the terrace fires at you.",
+    "Asha explique pourquoi il faut détruire les radars, un soldat de Naboo de plus participe à l’attaque de la cour, quatre otages vous remercient et un droïde ordonne d’abattre les prisonniers. Dans la seconde partie, un canon sur la terrasse vous tire dessus.",
+    "Asha erklärt, warum die Radarschüsseln zerstört werden müssen, ein weiterer Naboo-Soldat greift im Hof mit an, vier Geiseln bedanken sich, und ein Droide befiehlt, die Gefangenen zu erschießen. Im zweiten Teil feuert eine Kanone auf der Terrasse auf dich.",
+    "Asha spiega perché bisogna distruggere i radar, un altro soldato di Naboo si unisce all’attacco nel cortile, quattro ostaggi ti ringraziano e un droide ordina di sparare ai prigionieri. Nella seconda parte, un cannone sulla terrazza ti spara.")
+TX(T_SX_M_AYUDA, "AYUDA VALIOSA", "VALUABLE ASSISTANCE",
+    "UNE AIDE PRÉCIEUSE",
+    "WERTVOLLE HILFE",
+    "ASSISTENZA PREZIOSA")
+TX(T_SX_M_AYUDA_T, "Al empezar, el jefe del pelotón te pide por radio que protejas a sus hombres.", "At the start, the squad leader asks you by radio to protect his men.",
+    "Au début, le chef d’escouade vous demande par radio de protéger ses hommes.",
+    "Zu Beginn bittet dich der Truppführer per Funk, seine Männer zu schützen.",
+    "All’inizio, il caposquadra ti chiede via radio di proteggere i suoi uomini.")
+TX(T_SX_MENU, "El menú de pruebas", "The test menu",
+    "Le menu de test",
+    "Das Testmenü",
+    "Il menu di prova")
+TX(T_SX_K_ABRIR, "Abrirlo", "Opening it",
+    "L’ouvrir",
+    "Öffnen",
+    "Aprirlo")
+TX(T_SX_K_ABRIR_T, "Pon «Menú secreto de pruebas» en Sí. Durante una misión, pulsa las dos palancas a la vez medio segundo (en teclado, Mayús izquierda + Ctrl izquierda). Lo mismo lo cierra. Se maneja con la cruceta o la palanca izquierda; A elige y B vuelve atrás.", "Set “Secret test menu” to Yes. During a mission, press both sticks together for half a second (keyboard: left Shift + left Ctrl). The same closes it. Move with the D-pad or left stick; A selects and B goes back.",
+    "Mettez « Menu de test secret » sur Oui. Pendant une mission, appuyez sur les deux sticks pendant une demi-seconde (clavier : Maj gauche + Ctrl gauche). Le même geste le ferme. Déplacez-vous avec la croix ou le stick gauche ; A valide et B revient en arrière.",
+    "„Geheimes Testmenü“ auf Ja stellen. In einer Mission eine halbe Sekunde lang beide Sticks drücken (Tastatur: linke Umschalttaste + linke Strg-Taste). Genauso wird es geschlossen. Bewegen mit Steuerkreuz oder linkem Stick; A wählt, B geht zurück.",
+    "Imposta «Menu di prova segreto» su Sì. Durante una missione, premi insieme le due levette per mezzo secondo (tastiera: Maiusc sinistro + Ctrl sinistro). Lo stesso gesto lo chiude. Muoviti con la croce direzionale o la levetta sinistra; A seleziona e B torna indietro.")
+TX(T_SX_K_TRUCOS, "Trucos", "Cheats",
+    "Triches",
+    "Cheats",
+    "Trucchi")
+TX(T_SX_K_TRUCOS_T, "DEBUG: d_nodamage te hace invencible y timescale cambia la velocidad del juego. SCRIPT COMMANDS: matar o revivir a Obi-Wan, o fallar la misión.", "DEBUG: d_nodamage makes you invincible and timescale changes the game speed. SCRIPT COMMANDS: kill or resurrect Obi-Wan, or fail the mission.",
+    "DEBUG : d_nodamage vous rend invincible et timescale change la vitesse du jeu. SCRIPT COMMANDS : tuer ou ressusciter Obi-Wan, ou échouer la mission.",
+    "DEBUG: d_nodamage macht unverwundbar, timescale ändert die Spielgeschwindigkeit. SCRIPT COMMANDS: Obi-Wan töten oder wiederbeleben oder die Mission scheitern lassen.",
+    "DEBUG: d_nodamage ti rende invincibile e timescale cambia la velocità del gioco. SCRIPT COMMANDS: uccidere o resuscitare Obi-Wan, o fallire la missione.")
+TX(T_SX_K_CREAR, "Crear personajes", "Spawning characters",
+    "Créer des personnages",
+    "Figuren erzeugen",
+    "Creare personaggi")
+TX(T_SX_K_CREAR_T, "TEST OBJECTS pone delante de ti personajes y objetos del juego.", "TEST OBJECTS places characters and objects from the game in front of you.",
+    "TEST OBJECTS place devant vous des personnages et des objets du jeu.",
+    "TEST OBJECTS stellt Figuren und Gegenstände des Spiels vor dich.",
+    "TEST OBJECTS mette davanti a te personaggi e oggetti del gioco.")
+TX(T_SX_K_DEMOS, "Niveles de demostración", "Demo levels",
+    "Niveaux de démonstration",
+    "Demo-Levels",
+    "Livelli dimostrativi")
+TX(T_SX_K_DEMOS_T, "En TEST LEVELS: demo1 es contra Mace Windu, demo2 contra el jefe Tusken y demo3 contra Darth Maul, con frases propias. Otros de la lista, como zoo o funhouse, no están en el disco y no cargan.", "In TEST LEVELS: demo1 is against Mace Windu, demo2 against the Tusken chief and demo3 against Darth Maul, with their own lines. Others on the list, such as zoo or funhouse, are not on the disc and do not load.",
+    "Dans TEST LEVELS : demo1 vous oppose à Mace Windu, demo2 au chef tusken et demo3 à Dark Maul, avec des répliques propres. D’autres de la liste, comme zoo ou funhouse, ne sont pas sur le disque et ne se chargent pas.",
+    "In TEST LEVELS: demo1 gegen Mace Windu, demo2 gegen den Tusken-Häuptling und demo3 gegen Darth Maul, mit eigenen Sätzen. Andere Einträge wie zoo oder funhouse sind nicht auf der Disc und laden nicht.",
+    "In TEST LEVELS: demo1 è contro Mace Windu, demo2 contro il capo dei Tusken e demo3 contro Darth Maul, con battute proprie. Altri della lista, come zoo o funhouse, non sono sul disco e non si caricano.")
+TX(T_SX_K_NADIE, "«NO ONE USES THIS MENU»", "«NO ONE USES THIS MENU»",
+    "« NO ONE USES THIS MENU »",
+    "„NO ONE USES THIS MENU“",
+    "«NO ONE USES THIS MENU»")
+TX(T_SX_K_NADIE_T, "Uno de los apartados se llama así de verdad: «nadie usa este menú».", "One of the sections is really called that.",
+    "Une des sections s’appelle vraiment ainsi : « personne n’utilise ce menu ».",
+    "Ein Abschnitt heißt wirklich so: „Niemand benutzt dieses Menü“.",
+    "Una delle sezioni si chiama davvero così: «nessuno usa questo menu».")
+TX(T_SX_MENU_N, "Es una herramienta interna: no se han probado todas las entradas y algunas pueden cerrar o romper la partida. Usa un perfil de jugador aparte.", "It is an internal tool: not every entry has been tried and some can close or break the current game. Use a separate player profile.",
+    "C’est un outil interne : toutes les entrées n’ont pas été essayées et certaines peuvent fermer ou bloquer la partie. Utilisez un profil de joueur séparé.",
+    "Es ist ein internes Werkzeug: Nicht alle Einträge wurden getestet, und einige können das Spiel beenden oder beschädigen. Am besten ein eigenes Spielerprofil verwenden.",
+    "È uno strumento interno: non tutte le voci sono state provate e alcune possono chiudere o bloccare la partita. Usa un profilo giocatore separato.")
+TX(T_SX_NORMAL, "Un secreto del juego normal", "A secret in the normal game",
+    "Un secret du jeu normal",
+    "Ein Geheimnis im normalen Spiel",
+    "Un segreto del gioco normale")
+TX(T_SX_NORMAL_T, "En la sala de control hay un globo holográfico de Naboo. Pulsa los cuatro botones pequeños de las pantallas y se apaga. No hace falta activar nada.", "The control room has a holographic globe of Naboo. Press the four small buttons on the screens and it switches off. Nothing needs to be turned on.",
+    "La salle de contrôle abrite un globe holographique de Naboo. Appuyez sur les quatre petits boutons des écrans et il s’éteint. Rien à activer.",
+    "Im Kontrollraum steht ein holografischer Globus von Naboo. Drückt man die vier kleinen Tasten an den Bildschirmen, geht er aus. Dafür muss nichts eingeschaltet werden.",
+    "Nella sala di controllo c’è un globo olografico di Naboo. Premi i quattro piccoli pulsanti degli schermi e si spegne. Non serve attivare nulla.")
+TX(T_SX_NOTAS, "Notas de los programadores", "Notes left by the programmers",
+    "Notes des programmeurs",
+    "Notizen der Programmierer",
+    "Note dei programmatori")
+TX(T_SX_NOTAS_N, "Están dentro de los archivos de las misiones y no se ven al jugar. Se copian tal como las escribieron, en inglés.", "They are inside the mission files and cannot be seen while playing. They are copied exactly as written.",
+    "Elles se trouvent dans les fichiers des missions et ne se voient pas en jouant. Elles sont reproduites telles quelles, en anglais.",
+    "Sie stehen in den Missionsdateien und sind beim Spielen nicht zu sehen. Sie sind unverändert auf Englisch wiedergegeben.",
+    "Si trovano nei file delle missioni e non si vedono giocando. Sono riportate come furono scritte, in inglese.")
+TX(T_SX_C_TIGRE, "Crouching sniper (hidden dragon)", "Crouching sniper (hidden dragon)",
+    "Crouching sniper (hidden dragon)",
+    "Crouching sniper (hidden dragon)",
+    "Crouching sniper (hidden dragon)")
+TX(T_SX_C_TIGRE_T, "El informador: un francotirador agachado con el nombre de la película «Tigre y dragón».", "The Informant: a crouching sniper named after the film Crouching Tiger, Hidden Dragon.",
+    "L’informateur : un tireur accroupi, d’après le film « Tigre et Dragon ».",
+    "Der Informant: ein geduckter Scharfschütze, benannt nach dem Film „Tiger and Dragon“.",
+    "L’informatore: un cecchino accovacciato, dal film «La tigre e il dragone».")
+TX(T_SX_C_XIANG, "Added by Chris because Xiang forgot", "Added by Chris because Xiang forgot",
+    "Added by Chris because Xiang forgot",
+    "Added by Chris because Xiang forgot",
+    "Added by Chris because Xiang forgot")
+TX(T_SX_C_XIANG_T, "«Lo añadió Chris porque a Xiang se le olvidó». Aparece en dos misiones.", "It appears in two missions.",
+    "« Ajouté par Chris parce que Xiang a oublié ». Présent dans deux missions.",
+    "„Von Chris hinzugefügt, weil Xiang es vergessen hat“. Steht in zwei Missionen.",
+    "«Aggiunto da Chris perché Xiang se n’è dimenticato». Compare in due missioni.")
+TX(T_SX_C_DARREN, "hey Darren and Brendan. Thanks for the work on the script.", "hey Darren and Brendan. Thanks for the work on the script.",
+    "hey Darren and Brendan. Thanks for the work on the script.",
+    "hey Darren and Brendan. Thanks for the work on the script.",
+    "hey Darren and Brendan. Thanks for the work on the script.")
+TX(T_SX_C_DARREN_T, "Ayuda valiosa: les da las gracias y les pide que cierren los comentarios con barras, porque su editor colorea así el texto.", "Valuable Assistance: the note goes on to ask them to end comments with slashes, because that is how the writer’s editor colours the text.",
+    "Une aide précieuse : la note les remercie et leur demande de fermer les commentaires par des barres, car son éditeur colore ainsi le texte.",
+    "Wertvolle Hilfe: Die Notiz dankt den beiden und bittet sie, Kommentare mit Schrägstrichen abzuschließen, weil der Editor den Text so einfärbt.",
+    "Assistenza preziosa: la nota li ringrazia e chiede di chiudere i commenti con le barre, perché il suo editor colora così il testo.")
+TX(T_SX_C_ROCAS, "This probably shouldn’t loop, but it’s so much fun!", "This probably shouldn’t loop, but it’s so much fun!",
+    "This probably shouldn’t loop, but it’s so much fun!",
+    "This probably shouldn’t loop, but it’s so much fun!",
+    "This probably shouldn’t loop, but it’s so much fun!")
+TX(T_SX_C_ROCAS_T, "«Seguramente no debería repetirse, ¡pero es divertidísimo!». Son unas rocas que caen sin parar en un nivel de pruebas.", "About rocks that keep falling in a test level.",
+    "« Ça ne devrait sans doute pas boucler, mais c’est tellement amusant ! ». Des rochers qui tombent sans fin dans un niveau de test.",
+    "„Das sollte wohl keine Schleife sein, macht aber solchen Spaß!“ Es geht um endlos fallende Felsen in einem Testlevel.",
+    "«Probabilmente non dovrebbe ripetersi, ma è troppo divertente!». Sono rocce che cadono senza fine in un livello di prova.")
+TX(T_SX_C_JARJAR, "…because Jar Jar’s DSC is gone…", "…because Jar Jar’s DSC is gone…",
+    "…because Jar Jar’s DSC is gone…",
+    "…because Jar Jar’s DSC is gone…",
+    "…because Jar Jar’s DSC is gone…")
+TX(T_SX_C_JARJAR_T, "Un enemigo se quedó fuera porque dependía de un archivo de Jar Jar que ya no existía.", "An enemy was left out because it relied on a Jar Jar file that no longer existed.",
+    "Un ennemi a été écarté car il dépendait d’un fichier de Jar Jar qui n’existait plus.",
+    "Ein Gegner entfiel, weil er eine Jar-Jar-Datei brauchte, die es nicht mehr gab.",
+    "Un nemico fu escluso perché dipendeva da un file di Jar Jar che non esisteva più.")
+TX(T_SX_C_DIOS, "TheVoiceOfGod / TerminateGod", "TheVoiceOfGod / TerminateGod",
+    "TheVoiceOfGod / TerminateGod",
+    "TheVoiceOfGod / TerminateGod",
+    "TheVoiceOfGod / TerminateGod")
+TX(T_SX_C_DIOS_T, "¡Encallados!: «la voz de Dios» es Asha por radio. «Acabar con Dios» la hace callar si muere Obi-Wan.", "Grounded!: the “voice of God” is Asha on the radio. “TerminateGod” silences her if Obi-Wan dies.",
+    "Cloués au sol : la « voix de Dieu » est Asha à la radio. « Éliminer Dieu » la fait taire si Obi-Wan meurt.",
+    "Der Hangar: Die „Stimme Gottes“ ist Asha am Funk. „Gott beenden“ lässt sie verstummen, wenn Obi-Wan stirbt.",
+    "A terra!: la «voce di Dio» è Asha alla radio. «Eliminare Dio» la zittisce se Obi-Wan muore.")
+TX(T_SX_C_CERA, "WaxOnWaxOff", "WaxOnWaxOff",
+    "WaxOnWaxOff",
+    "WaxOnWaxOff",
+    "WaxOnWaxOff")
+TX(T_SX_C_CERA_T, "«Dar cera, pulir cera», de Karate Kid: enciende y apaga las cascadas.", "From The Karate Kid: it switches the waterfalls on and off.",
+    "« Lustrer, frotter », de Karaté Kid : active et coupe les cascades.",
+    "„Auftragen, polieren“ aus Karate Kid: schaltet die Wasserfälle ein und aus.",
+    "«Dai la cera, togli la cera», da Karate Kid: accende e spegne le cascate.")
+TX(T_SX_C_LUNA, "ObiMoonWalk", "ObiMoonWalk",
+    "ObiMoonWalk",
+    "ObiMoonWalk",
+    "ObiMoonWalk")
+TX(T_SX_C_LUNA_T, "El paso lunar de Obi-Wan: así se llama lo que lo lleva andando a su punto de salida.", "The name of the step that walks Obi-Wan to his starting point.",
+    "Le moonwalk d’Obi-Wan : c’est le nom de ce qui l’amène à son point de départ.",
+    "Obi-Wans Moonwalk: So heißt der Teil, der ihn zu seinem Startpunkt gehen lässt.",
+    "Il moonwalk di Obi-Wan: così si chiama ciò che lo porta al punto di partenza.")
+TX(T_SX_C_TE, "Tea Party", "Tea Party",
+    "Tea Party",
+    "Tea Party",
+    "Tea Party")
+TX(T_SX_C_TE_T, "«La hora del té»: dos droides de combate charlando, que se callan cuando pasa algo interesante. Es de una versión antigua.", "Two battle droids chatting, who stop when something interesting happens. From an old version.",
+    "« L’heure du thé » : deux droïdes de combat bavardent et se taisent quand il se passe quelque chose. Vient d’une ancienne version.",
+    "„Teeparty“: Zwei Kampfdroiden plaudern und verstummen, wenn etwas Interessantes passiert. Aus einer alten Fassung.",
+    "«L’ora del tè»: due droidi da battaglia chiacchierano e tacciono quando succede qualcosa di interessante. Da una vecchia versione.")
+TX(T_SX_C_WEB, "2001/10/9", "2001/10/9",
+    "2001/10/9",
+    "2001/10/9",
+    "2001/10/9")
+TX(T_SX_C_WEB_T, "Las sombras de Coruscant: alguien pegó por error la dirección de una web china de deportes, con esa fecha.", "The Shadows of Coruscant: the address of a Chinese sports website, with that date, was left in the file.",
+    "Les Ombres de Coruscant : l’adresse d’un site sportif chinois, avec cette date, est restée dans le fichier.",
+    "Die Schatten von Coruscant: In der Datei blieb die Adresse einer chinesischen Sportseite mit diesem Datum stehen.",
+    "L’ombra di Coruscant: nel file è rimasto l’indirizzo di un sito sportivo cinese con questa data.")
+TX(T_SX_NO, "Lo que no se puede recuperar", "What cannot be restored",
+    "Ce qui ne peut pas être rétabli",
+    "Was sich nicht zurückholen lässt",
+    "Cosa non si può recuperare")
+TX(T_SX_NO_T, "Hay una misión entera cortada, «The Gauntlet», y una escena en el Lugar Sagrado: quedan sus instrucciones, pero los escenarios no están en el disco. También hay 484 voces grabadas que el juego no usa; de ellas han vuelto doce, porque en los archivos se ve en qué momento iban.", "A whole mission, “The Gauntlet”, and a scene at the Sacred Place were cut: their instructions remain, but the scenery is not on the disc. There are also 484 recorded voices the game does not use; twelve of them are back, because the files show when they were meant to play.",
+    "Une mission entière, « The Gauntlet », et une scène au Lieu sacré ont été coupées : leurs instructions restent, mais les décors ne sont pas sur le disque. Il y a aussi 484 voix enregistrées que le jeu n’utilise pas ; douze sont revenues, car les fichiers montrent à quel moment elles devaient passer.",
+    "Eine ganze Mission, „The Gauntlet“, und eine Szene am Heiligen Ort wurden gestrichen: Ihre Anweisungen sind noch da, die Schauplätze aber nicht auf der Disc. Außerdem gibt es 484 aufgenommene Stimmen, die das Spiel nicht benutzt; zwölf sind zurück, weil die Dateien zeigen, wann sie erklingen sollten.",
+    "Una missione intera, «The Gauntlet», e una scena nel Luogo Sacro furono tagliate: restano le istruzioni, ma gli scenari non sono sul disco. Ci sono anche 484 voci registrate che il gioco non usa; dodici sono tornate, perché i file mostrano in quale momento andavano.")
+TX(T_CREDITOS_GITHUB, "GitHub", "GitHub",
+    "GitHub",
+    "GitHub",
+    "GitHub")
 TX(T_SEC_LUZ, "Iluminación nueva", "New lighting",
     "Nouvel éclairage",
     "Neue Beleuchtung",

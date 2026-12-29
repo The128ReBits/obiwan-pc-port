@@ -32,6 +32,8 @@ uint8_t *guest;
 #define PADST 0x00210000u
 #define CHANNEL 0x00230000u
 
+size_t xbox_GetMappedSize(void) { return GUEST_SIZE; }
+
 static unsigned opt_pad, opt_frames = 200, opt_extra, opt_slow, opt_old, frame;
 static uint32_t digest = 2166136261u;
 static uint32_t rnd_pad;

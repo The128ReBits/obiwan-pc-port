@@ -40,6 +40,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "recomp_types.h"
+#include "guest_ram.h"
 
 extern volatile uint64_t g_ws_cam_tick;
 extern volatile int xbox_opening_crawl;
@@ -121,7 +122,7 @@ static int pan_front_end(void)
 static int opening_crawl_active(void)
 {
     uint32_t overlay = MEM32(0x49B864u);
-    return overlay >= 0x10000u && overlay <= 0x04000000u - 0x74u &&
+    return overlay >= 0x10000u && overlay <= GUEST_RAM_END - 0x74u &&
            MEM32(overlay) == 0x003C1214u &&
            MEM8(overlay + 0x10u) != 0;
 }

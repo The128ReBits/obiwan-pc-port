@@ -76,7 +76,7 @@ Get-ChildItem -Directory $tests | Sort-Object Name | ForEach-Object {
     if ($name -eq 'd3d8_smoke' -or $name -like '*_posix' -or $skip.ContainsKey($name)) { return }
     Invoke-Step $name {
         # These tests map the synthetic conformance XBE and need it on a clean checkout.
-        if ($name -in 'apu_phys', 'kernel_events', 'memory_regressions') {
+        if ($name -in 'apu_phys', 'heap_window', 'kernel_events', 'memory_regressions') {
             $xbe = Join-Path $runtime 'tools/conformance/test.xbe'
             if (-not (Test-Path -LiteralPath $xbe)) {
                 Invoke-Native python @((Join-Path $runtime 'tools/conformance/mkxbe.py'), $xbe)
@@ -109,6 +109,9 @@ Invoke-Step 'perf_offline' {
 #    models the generated 0xE31D0 instead of compiling it: no game code needed.
 Invoke-Step 'scope_null' {
     Invoke-Native (Join-Path $repo 'work\obiwan-claude-completo\tests\scope_null\run.cmd') @((Join-Path $out 'scope_null'))
+}
+Invoke-Step 'pose_holster' {
+    Invoke-Native (Join-Path $repo 'work\obiwan-claude-completo\tests\pose_holster\run.cmd') @((Join-Path $out 'pose_holster'))
 }
 
 if ($Only.Count -gt 0) {

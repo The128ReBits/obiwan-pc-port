@@ -1,4 +1,5 @@
 #include "recomp_types.h"
+#include "guest_ram.h"
 
 void obiwan_flush_orig(void);
 void sub_00370430(void);
@@ -112,7 +113,7 @@ static void obiwan_check_fence(void)
             return;
         }
         uint32_t device = MEM32(0x00379C30u);
-        if (device >= 0x00010000u && device <= 0x04000000u - 0x3F4u) {
+        if (device >= 0x00010000u && device <= GUEST_RAM_END - 0x3F4u) {
             uint32_t marker = MEM32(device + 0x3F0);
             uint32_t phys = marker & 0x7FFFFFFFu;
             if (phys >= 0x1000u && phys <= 0x03FFFFFCu && !(phys & 3u)) {
@@ -191,7 +192,7 @@ static void obiwan_note_lock(uint32_t why)
 {
 #ifdef _WIN32
     uint32_t res = MEM32(g_esp + 4u);
-    if (res >= 0x00010000u && res <= 0x04000000u - 0x18u)
+    if (res >= 0x00010000u && res <= GUEST_RAM_END - 0x18u)
         xbox_GpuCpuLocked(MEM32(res), MEM32(res + 4u), why);
 #else
     (void)why;
@@ -301,7 +302,7 @@ static int blockres_options(void)
 
 static int blockres_header_valid(uint32_t res)
 {
-    return res >= 0x00010000u && res <= 0x04000000u - 0x18u;
+    return res >= 0x00010000u && res <= GUEST_RAM_END - 0x18u;
 }
 
 static unsigned blockres_type(uint32_t common)
@@ -372,7 +373,7 @@ static int blockres_try_snapshot(uint32_t at, uint32_t bytes, int state, uint32_
     if (!bytes || bytes > 0x40000u ||
         (s_blockres_lock->size && bytes > xbox_ContiguousBlockSize(at))) return BRS_RANGE;
     uint32_t device = MEM32(0x00379C30u);
-    if (device < 0x00010000u || device > 0x04000000u - 0x230Cu ||
+    if (device < 0x00010000u || device > GUEST_RAM_END - 0x230Cu ||
         MEM32(0x00379C60u) || (MEM8(device + 0xCu) & 4u)) return BRS_DEVICE;
     /* MakeSpace (0x3706A0) uses +0x10 as the JUMP target and +0x14 as
      * the end of the ring. KickOff uses +0x18 as the last submitted cursor. */
@@ -392,7 +393,7 @@ static RECOMP_TLS uint64_t s_push_extra_sum;
 static int blockres_push_idle(void)
 {
     uint32_t device = MEM32(0x00379C30u);
-    if (device < 0x00010000u || device > 0x04000000u - 0x2308u ||
+    if (device < 0x00010000u || device > GUEST_RAM_END - 0x2308u ||
         MEM32(0x00379C60u) || (MEM8(device + 0xCu) & 4u)) { ++s_push_why[BRP_DEV]; return 0; }
     uint32_t cursor = MEM32(device);
     uint32_t submitted = MEM32(device + 0x18u);

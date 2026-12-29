@@ -39,8 +39,8 @@ def check_payload_current(src):
 
 
 def main():
-    version = re.search(r'#define APP_VERSION\s+L"([^"]+)"',
-                        (ROOT / 'tools' / 'setup_obiwan.c').read_text(encoding='utf-8')).group(1)
+    version = re.search(r'#define OBIWAN_VERSION\s+L"([^"]+)"',
+                        (ROOT / 'tools' / 'obiwan_version.h').read_text(encoding='utf-8')).group(1)
     if not PAYLOAD.is_file():
         sys.exit(f'missing {PAYLOAD}: run tools\\build_setup_obiwan.cmd first')
     top = f'Obi-Wan-PC-{version}'

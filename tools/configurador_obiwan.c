@@ -43,6 +43,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "obiwan_ajustes.h"
+#include "obiwan_version.h"
 
 #pragma warning(disable: 4204)   /* inicializadores no constantes (C) */
 #pragma warning(disable: 4505)   /* funciones static que no se usan en esta herramienta */
@@ -118,24 +119,35 @@ static void fmt(wchar_t *o, size_t n, int id, ...)
     _vsnwprintf_s(o, n, _TRUNCATE, T(id), ap);
     va_end(ap);
 }
-/* textos de un ajuste: español en la columna 0; cualquier otra, inglés,
- * salvo los ajustes de aj_tr, que traen también francés, alemán e italiano
- * en filas TX (las comprueba comprobar_textos.py). */
+/* textos de un ajuste: español e inglés salen de obiwan_ajustes.h. Francés,
+ * alemán e italiano, de las filas TX de aj_tr o, para los demás ajustes, de
+ * configurador_obiwan_ajustes_tr.h, que se busca por el texto inglés
+ * (comprobar_textos.py comprueba que no falte ninguno). */
+static const char *const aj_por_en[][4] = {
+#define TR(...) { __VA_ARGS__ },
+#include "configurador_obiwan_ajustes_tr.h"
+#undef TR
+};
 static const struct { const char *clave; int nombre, ayuda, opcs; } aj_tr[] = {
     { "contador_fps", T_AJ_FPS_NOMBRE, T_AJ_FPS_AYUDA, T_AJ_FPS_OPCS },
     { "sombras_contacto", T_AJ_CONTACTO_NOMBRE, T_AJ_CONTACTO_AYUDA, T_AJ_CONTACTO_OPCS },
     { "resplandor", T_AJ_RESPLANDOR_NOMBRE, T_AJ_RESPLANDOR_AYUDA, T_AJ_RESPLANDOR_OPCS },
     { "luz_rebotada", T_AJ_REBOTE_NOMBRE, T_AJ_REBOTE_AYUDA, T_AJ_REBOTE_OPCS },
     { "reflejos_suelo", T_AJ_REFLEJOS_NOMBRE, T_AJ_REFLEJOS_AYUDA, T_AJ_REFLEJOS_OPCS },
+    { "contenido_cortado", T_AJ_CORTADO_NOMBRE, T_AJ_CORTADO_AYUDA, T_AJ_CORTADO_OPCS },
+    { "menu_secreto", T_AJ_MENUSEC_NOMBRE, T_AJ_MENUSEC_AYUDA, T_AJ_MENUSEC_OPCS },
 };
 static const char *aj_tx(const AjDef *d, int campo, const char *es, const char *en)
 {
     size_t i;
     if (g_lang == 0) return es;
-    if (g_lang > 1)
+    if (g_lang > 1) {
         for (i = 0; i < sizeof aj_tr / sizeof aj_tr[0]; i++)
             if (!strcmp(d->clave, aj_tr[i].clave))
                 return g_tx[campo == 0 ? aj_tr[i].nombre : campo == 1 ? aj_tr[i].ayuda : aj_tr[i].opcs][g_lang];
+        for (i = 0; en && i < sizeof aj_por_en / sizeof aj_por_en[0]; i++)
+            if (!strcmp(en, aj_por_en[i][0])) return aj_por_en[i][g_lang - 1];
+    }
     return en;
 }
 static const char *aj_nombre(const AjDef *d) { return aj_tx(d, 0, d->es, d->en); }
@@ -304,10 +316,13 @@ static void tema_ventana(HWND h)
 #define ID_JUGAR     103
 #define ID_NAV       104
 #define ID_RESET_ALL 105
+#define ID_ENLACE 110      /* y los N_ENLACES - 1 siguientes */
+#define N_ENLACES 6
 #define ID_CTL       2000
 #define TIMER_MANDO  7
 
 static HWND g_main, g_nav, g_pagina, g_estado, g_sucio, g_b_guardar, g_b_descartar, g_b_jugar, g_b_reset;
+static HWND g_b_enlace[N_ENLACES];
 static int g_pag, g_scroll, g_alto, g_construyendo, g_rehacer_pendiente, g_todo_pendiente;
 static int g_menu;   /* (0.4.3) menú F7 abierto sobre el juego en pausa */
 static wchar_t g_msg[1024];   /* último mensaje de la barra de abajo */
@@ -534,6 +549,7 @@ static void pedir_rehacer(void)
 {
     if (!g_rehacer_pendiente) { g_rehacer_pendiente = 1; PostMessageW(g_main, WM_APP_REHACER, 0, 0); }
 }
+static void abrir_enlace(int k);      /* configurador_obiwan_paginas.inc */
 static void construir_pagina(void);   /* configurador_obiwan_paginas.inc */
 static void comando_pagina(HWND h, int cod);
 static void tarea_terminada(WPARAM w, LPARAM l);
@@ -659,15 +675,28 @@ static const struct { int texto; wchar_t icono; } k_nav[AJP_N] = {
     { T_NAV_DIAGNOSTICO,  0xE9D9 },
     { T_NAV_IDIOMA,       0xE774 },
     { T_NAV_HERRAMIENTAS, 0xE8B7 },
+    { T_NAV_SECRETOS,     0xE734 },
     { T_NAV_CREDITOS,     0xE946 },
 };
 
 static void colocar(void)
 {
-    RECT r; int W_, H_, x, wg, wd, wj, wr, y, alto = S(34), sep = S(8);
+    RECT r; int W_, H_, x, wg, wd, wj, wr, y, alto = S(34), sep = S(8), i, libre, enlaces;
     if (!g_main) return;
     GetClientRect(g_main, &r); W_ = r.right; H_ = r.bottom;
-    SetWindowPos(g_nav, NULL, 0, hh(), nw(), H_ - hh() - bh(), SWP_NOZORDER | SWP_NOACTIVATE);
+    /* Enlaces en tres filas de dos bajo el menú, si caben sin taparlo y
+     * si el menú está a la vista (no lo está con la partida en pantalla). */
+    libre = H_ - hh() - bh();
+    enlaces = libre - (3 * S(30) + 2 * S(6) + S(20)) >= AJP_N * S(36) &&
+              (GetWindowLongPtrW(g_nav, GWL_STYLE) & WS_VISIBLE);
+    if (enlaces) libre -= 3 * S(30) + 2 * S(6) + S(20);
+    SetWindowPos(g_nav, NULL, 0, hh(), nw(), libre, SWP_NOZORDER | SWP_NOACTIVATE);
+    for (i = 0; i < N_ENLACES; i++) {
+        int an = (nw() - S(16) * 2 - S(6)) / 2;
+        SetWindowPos(g_b_enlace[i], NULL, S(16) + (i % 2) * (an + S(6)), hh() + libre + S(8) + (i / 2) * S(36), an, S(30),
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        ShowWindow(g_b_enlace[i], enlaces ? SW_SHOWNA : SW_HIDE);
+    }
     SetWindowPos(g_pagina, NULL, nw(), hh(), W_ - nw(), H_ - hh() - bh(), SWP_NOZORDER | SWP_NOACTIVATE);
     wg = ancho_boton(T(T_GUARDAR), g_f_normal);
     wd = ancho_boton(T(T_DESCARTAR), g_f_normal);
@@ -689,6 +718,7 @@ static void colocar(void)
 
 static void poner_fuentes_principales(void)
 {
+    int i;
     SendMessageW(g_nav, WM_SETFONT, (WPARAM)g_f_normal, TRUE);
     SendMessageW(g_estado, WM_SETFONT, (WPARAM)g_f_normal, TRUE);
     SendMessageW(g_sucio, WM_SETFONT, (WPARAM)g_f_normal, TRUE);
@@ -696,6 +726,7 @@ static void poner_fuentes_principales(void)
     SendMessageW(g_b_descartar, WM_SETFONT, (WPARAM)g_f_normal, TRUE);
     SendMessageW(g_b_jugar, WM_SETFONT, (WPARAM)g_f_semi, TRUE);
     SendMessageW(g_b_reset, WM_SETFONT, (WPARAM)g_f_normal, TRUE);
+    for (i = 0; i < N_ENLACES; i++) SendMessageW(g_b_enlace[i], WM_SETFONT, (WPARAM)g_f_normal, TRUE);
 }
 
 /* Cambio de idioma o de tema: textos fijos de la ventana y página. */
@@ -711,6 +742,11 @@ static void rehacer_todo(void)
     SetWindowTextW(g_b_descartar, T(T_DESCARTAR));
     SetWindowTextW(g_b_jugar, T(g_menu ? T_VOLVER_JUEGO : T_JUGAR));
     SetWindowTextW(g_b_reset, T(T_RESET_ALL));
+    {   /* Mismo orden que k_creditos_enlaces. */
+        static const int nombres[N_ENLACES] = { T_CREDITOS_MODDB, T_CREDITOS_YOUTUBE, T_CREDITOS_INSTAGRAM,
+                                                T_CREDITOS_KOFI, T_CREDITOS_PATREON, T_CREDITOS_GITHUB };
+        for (i = 0; i < N_ENLACES; i++) SetWindowTextW(g_b_enlace[i], T(nombres[i]));
+    }
     tema_ventana(g_main);
     tema_control(g_nav, L"DarkMode_Explorer", L"Explorer");
     tema_control(g_pagina, L"DarkMode_Explorer", L"Explorer");
@@ -762,7 +798,7 @@ static void dibujar_nav(const DRAWITEMSTRUCT *di)
 
 static void pintar_cabecera(HDC dc)
 {
-    RECT r, t; GetClientRect(g_main, &r);
+    RECT r, t; wchar_t sub[160]; GetClientRect(g_main, &r);
     FillRect(dc, &r, g_br[C_PANEL]);
     SetBkMode(dc, TRANSPARENT);
     {
@@ -773,7 +809,8 @@ static void pintar_cabecera(HDC dc)
         SelectObject(dc, g_f_normal);
         t.top = S(40); t.bottom = S(62);
         SetTextColor(dc, g_col[C_GRIS]);
-        DrawTextW(dc, T(T_SUBTITULO), -1, &t, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS);
+        _snwprintf_s(sub, ARRAYSIZE(sub), _TRUNCATE, L"%s · %s", T(T_SUBTITULO), OBIWAN_VERSION);
+        DrawTextW(dc, sub, -1, &t, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS);
         SelectObject(dc, of);
     }
     {
@@ -894,6 +931,7 @@ static LRESULT CALLBACK principal_proc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (f) { GetClassNameW(f, cls, 16); if (!_wcsicmp(cls, L"Button")) SendMessageW(f, BM_CLICK, 0, 0); }
             return 0;
         }
+        if (id >= ID_ENLACE && id < ID_ENLACE + N_ENLACES && cod == BN_CLICKED) { abrir_enlace(id - ID_ENLACE); return 0; }
         if (id >= ID_CTL && l) { comando_pagina((HWND)l, cod); return 0; }
         break; }
     case WM_APP_REHACER:
@@ -958,7 +996,7 @@ static LRESULT CALLBACK principal_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 
 static int crear_ventana(int x, int y, int show)
 {
-    WNDCLASSEXW wc; HICON ic = LoadIconW(g_inst, MAKEINTRESOURCEW(1));
+    WNDCLASSEXW wc; HICON ic = LoadIconW(g_inst, MAKEINTRESOURCEW(1)); int k_enlace;
     memset(&wc, 0, sizeof wc);
     wc.cbSize = sizeof wc; wc.hInstance = g_inst; wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
     wc.lpfnWndProc = principal_proc;
@@ -1005,6 +1043,11 @@ static int crear_ventana(int x, int y, int show)
     SetWindowLongPtrW(g_b_descartar, GWLP_USERDATA, B_NORMAL);
     SetWindowLongPtrW(g_b_jugar, GWLP_USERDATA, B_ACENTO);
     SetWindowLongPtrW(g_b_reset, GWLP_USERDATA, B_NORMAL);
+    for (k_enlace = 0; k_enlace < N_ENLACES; k_enlace++) {
+        g_b_enlace[k_enlace] = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_OWNERDRAW,
+                                               0, 0, 10, 10, g_main, (HMENU)(INT_PTR)(ID_ENLACE + k_enlace), g_inst, NULL);
+        SetWindowLongPtrW(g_b_enlace[k_enlace], GWLP_USERDATA, B_NORMAL);
+    }
     rehacer_todo();
     if (g_msg[0]) poner_estado(g_msg_color, L"%s", g_msg);
     ShowWindow(g_main, show);

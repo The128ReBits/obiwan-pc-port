@@ -29,6 +29,7 @@
 #include "video_player.h"
 #include "apu.h"
 #include "recomp_types.h"
+#include "recuperado.h"
 #ifdef _WIN32
 #define PATH_MAX MAX_PATH
 #define STDERR_FILENO 2
@@ -388,7 +389,11 @@ static int guest_main(void) {
 #ifdef _WIN32
     if (!init_only) {
         prepare_snapshot_cache();
+        /* The streamed sounds are copied to Z:\\data; a copy cut short stayed
+         * silent for good (#25). RECOMP_FIX_CACHE_COPY_CHECK=0 trusts them. */
+        { extern void xbox_CacheCopyCheck(const char *dir); xbox_CacheCopyCheck("data"); }
         prepare_opening_script();
+        recuperado_prepare(game_dir, save_dir);
     }
 #endif
     /* D3D's two-entry swap throttle compares submitted (+0x2B60) against

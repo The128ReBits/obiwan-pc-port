@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.20)
+project(heap_window_test C)
+# With more address space mapped than the window has page numbers, the heap
+# must not share a physical number with the contiguous window (#25).
+set(CMAKE_C_STANDARD 11)
+add_subdirectory(../.. runtime)
+add_executable(heap_window_test test_main.c)
+target_include_directories(heap_window_test PRIVATE ../../src ../../src/apu ../../src/kernel)
+target_link_libraries(heap_window_test PRIVATE xboxrecomp)
+enable_testing()
+set(xbe ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/conformance/test.xbe)
+add_test(NAME heap_window_on COMMAND heap_window_test ${xbe} 1)
+set_tests_properties(heap_window_on PROPERTIES ENVIRONMENT "RECOMP_MAP_MB=384")
+add_test(NAME heap_window_off COMMAND heap_window_test ${xbe} 0)
+set_tests_properties(heap_window_off PROPERTIES ENVIRONMENT "RECOMP_MAP_MB=384;RECOMP_FIX_HEAP_ABOVE_WINDOW=0")
+add_test(NAME heap_window_small_map COMMAND heap_window_test ${xbe} 0)
+set_tests_properties(heap_window_small_map PROPERTIES ENVIRONMENT "RECOMP_MAP_MB=128")

@@ -4394,9 +4394,30 @@ ptrdiff_t xbox_GetMemoryOffset(void)
  * loaded (xbox_heap_reset_base, from xbox_MemoryLayoutInit). */
 static uint32_t g_heap_next = 0;  /* declared above */
 
+/* (#25, 2026-12-28) RECOMP_FIX_HEAP_ABOVE_WINDOW, on by default.
+ *
+ * On the console a physical page number is one page of RAM. Here the window
+ * and the RAM below 64 MB are separate storage, so once the arena has grown
+ * past XBOX_HEAP_BASE the same number names two live pages, and a device that
+ * holds only the number has to guess (xbox_PhysNoteRamName). Obi-Wan's arena
+ * against Plo Koon had a voice stream, DirectSound's delay lines and the pause
+ * menu's textures on numbers the heap used too: the voices buzzed and the
+ * icons turned into dotted squares. No guess is right for both pages.
+ *
+ * With more address space mapped than the window has numbers, the heap starts
+ * at the first number the window cannot use, and there is nothing to guess.
+ * XBOX_HEAP_BASE stays the lower bound the range checks use. Costs no RAM:
+ * the skipped part of the mapping is never touched. Not done when the map is
+ * under 256 MB, where the heap could run short. =0 puts the heap back. */
 static void xbox_heap_reset_base(void)
 {
+    extern int xbox_RecompFix(const char *name);   /* kernel_bridge.c */
+
     g_heap_next = XBOX_HEAP_BASE;
+    if (g_heap_next < XBOX_CONTIG_SIZE
+            && XBOX_HEAP_TOP >= 4u * XBOX_CONTIG_SIZE
+            && xbox_RecompFix("HEAP_ABOVE_WINDOW"))
+        g_heap_next = XBOX_CONTIG_SIZE;
 }
 
 static int g_heap_alloc_count = 0;

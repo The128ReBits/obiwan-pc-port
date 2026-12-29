@@ -268,6 +268,108 @@ static int use_buffered_wave_read(const WCHAR *path, DWORD access, ULONG disposi
     return enabled != 0;
 }
 
+/* A title's own copies of disc files on the cache drive (Z:), checked before
+ * it reads one.
+ *
+ * Obi-Wan copies its streamed sounds from D:\data to Z:\data on a thread while
+ * a level runs, and takes a copy as finished when its SIZE matches the disc
+ * file. Its XAPI CopyFile sets the full size first and fills the file after, so
+ * a copy cut short (the game closed, or the next level's process started) is
+ * full size with zeros from there on: it passes the title's check for good,
+ * and that sound is silent on every later play. On the console the cache
+ * drive is wiped between titles; here the folder lives for ever.
+ *
+ * The copy is written in order, so its last block tells. On an open
+ * of an existing Z:\<dir>\... file that D:\<dir>\... also has, a copy of the
+ * same size with another last 4 KB is deleted: the open answers "not found",
+ * and the title falls back to the disc's file. Another
+ * size is left to the title, which sees that itself. A copy that is still
+ * being written is held open and cannot be deleted, so it is left alone.
+ * Good copies are remembered and not checked twice in a run.
+ *
+ * Off until the title names its directory. RECOMP_FIX_CACHE_COPY_CHECK=0 turns
+ * it off. */
+static const char *s_cache_copy_dir;
+
+void xbox_CacheCopyCheck(const char *dir)
+{
+    s_cache_copy_dir = dir;
+}
+
+static int file_tail(const WCHAR *path, LONGLONG *size, unsigned char *tail, DWORD *got)
+{
+    LARGE_INTEGER n, at;
+    OVERLAPPED ov;
+    int ok;
+    HANDLE h = CreateFileW(path, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+    *got = 0;
+    ok = GetFileSizeEx(h, &n);
+    if (ok && n.QuadPart) {
+        at.QuadPart = n.QuadPart > 4096 ? n.QuadPart - 4096 : 0;
+        memset(&ov, 0, sizeof ov);
+        ov.Offset = at.LowPart;
+        ov.OffsetHigh = (DWORD)at.HighPart;
+        ok = ReadFile(h, tail, 4096, got, &ov);
+    }
+    CloseHandle(h);
+    *size = n.QuadPart;
+    return ok;
+}
+
+static void cache_copy_check(PXBOX_OBJECT_ATTRIBUTES oa, const WCHAR *copy)
+{
+    static const char *const roots[] = { "\\Device\\Harddisk0\\Partition5\\",
+                                         "\\??\\Z:\\", "Z:\\" };
+    static volatile LONG s_fix = -1;
+    static volatile LONG64 s_good[4096];
+    const char *name, *rest = NULL;
+    unsigned char a[4096], b[4096];
+    DWORD na, nb;
+    LONGLONG za, zb;
+    char disc[MAX_PATH];
+    WCHAR disc_host[MAX_PATH];
+    ULONGLONG key = 1469598103934665603ull;
+    size_t n;
+
+    if (!s_cache_copy_dir || oa->RootDirectory)
+        return;
+    if (s_fix < 0)
+        InterlockedExchange(&s_fix, xbox_RecompFix("CACHE_COPY_CHECK"));
+    name = get_xbox_path(oa);
+    if (!s_fix || !name)
+        return;
+    for (int i = 0; i < 3 && !rest; i++)
+        if (!_strnicmp(name, roots[i], strlen(roots[i])))
+            rest = name + strlen(roots[i]);
+    n = strlen(s_cache_copy_dir);
+    if (!rest || _strnicmp(rest, s_cache_copy_dir, n) || rest[n] != '\\')
+        return;
+    for (const char *c = rest; *c; c++)
+        key = (key ^ (unsigned char)(*c >= 'A' && *c <= 'Z' ? *c + 32 : *c))
+            * 1099511628211ull;
+    if ((ULONGLONG)s_good[key & 4095] == key)
+        return;
+    if (snprintf(disc, sizeof disc, "\\Device\\CdRom0\\%s", rest) >= (int)sizeof disc
+            || !xbox_translate_path(disc, disc_host, MAX_PATH)
+            || !file_tail(copy, &za, a, &na)
+            || !file_tail(disc_host, &zb, b, &nb))
+        return;
+    if (za != zb)
+        return;
+    if (na == nb && !memcmp(a, b, na)) {
+        InterlockedExchange64(&s_good[key & 4095], (LONG64)key);
+        return;
+    }
+    SetFileAttributesW(copy, FILE_ATTRIBUTE_NORMAL);
+    n = DeleteFileW(copy) != 0;
+    fprintf(stderr, "[CACHE-COPY] %s: the copy on Z: was cut short; %s\n",
+            rest, n ? "deleted, the title reads the disc's" : "in use, left alone");
+}
+
 NTSTATUS __stdcall xbox_NtCreateFile(
     PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
     PXBOX_OBJECT_ATTRIBUTES ObjectAttributes, PXBOX_IO_STATUS_BLOCK IoStatusBlock,
@@ -319,6 +421,8 @@ NTSTATUS __stdcall xbox_NtCreateFile(
             FILE_FLAG_BACKUP_SEMANTICS, NULL);
     } else {
         DWORD access = xbox_access_to_win32(DesiredAccess);
+        if (CreateDisposition == XBOX_FILE_OPEN)
+            cache_copy_check(ObjectAttributes, win_path);
         if ((CreateOptions & XBOX_FILE_NO_INTERMEDIATE_BUFFERING) &&
             !use_buffered_wave_read(win_path, access, CreateDisposition))
             flags_and_attrs |= FILE_FLAG_NO_BUFFERING;

@@ -1,4 +1,4 @@
-# Star Wars: Obi-Wan for Windows · 0.6.1 (pre-alpha)
+# Star Wars: Obi-Wan for Windows · 0.6.1 (beta)
 
 [English](#english) · [Español](#español)
 

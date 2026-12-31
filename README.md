@@ -19,7 +19,7 @@ Measurements and notes are in [docs/NOTAS_0.6.0.md](docs/NOTAS_0.6.0.md).
 
 [![Star Wars: Obi-Wan native PC port 0.6.0 - comparison video](https://img.youtube.com/vi/vzdbIxdfQ3A/maxresdefault.jpg)](https://youtu.be/vzdbIxdfQ3A)
 
-**0.6.1** (pre-alpha): fixes for #25 (buzzing, blue squares in the pause menu, a cut-off ship sound and Mace Windu's pose),
+**0.6.1** (beta): fixes for #25 (buzzing, blue squares in the pause menu, a cut-off ship sound and Mace Windu's pose),
 the content LucasArts left switched off on the disc, its secret test menu, and a Secrets page in the configurator that
 explains how to see it all. See [`docs/NOTAS_0.6.1.md`](docs/NOTAS_0.6.1.md).
 
@@ -202,7 +202,7 @@ Las notas están en [docs/NOTAS_0.6.0.md](docs/NOTAS_0.6.0.md).
 
 [![Star Wars: Obi-Wan native PC port 0.6.0 - comparison video](https://img.youtube.com/vi/vzdbIxdfQ3A/maxresdefault.jpg)](https://youtu.be/vzdbIxdfQ3A)
 
-**0.6.1** (pre-alfa): arreglos del #25 (zumbido, cuadros azules en el menú de pausa, el sonido cortado de la nave y la
+**0.6.1** (beta): arreglos del #25 (zumbido, cuadros azules en el menú de pausa, el sonido cortado de la nave y la
 postura de Mace Windu), lo que LucasArts dejó apagado en el disco, su menú secreto de pruebas y una página de Secretos
 en el configurador que explica cómo verlo todo. Ver [`docs/NOTAS_0.6.1.md`](docs/NOTAS_0.6.1.md).
 
